@@ -52,6 +52,13 @@ describe("verify project discovery and pre-push", () => {
         "utf8",
       );
       assert.throws(() => discoverTestTasks(dir), /package\.json is invalid JSON/);
+
+      writeFileSync(
+        join(dir, "projects", "failing-polyglot", "package.json"),
+        '{"scripts":{"test":false}}',
+        "utf8",
+      );
+      assert.throws(() => discoverTestTasks(dir), /"scripts\.test" must be a non-empty string/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

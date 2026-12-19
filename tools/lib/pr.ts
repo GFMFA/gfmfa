@@ -35,10 +35,50 @@ function countIssueRefs(line: string): number {
   return count;
 }
 
-function sectionLines(lines: readonly string[], startIndex: number): string[] {
+const FENCE_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
+
+function computeHeadingMask(lines: readonly string[]): boolean[] {
+  const outsideFence: boolean[] = [];
+  let activeFenceChar = "";
+  let activeFenceLen = 0;
+
+  for (const line of lines) {
+    const match = FENCE_RE.exec(line);
+    if (!activeFenceChar) {
+      if (match) {
+        const marker = match[1] ?? "";
+        activeFenceChar = marker[0] ?? "";
+        activeFenceLen = marker.length;
+        outsideFence.push(false);
+        continue;
+      }
+      outsideFence.push(true);
+      continue;
+    }
+
+    outsideFence.push(false);
+    const closeMatch = FENCE_RE.exec(line);
+    if (closeMatch) {
+      const marker = closeMatch[1] ?? "";
+      const rest = line.slice(closeMatch[0].length).trim();
+      if (marker[0] === activeFenceChar && marker.length >= activeFenceLen && rest === "") {
+        activeFenceChar = "";
+        activeFenceLen = 0;
+      }
+    }
+  }
+  return outsideFence;
+}
+
+function sectionLines(
+  lines: readonly string[],
+  outsideFence: readonly boolean[],
+  startIndex: number,
+): string[] {
   const body: string[] = [];
-  for (const line of lines.slice(startIndex + 1)) {
-    if (line.startsWith("## ")) break;
+  for (let i = startIndex + 1; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    if (outsideFence[i] && line.startsWith("## ")) break;
     body.push(line);
   }
   return body;
@@ -46,11 +86,12 @@ function sectionLines(lines: readonly string[], startIndex: number): string[] {
 
 function checkNonEmptySection(
   lines: readonly string[],
+  outsideFence: readonly boolean[],
   startIndex: number,
   heading: string,
   ignoreLine?: (trimmed: string) => boolean,
 ): string[] {
-  const hasContent = sectionLines(lines, startIndex).some((line) => {
+  const hasContent = sectionLines(lines, outsideFence, startIndex).some((line) => {
     const trimmed = line.trim();
     if (!trimmed) return false;
     return ignoreLine ? !ignoreLine(trimmed) : true;
@@ -58,10 +99,14 @@ function checkNonEmptySection(
   return hasContent ? [] : [`"${heading}" is empty`];
 }
 
-function checkMergeDangerSection(lines: readonly string[], startIndex: number): string[] {
+function checkMergeDangerSection(
+  lines: readonly string[],
+  outsideFence: readonly boolean[],
+  startIndex: number,
+): string[] {
   let hasDoor = false;
   let hasBlast = false;
-  for (const line of sectionLines(lines, startIndex)) {
+  for (const line of sectionLines(lines, outsideFence, startIndex)) {
     if (DOOR_RE.test(line)) hasDoor = true;
     if (BLAST_RE.test(line)) hasBlast = true;
   }
@@ -74,9 +119,12 @@ function checkMergeDangerSection(lines: readonly string[], startIndex: number): 
 export function checkPrBody(body: string): string[] {
   const cleaned = stripHtmlComments(body.replace(/\r\n/g, "\n").replace(/\r/g, "\n"));
   const lines = cleaned.split("\n");
-  const summaryIdx = lines.findIndex((line) => line.trimEnd() === "## Summary");
-  const evidenceIdx = lines.findIndex((line) => line.trimEnd() === "## Evidence");
-  const mergeDangerIdx = lines.findIndex((line) => line.trimEnd() === "## Merge Danger");
+  const outsideFence = computeHeadingMask(lines);
+  const findHeading = (target: string): number =>
+    lines.findIndex((line, i) => outsideFence[i] && line.trimEnd() === target);
+  const summaryIdx = findHeading("## Summary");
+  const evidenceIdx = findHeading("## Evidence");
+  const mergeDangerIdx = findHeading("## Merge Danger");
 
   const problems: string[] = [];
   if (summaryIdx === -1) problems.push('missing "## Summary"');
@@ -98,17 +146,17 @@ export function checkPrBody(body: string): string[] {
         problems.push(`header line "${trimmed}" must reference one issue`);
       }
     }
-    problems.push(...checkNonEmptySection(lines, summaryIdx, "## Summary"));
+    problems.push(...checkNonEmptySection(lines, outsideFence, summaryIdx, "## Summary"));
   }
   if (evidenceIdx !== -1) {
     problems.push(
-      ...checkNonEmptySection(lines, evidenceIdx, "## Evidence", (line) =>
+      ...checkNonEmptySection(lines, outsideFence, evidenceIdx, "## Evidence", (line) =>
         EVIDENCE_PLACEHOLDER_RE.test(line),
       ),
     );
   }
   if (mergeDangerIdx !== -1) {
-    problems.push(...checkMergeDangerSection(lines, mergeDangerIdx));
+    problems.push(...checkMergeDangerSection(lines, outsideFence, mergeDangerIdx));
   }
   return problems;
 }

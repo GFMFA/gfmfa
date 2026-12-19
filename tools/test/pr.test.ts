@@ -49,6 +49,27 @@ describe("pr validation", () => {
     const templateProblems = checkPrBody(repoTemplate).join("\n");
     assert.match(templateProblems, /"## Summary" is empty/);
     assert.match(templateProblems, /"## Evidence" is empty/);
+
+    const fencedFakeEvidence = [
+      "## Summary",
+      "",
+      "```md",
+      "## Evidence",
+      "Fake example inside code block",
+      "```",
+      "",
+      "## Evidence",
+      "",
+      "- **Before:**",
+      "  **After:**",
+      "",
+      "## Merge Danger",
+      "",
+      "**Door:** two-way",
+      "**Blast Radius:** tooling",
+      "",
+    ].join("\n");
+    assert.match(checkPrBody(fencedFakeEvidence).join("\n"), /"## Evidence" is empty/);
   });
 
   it("ignores unticked checkboxes from untrusted comments while enforcing maintainer comments", () => {

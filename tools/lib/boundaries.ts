@@ -21,8 +21,10 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   "yield",
 ]);
 
+const CONTROL_PAREN_KEYWORDS = new Set(["for", "if", "while", "with"]);
+
 interface Token {
-  kind: "ident" | "string" | "punct" | "regex";
+  kind: "ident" | "number" | "string" | "punct" | "regex" | "controlClose";
   value: string;
   line: number;
 }
@@ -33,6 +35,7 @@ interface ScanState {
   line: number;
   tokens: Token[];
   templateBraces: number[];
+  parenIsControl: boolean[];
 }
 
 function skipLineComment(state: ScanState): void {
@@ -57,6 +60,7 @@ function skipBlockComment(state: ScanState): void {
 function canStartRegex(tokens: readonly Token[]): boolean {
   const prev = tokens[tokens.length - 1];
   if (!prev) return true;
+  if (prev.kind === "controlClose") return true;
   if (prev.kind === "ident") return REGEX_PRECEDING_KEYWORDS.has(prev.value);
   if (prev.kind === "punct") return prev.value !== ")" && prev.value !== "]";
   return false;
@@ -156,7 +160,28 @@ function readIdentifier(state: ScanState): void {
   state.tokens.push({ kind: "ident", value: state.src.slice(start, state.pos), line: state.line });
 }
 
-function handleBrace(state: ScanState, ch: string): void {
+function readNumber(state: ScanState): void {
+  const start = state.pos;
+  while (state.pos < state.src.length && /[0-9A-Za-z_.]/.test(state.src[state.pos] ?? "")) {
+    state.pos += 1;
+  }
+  state.tokens.push({ kind: "number", value: state.src.slice(start, state.pos), line: state.line });
+}
+
+function handlePunct(state: ScanState, ch: string): void {
+  if (ch === "(") {
+    const prev = state.tokens[state.tokens.length - 1];
+    state.parenIsControl.push(prev?.kind === "ident" && CONTROL_PAREN_KEYWORDS.has(prev.value));
+    state.tokens.push({ kind: "punct", value: ch, line: state.line });
+    state.pos += 1;
+    return;
+  }
+  if (ch === ")") {
+    const isControl = state.parenIsControl.pop() ?? false;
+    state.tokens.push({ kind: isControl ? "controlClose" : "punct", value: ch, line: state.line });
+    state.pos += 1;
+    return;
+  }
   const depthIdx = state.templateBraces.length - 1;
   if (ch === "{" && depthIdx >= 0) {
     state.templateBraces[depthIdx] = (state.templateBraces[depthIdx] ?? 0) + 1;
@@ -208,15 +233,26 @@ function stepToken(state: ScanState): void {
     readTemplateChunk(state, true);
     return;
   }
+  if (/[0-9]/.test(ch)) {
+    readNumber(state);
+    return;
+  }
   if (/[A-Za-z_$]/.test(ch)) {
     readIdentifier(state);
     return;
   }
-  handleBrace(state, ch);
+  handlePunct(state, ch);
 }
 
 function tokenizeJs(src: string): Token[] {
-  const state: ScanState = { src, pos: 0, line: 1, tokens: [], templateBraces: [] };
+  const state: ScanState = {
+    src,
+    pos: 0,
+    line: 1,
+    tokens: [],
+    templateBraces: [],
+    parenIsControl: [],
+  };
   while (state.pos < state.src.length) {
     stepToken(state);
   }

@@ -89,7 +89,13 @@ function hasPackageTestScript(projectName: string, pkgPath: string): boolean {
     throw new RepoError(`projects/${projectName}/package.json "scripts" must be an object`);
   }
   const testScript = parsed.scripts.test;
-  return typeof testScript === "string" && testScript.trim().length > 0;
+  if (testScript === undefined) return false;
+  if (typeof testScript !== "string" || !testScript.trim()) {
+    throw new RepoError(
+      `projects/${projectName}/package.json "scripts.test" must be a non-empty string`,
+    );
+  }
+  return true;
 }
 
 function runProjectCommand(command: readonly string[], cwd: string): Promise<CommandResult> {

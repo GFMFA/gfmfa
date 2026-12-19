@@ -64,7 +64,10 @@ describe("boundaries", () => {
           'const re = /["]/;',
           'import "../../beta/src/secret.js";',
           `const s = \`\${require("../../beta/src/other.js")}\`;`,
-          "export { re, s };",
+          'const n = 1 / require("../../beta/src/div.js");',
+          'if (re) /["]/.test(s);',
+          'import "../../beta/src/after-if.js";',
+          "export { re, s, n };",
         ].join("\n"),
         "utf8",
       );
@@ -87,7 +90,7 @@ describe("boundaries", () => {
           checkBoundaries(dir, [
             { relPath: "projects/alpha/src/regex-and-template.js", isBinary: false },
           ]),
-        /secret\.js" escapes projects\/alpha[\s\S]*other\.js" escapes projects\/alpha/,
+        /secret\.js" escapes projects\/alpha[\s\S]*other\.js" escapes projects\/alpha[\s\S]*div\.js" escapes projects\/alpha[\s\S]*after-if\.js" escapes projects\/alpha/,
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
