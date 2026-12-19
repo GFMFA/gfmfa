@@ -1,0 +1,212 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
+import { join } from "node:path";
+import { checkBoundaries } from "./boundaries.ts";
+import {
+  type CommandResult,
+  isRecord,
+  listWorkspaceEntries,
+  RepoError,
+  runPnpmAsync,
+  runTextAsync,
+  stripGitEnv,
+} from "./git.ts";
+import { checkTextBudgets } from "./text-budget.ts";
+
+export interface VerifyTask {
+  label: string;
+  run: () => Promise<CommandResult>;
+}
+
+function formatFailure(label: string, res: CommandResult): string {
+  const output = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join("\n");
+  return output
+    ? `${label} failed:\n${output}`
+    : `${label} failed with exit code ${res.returncode}`;
+}
+
+export function discoverProjectDirs(repoRoot: string): string[] {
+  const projectsRoot = join(repoRoot, "projects");
+  if (!existsSync(projectsRoot)) return [];
+  return readdirSync(projectsRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+    .map((entry) => entry.name)
+    .sort();
+}
+
+export function discoverTsConfigs(repoRoot: string): string[] {
+  const configs: string[] = [];
+  if (existsSync(join(repoRoot, "tsconfig.json"))) {
+    configs.push("tsconfig.json");
+  }
+  for (const name of discoverProjectDirs(repoRoot)) {
+    const rel = `projects/${name}/tsconfig.json`;
+    if (existsSync(join(repoRoot, rel))) {
+      configs.push(rel);
+    }
+  }
+  return configs;
+}
+
+function readVerifyManifestCommand(projectName: string, manifestPath: string): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new RepoError(`projects/${projectName}/verify.json is invalid JSON: ${detail}`);
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed.command) || parsed.command.length === 0) {
+    throw new RepoError(
+      `projects/${projectName}/verify.json must define a non-empty "command" string array`,
+    );
+  }
+  const command: string[] = [];
+  for (const item of parsed.command) {
+    if (typeof item !== "string" || !item.trim()) {
+      throw new RepoError(
+        `projects/${projectName}/verify.json "command" entries must be non-empty strings`,
+      );
+    }
+    command.push(item);
+  }
+  return command;
+}
+
+function hasPackageTestScript(projectName: string, pkgPath: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(pkgPath, "utf8"));
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new RepoError(`projects/${projectName}/package.json is invalid JSON: ${detail}`);
+  }
+  if (!isRecord(parsed)) {
+    throw new RepoError(`projects/${projectName}/package.json must be a JSON object`);
+  }
+  if (parsed.scripts === undefined) return false;
+  if (!isRecord(parsed.scripts)) {
+    throw new RepoError(`projects/${projectName}/package.json "scripts" must be an object`);
+  }
+  const testScript = parsed.scripts.test;
+  if (testScript === undefined) return false;
+  if (typeof testScript !== "string" || !testScript.trim()) {
+    throw new RepoError(
+      `projects/${projectName}/package.json "scripts.test" must be a non-empty string`,
+    );
+  }
+  return true;
+}
+
+function runProjectCommand(command: readonly string[], cwd: string): Promise<CommandResult> {
+  const env = stripGitEnv();
+  const [bin, ...args] = command;
+  if (bin === "pnpm") {
+    return runPnpmAsync(args, { cwd, env });
+  }
+  return runTextAsync(bin, args, { cwd, env });
+}
+
+export function discoverTestTasks(repoRoot: string): VerifyTask[] {
+  const tasks: VerifyTask[] = [];
+  const toolsTestDir = join(repoRoot, "tools", "test");
+  if (existsSync(toolsTestDir)) {
+    const testFiles = readdirSync(toolsTestDir)
+      .filter((name) => name.endsWith(".test.ts"))
+      .sort()
+      .map((name) => join("tools", "test", name));
+    if (testFiles.length > 0) {
+      tasks.push({
+        label: "tools tests",
+        run: () =>
+          runTextAsync(process.execPath, ["--test", ...testFiles], {
+            cwd: repoRoot,
+            env: stripGitEnv(),
+          }),
+      });
+    }
+  }
+
+  for (const name of discoverProjectDirs(repoRoot)) {
+    const projectDir = join(repoRoot, "projects", name);
+    const verifyManifest = join(projectDir, "verify.json");
+    if (existsSync(verifyManifest)) {
+      const command = readVerifyManifestCommand(name, verifyManifest);
+      tasks.push({
+        label: `projects/${name}`,
+        run: () => runProjectCommand(command, projectDir),
+      });
+      continue;
+    }
+
+    const pkgPath = join(projectDir, "package.json");
+    if (existsSync(pkgPath) && hasPackageTestScript(name, pkgPath)) {
+      tasks.push({
+        label: `projects/${name}`,
+        run: () =>
+          runPnpmAsync(["--dir", projectDir, "test"], { cwd: repoRoot, env: stripGitEnv() }),
+      });
+    }
+  }
+
+  return tasks;
+}
+
+export async function runTasksConcurrently(tasks: readonly VerifyTask[]): Promise<string[]> {
+  if (tasks.length === 0) return [];
+  const concurrency = Math.min(4, Math.max(1, availableParallelism()), tasks.length);
+  const failures: string[] = [];
+  let cursor = 0;
+
+  async function worker(): Promise<void> {
+    while (cursor < tasks.length) {
+      const task = tasks[cursor];
+      cursor += 1;
+      if (!task) break;
+      const res = await task.run();
+      if (res.returncode !== 0) {
+        failures.push(formatFailure(task.label, res));
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  return failures;
+}
+
+export async function runTests(repoRoot: string): Promise<void> {
+  const tasks = discoverTestTasks(repoRoot);
+  const failures = await runTasksConcurrently(tasks);
+  if (failures.length > 0) {
+    throw new RepoError(failures.join("\n\n"));
+  }
+}
+
+export async function runVerify(repoRoot: string): Promise<void> {
+  const entries = listWorkspaceEntries(repoRoot);
+  checkTextBudgets(repoRoot, entries);
+  checkBoundaries(repoRoot, entries);
+
+  const biomeBin = join(repoRoot, "node_modules", "@biomejs", "biome", "bin", "biome");
+  const tscBin = join(repoRoot, "node_modules", "typescript", "bin", "tsc");
+  const staticTasks: VerifyTask[] = [
+    {
+      label: "biome check",
+      run: () =>
+        runTextAsync(process.execPath, [biomeBin, "check"], { cwd: repoRoot, env: stripGitEnv() }),
+    },
+    ...discoverTsConfigs(repoRoot).map((configPath) => ({
+      label: `tsc (${configPath})`,
+      run: () =>
+        runTextAsync(process.execPath, [tscBin, "--noEmit", "-p", configPath], {
+          cwd: repoRoot,
+          env: stripGitEnv(),
+        }),
+    })),
+  ];
+
+  const allFailures = await runTasksConcurrently([...staticTasks, ...discoverTestTasks(repoRoot)]);
+  if (allFailures.length > 0) {
+    throw new RepoError(allFailures.join("\n\n"));
+  }
+}

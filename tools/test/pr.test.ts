@@ -1,0 +1,182 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { findRepoRoot } from "../lib/git.ts";
+import { checkPrBody, countUntickedTasks, runPr } from "../lib/pr.ts";
+
+const VALID_BODY = `Closes #12
+
+## Summary
+
+Add baseline check.
+
+## Evidence
+
+- **Before:** missing check
+  **After:** check fails on violation and passes on valid input
+
+## Merge Danger
+
+**Door:** two-way
+
+**Blast Radius:** tooling
+`;
+
+describe("pr validation", () => {
+  it("accepts a conforming PR body with or without closing issue lines", () => {
+    assert.deepEqual(checkPrBody(VALID_BODY), []);
+    const noIssueBody = VALID_BODY.replace("Closes #12\n\n", "");
+    assert.deepEqual(checkPrBody(noIssueBody), []);
+  });
+
+  it("rejects missing sections, wrong order, missing Merge Danger fields, and noisy headers", () => {
+    assert.match(checkPrBody("## Summary\n\nHi\n").join("\n"), /missing "## Evidence"/);
+    const wrongOrder = `## Evidence\n\n## Summary\n\n## Merge Danger\n\n**Door:** two-way\n**Blast Radius:** docs\n`;
+    assert.match(checkPrBody(wrongOrder).join("\n"), /out of order/);
+    const missingBlast = `## Summary\n\n## Evidence\n\n## Merge Danger\n\n**Door:** two-way\n`;
+    assert.match(checkPrBody(missingBlast).join("\n"), /\*\*Blast Radius:\*\*/);
+    const badHeader = `Random intro text\n\n${VALID_BODY}`;
+    assert.match(checkPrBody(badHeader).join("\n"), /must reference one issue/);
+
+    const repoTemplate = readFileSync(
+      join(findRepoRoot(), ".github", "pull_request_template.md"),
+      "utf8",
+    )
+      .replace(/^\*\*Door:\*\*.*$/m, "**Door:** two-way")
+      .replace(/^\*\*Blast Radius:\*\*.*$/m, "**Blast Radius:** repo");
+    const templateProblems = checkPrBody(repoTemplate).join("\n");
+    assert.match(templateProblems, /"## Summary" is empty/);
+    assert.match(templateProblems, /"## Evidence" is empty/);
+
+    const fencedFakeEvidence = [
+      "## Summary",
+      "",
+      "```md",
+      "## Evidence",
+      "Fake example inside code block",
+      "```",
+      "",
+      "## Evidence",
+      "",
+      "- **Before:**",
+      "  **After:**",
+      "",
+      "## Merge Danger",
+      "",
+      "**Door:** two-way",
+      "**Blast Radius:** tooling",
+      "",
+    ].join("\n");
+    assert.match(checkPrBody(fencedFakeEvidence).join("\n"), /"## Evidence" is empty/);
+  });
+
+  it("ignores unticked checkboxes from untrusted comments while enforcing maintainer comments", () => {
+    const dir = mkdtempSync(join(tmpdir(), "gfmfa-pr-comments-"));
+    const prevEventPath = process.env.GITHUB_EVENT_PATH;
+    try {
+      const eventPath = join(dir, "event.json");
+      writeFileSync(
+        eventPath,
+        JSON.stringify({
+          repository: { full_name: "GFMFA/gfmfa" },
+          pull_request: {
+            number: 6,
+            title: "feat: harden pr check",
+            body: VALID_BODY,
+            draft: false,
+          },
+        }),
+      );
+      process.env.GITHUB_EVENT_PATH = eventPath;
+
+      const makeGh =
+        (authorAssociation: string) =>
+        (args: readonly string[]): unknown => {
+          if (args[0] === "pr") return { closingIssuesReferences: [{ number: 12 }] };
+          if (args[1] === "repos/GFMFA/gfmfa/issues/12") return { body_html: "" };
+          return [
+            [
+              {
+                author_association: authorAssociation,
+                body_html: '<input type="checkbox" class="task-list-item-checkbox" disabled>',
+              },
+            ],
+          ];
+        };
+
+      assert.equal(runPr([], { ghJsonFn: makeGh("NONE") }), 0);
+      assert.equal(runPr([], { ghJsonFn: makeGh("MEMBER") }), 1);
+    } finally {
+      if (prevEventPath === undefined) {
+        delete process.env.GITHUB_EVENT_PATH;
+      } else {
+        process.env.GITHUB_EVENT_PATH = prevEventPath;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("counts unticked GitHub task checkboxes accurately", () => {
+    const html = [
+      '<input type="checkbox" class="task-list-item-checkbox" disabled checked>',
+      '<input type="checkbox" class="task-list-item-checkbox" disabled>',
+      '<input type="checkbox" class="other">',
+    ].join("\n");
+    assert.equal(countUntickedTasks([html]), 1);
+  });
+
+  it("blocks non-draft PRs with unticked tasks on a closing issue and skips draft PRs", () => {
+    const dir = mkdtempSync(join(tmpdir(), "gfmfa-pr-event-"));
+    const prevEventPath = process.env.GITHUB_EVENT_PATH;
+    try {
+      const eventPath = join(dir, "event.json");
+      const mockGh = (args: readonly string[]): unknown => {
+        if (args[0] === "pr") {
+          return { closingIssuesReferences: [{ number: 12 }] };
+        }
+        if (args[1] === "repos/GFMFA/gfmfa/issues/12") {
+          return { body_html: '<input type="checkbox" class="task-list-item-checkbox" disabled>' };
+        }
+        return [];
+      };
+
+      writeFileSync(
+        eventPath,
+        JSON.stringify({
+          repository: { full_name: "GFMFA/gfmfa" },
+          pull_request: {
+            number: 5,
+            title: "feat: add tooling check",
+            body: VALID_BODY,
+            draft: false,
+          },
+        }),
+      );
+      process.env.GITHUB_EVENT_PATH = eventPath;
+      assert.equal(runPr([], { ghJsonFn: mockGh }), 1);
+
+      writeFileSync(
+        eventPath,
+        JSON.stringify({
+          repository: { full_name: "GFMFA/gfmfa" },
+          pull_request: {
+            number: 5,
+            title: "feat: add tooling check",
+            body: VALID_BODY,
+            draft: true,
+          },
+        }),
+      );
+      assert.equal(runPr([], { ghJsonFn: mockGh }), 0);
+    } finally {
+      if (prevEventPath === undefined) {
+        delete process.env.GITHUB_EVENT_PATH;
+      } else {
+        process.env.GITHUB_EVENT_PATH = prevEventPath;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -1,0 +1,28 @@
+name: Triage Labels
+
+on:
+  issues:
+    types: [labeled, closed, reopened]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  sync:
+    if: >-
+      github.event.action == 'closed' ||
+      github.event.action == 'reopened' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["needs-triage","needs-info","ready-for-agent","ready-for-human","wontfix"]'), github.event.label.name))
+    concurrency:
+      group: triage-labels-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - run: node tools/repo.ts triage-labels
+        env:
+          GH_TOKEN: ${{ github.token }}
