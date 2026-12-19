@@ -44,8 +44,8 @@ describe("pr validation", () => {
       join(findRepoRoot(), ".github", "pull_request_template.md"),
       "utf8",
     )
-      .replace("<!-- one-way or two-way -->", "two-way")
-      .replace("<!-- one-word scope -->", "repo");
+      .replace(/^\*\*Door:\*\*.*$/m, "**Door:** two-way")
+      .replace(/^\*\*Blast Radius:\*\*.*$/m, "**Blast Radius:** repo");
     const templateProblems = checkPrBody(repoTemplate).join("\n");
     assert.match(templateProblems, /"## Summary" is empty/);
     assert.match(templateProblems, /"## Evidence" is empty/);

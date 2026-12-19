@@ -1,16 +1,20 @@
-<!-- related issues, one per line (`Closes #N` when this PR finishes the issue) -->
+<!-- Optional: related issues, one per line, e.g. Closes #12 -->
 
 ## Summary
 
-<!-- smallest diagram, diff-sketch, call tree, or layout that shows the change -->
+<!-- Smallest diagram, diff-sketch, or tree that makes the key point clear -->
 
 ## Evidence
 
-- **Before:** <!-- failing check or baseline state -->
-  **After:** <!-- passing verification or observed behavior -->
+- **Before:** <!-- screenshot, output, or failing test run -->
+  **After:** <!-- screenshot, output, or passing test run -->
 
 ## Merge Danger
 
-**Door:** <!-- one-way or two-way -->
+**Door:** <!-- one-way if hard to reverse, two-way if cheap to roll back -->
 
-**Blast Radius:** <!-- one-word scope -->
+<!-- Optional: description -->
+
+**Blast Radius:** <!-- one-word description -->
+
+<!-- Optional: potential ramifications of merge -->
