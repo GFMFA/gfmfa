@@ -1,0 +1,32 @@
+name: Enhancement
+description: Propose a new capability, project, or engineering improvement.
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - projects/<name>
+        - tools & CI
+        - Repo-wide
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: intent
+    attributes:
+      label: Intent
+      placeholder: What problem this solves or what capability it adds.
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Constraints and open questions
+      placeholder: "Optional: scope boundaries, trade-offs, or decisions still to settle."
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      placeholder: "Optional: related issues, PRs, commits, or references."

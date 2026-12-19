@@ -1,0 +1,39 @@
+name: Bug report
+description: Report behavior that diverges from its intended contract.
+labels: ["bug", "needs-triage"]
+body:
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - projects/<name>
+        - tools & CI
+        - Repo-wide
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: target
+    attributes:
+      label: Affected project and environment
+      placeholder: "e.g. projects/site, Windows, Node 24"
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      placeholder: Minimal steps, inputs, and conditions to trigger the failure.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected vs. actual behavior
+      placeholder: What you expected to happen and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      placeholder: "Optional: related issue, PR, commit permalink, logs, or screenshots."
