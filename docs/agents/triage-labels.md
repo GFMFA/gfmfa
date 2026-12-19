@@ -1,6 +1,8 @@
 # Triage Labels
 
-The engineering skills speak in terms of five canonical triage roles. This file maps those roles to the actual label strings used in this repo's issue tracker.
+Triaged issues carry two orthogonal label axes: a **state** in the triage lifecycle and a **category** for the kind of work. This file maps each engineering skill role to the label string used in this repo's issue tracker.
+
+## State roles
 
 | Label in mattpocock/skills | Label in our tracker | Meaning                                  |
 | -------------------------- | -------------------- | ---------------------------------------- |
@@ -10,6 +12,15 @@ The engineering skills speak in terms of five canonical triage roles. This file 
 | `ready-for-human`          | `ready-for-human`    | Requires human implementation            |
 | `wontfix`                  | `wontfix`            | Will not be actioned                     |
 
-The five state labels are mutually exclusive; `.github/workflows/triage-labels.yml` reconciles transitions on label, close, and reopen events. Category labels (`bug`, `enhancement`, `documentation`) are orthogonal and remain across state changes.
+The five state labels are mutually exclusive, and `.github/workflows/triage-labels.yml` reconciles transitions on label, close, and reopen events.
 
-When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
+## Category roles
+
+| Label in mattpocock/skills | Label in our tracker | Meaning                    |
+| -------------------------- | -------------------- | -------------------------- |
+| `bug`                      | `bug`                | Something is broken        |
+| `enhancement`              | `enhancement`        | New feature or improvement |
+
+Category labels are independent of triage state and remain across state transitions and after closing.
+
+When a skill mentions a role, apply the matching label string from the tables above.

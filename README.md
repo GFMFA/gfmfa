@@ -4,7 +4,7 @@ Organization monorepo for GFMFA, primary language TypeScript with polyglot proje
 
 ## Layout
 
-- `projects/<name>/` — independent organization projects (apps, libraries, tools, or non-TypeScript work)
+- `projects/<name>/` — independent organization projects
 - `tools/` — repository-level verification, Git hooks, and GitHub automation
 - `docs/adr/` — architectural decision records
 
