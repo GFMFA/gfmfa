@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { extname, join, posix, resolve } from "node:path";
 import { listWorkspaceEntries, RepoError, type WorkspaceEntry } from "./git.ts";
 
-const QUOTED_FENCE_RE = /^[ \t]{0,3}(?:>[ \t]?)*(`{3,}|~{3,})(.*)$/;
+const QUOTED_FENCE_RE = /^[ \t]{0,3}((?:>[ \t]?)*)(`{3,}|~{3,})(.*)$/;
 const REF_DEF_RE = /^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*(?:<([^>\n]+)>|(\S+))/;
 const SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 const MD_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
@@ -15,6 +15,15 @@ interface LinkTarget {
 interface FenceState {
   readonly char: string;
   readonly len: number;
+  readonly quoteDepth: number;
+}
+
+function countQuoteMarkers(prefix: string): number {
+  let count = 0;
+  for (const ch of prefix) {
+    if (ch === ">") count += 1;
+  }
+  return count;
 }
 
 function isDistOutput(relPath: string): boolean {
@@ -25,19 +34,26 @@ function isDistOutput(relPath: string): boolean {
 function tryOpenFence(rawLine: string): FenceState | null {
   const match = QUOTED_FENCE_RE.exec(rawLine);
   if (!match) return null;
-  const marker = match[1] ?? "";
-  const info = match[2] ?? "";
+  const quotePrefix = match[1] ?? "";
+  const marker = match[2] ?? "";
+  const info = match[3] ?? "";
   // CommonMark forbids backticks in backtick-fence info strings.
   if (marker[0] === "`" && info.includes("`")) return null;
-  return { char: marker[0] ?? "", len: marker.length };
+  return { char: marker[0] ?? "", len: marker.length, quoteDepth: countQuoteMarkers(quotePrefix) };
 }
 
 function isClosingFence(rawLine: string, fence: FenceState): boolean {
   const match = QUOTED_FENCE_RE.exec(rawLine);
   if (!match) return false;
-  const marker = match[1] ?? "";
-  const rest = (match[2] ?? "").trim();
-  return marker[0] === fence.char && marker.length >= fence.len && rest === "";
+  const quotePrefix = match[1] ?? "";
+  const marker = match[2] ?? "";
+  const rest = (match[3] ?? "").trim();
+  return (
+    countQuoteMarkers(quotePrefix) === fence.quoteDepth &&
+    marker[0] === fence.char &&
+    marker.length >= fence.len &&
+    rest === ""
+  );
 }
 
 function isIndentedCodeLine(rawLine: string): boolean {
