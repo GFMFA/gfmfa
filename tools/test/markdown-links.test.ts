@@ -54,8 +54,13 @@ describe("tracked Markdown relative-link guardrail", () => {
           "> [Quoted fenced](./missing-quoted-fence.md)",
           "> ```",
           "",
+          "- ```markdown",
+          "  [List-item fenced](./missing-list-fence.md)",
+          "  ```",
+          "",
           "```markdown",
-          "[Fenced backtick](./missing-fenced.md)",
+          "> ```",
+          "[Inside normal fence after quoted delimiter](./missing-inside-normal.md)",
           "```",
           "",
           "~~~markdown",
@@ -120,6 +125,38 @@ describe("tracked Markdown relative-link guardrail", () => {
       );
       assert.throws(() => checkMarkdownLinks(dir), /docs\/comment-in-code\.md:4:.*after-code\.md/);
       rmSync(commentCodeDoc);
+
+      const commentedFenceDoc = join(dir, "docs", "commented-fence.md");
+      writeFileSync(
+        commentedFenceDoc,
+        ["<!--", "```markdown", "-->", "", "See [broken](./after-commented-fence.md).", ""].join(
+          "\n",
+        ),
+        "utf8",
+      );
+      assert.throws(
+        () => checkMarkdownLinks(dir),
+        /docs\/commented-fence\.md:5:.*after-commented-fence\.md/,
+      );
+      rmSync(commentedFenceDoc);
+
+      const unclosedQuotedFenceDoc = join(dir, "docs", "unclosed-quoted-fence.md");
+      writeFileSync(
+        unclosedQuotedFenceDoc,
+        [
+          "> ```markdown",
+          "> [Example](./ignored-in-quote.md)",
+          "",
+          "See [broken](./after-unclosed-quote.md).",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      assert.throws(
+        () => checkMarkdownLinks(dir),
+        /docs\/unclosed-quoted-fence\.md:4:.*after-unclosed-quote\.md/,
+      );
+      rmSync(unclosedQuotedFenceDoc);
 
       const localLinkDoc = join(dir, "docs", "local-link.md");
       writeFileSync(

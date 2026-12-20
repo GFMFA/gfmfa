@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import { extname, join, posix, resolve } from "node:path";
 import { listWorkspaceEntries, RepoError, type WorkspaceEntry } from "./git.ts";
 
-const QUOTED_FENCE_RE = /^[ \t]{0,3}((?:>[ \t]?)*)(`{3,}|~{3,})(.*)$/;
+const LEADING_QUOTES_RE = /^[ \t]{0,3}((?:>[ \t]?)*)/;
+const OPEN_FENCE_RE =
+  /^[ \t]{0,3}((?:>[ \t]?)*)[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*)$/;
+const CLOSE_FENCE_RE = /^[ \t]{0,3}((?:>[ \t]?)*)[ \t]*(`{3,}|~{3,})[ \t]*$/;
 const REF_DEF_RE = /^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*(?:<([^>\n]+)>|(\S+))/;
 const SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 const MD_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
@@ -18,6 +21,11 @@ interface FenceState {
   readonly quoteDepth: number;
 }
 
+function isDistOutput(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, "/");
+  return normalized.startsWith("dist/") || normalized.includes("/dist/");
+}
+
 function countQuoteMarkers(prefix: string): number {
   let count = 0;
   for (const ch of prefix) {
@@ -26,33 +34,35 @@ function countQuoteMarkers(prefix: string): number {
   return count;
 }
 
-function isDistOutput(relPath: string): boolean {
-  const normalized = relPath.replace(/\\/g, "/");
-  return normalized.startsWith("dist/") || normalized.includes("/dist/");
+function leadingQuoteDepth(rawLine: string): number {
+  const match = LEADING_QUOTES_RE.exec(rawLine);
+  return countQuoteMarkers(match?.[1] ?? "");
 }
 
 function tryOpenFence(rawLine: string): FenceState | null {
-  const match = QUOTED_FENCE_RE.exec(rawLine);
+  const match = OPEN_FENCE_RE.exec(rawLine);
   if (!match) return null;
   const quotePrefix = match[1] ?? "";
   const marker = match[2] ?? "";
   const info = match[3] ?? "";
   // CommonMark forbids backticks in backtick-fence info strings.
   if (marker[0] === "`" && info.includes("`")) return null;
-  return { char: marker[0] ?? "", len: marker.length, quoteDepth: countQuoteMarkers(quotePrefix) };
+  return {
+    char: marker[0] ?? "",
+    len: marker.length,
+    quoteDepth: countQuoteMarkers(quotePrefix),
+  };
 }
 
 function isClosingFence(rawLine: string, fence: FenceState): boolean {
-  const match = QUOTED_FENCE_RE.exec(rawLine);
+  const match = CLOSE_FENCE_RE.exec(rawLine);
   if (!match) return false;
   const quotePrefix = match[1] ?? "";
   const marker = match[2] ?? "";
-  const rest = (match[3] ?? "").trim();
   return (
     countQuoteMarkers(quotePrefix) === fence.quoteDepth &&
     marker[0] === fence.char &&
-    marker.length >= fence.len &&
-    rest === ""
+    marker.length >= fence.len
   );
 }
 
@@ -60,20 +70,114 @@ function isIndentedCodeLine(rawLine: string): boolean {
   return rawLine.startsWith("    ") || rawLine.startsWith("\t");
 }
 
-function stripCodeBlocksPreservingLines(markdown: string): string {
+function blankPreservingNewlines(text: string): string {
+  return text.replace(/[^\n]/g, " ");
+}
+
+function findClosingBackticks(text: string, start: number, tickCount: number): number {
+  let pos = start;
+  while (pos < text.length) {
+    if (text[pos] === "\n" && text[pos + 1] === "\n") return -1;
+    if (text[pos] !== "`") {
+      pos += 1;
+      continue;
+    }
+    let run = 0;
+    while (pos + run < text.length && text[pos + run] === "`") {
+      run += 1;
+    }
+    if (run === tickCount) return pos;
+    pos += run;
+  }
+  return -1;
+}
+
+function stripInlineCodeOnLine(line: string): string {
+  let out = "";
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] === "\\" && i + 1 < line.length) {
+      out += line.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (line[i] !== "`") {
+      out += line[i];
+      i += 1;
+      continue;
+    }
+    let tickCount = 0;
+    while (i + tickCount < line.length && line[i + tickCount] === "`") {
+      tickCount += 1;
+    }
+    const closeIdx = findClosingBackticks(line, i + tickCount, tickCount);
+    if (closeIdx === -1) {
+      out += line.slice(i, i + tickCount);
+      i += tickCount;
+    } else {
+      out += " ".repeat(closeIdx + tickCount - i);
+      i = closeIdx + tickCount;
+    }
+  }
+  return out;
+}
+
+function stripCommentsOnLine(
+  line: string,
+  inComment: boolean,
+): { text: string; inComment: boolean } {
+  let out = "";
+  let pos = 0;
+  let active = inComment;
+  while (pos < line.length) {
+    if (active) {
+      const end = line.indexOf("-->", pos);
+      if (end === -1) return { text: out, inComment: true };
+      out += " ".repeat(end + 3 - pos);
+      pos = end + 3;
+      active = false;
+      continue;
+    }
+    const start = line.indexOf("<!--", pos);
+    if (start === -1) {
+      out += line.slice(pos);
+      break;
+    }
+    out += line.slice(pos, start);
+    pos = start + 4;
+    active = true;
+  }
+  return { text: out, inComment: active };
+}
+
+function stripBlocksAndCommentsPreservingLines(markdown: string): string {
   const lines = markdown.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
   const out: string[] = [];
   let activeFence: FenceState | null = null;
   let inIndentedCode = false;
+  let inHtmlComment = false;
   let prevWasBlank = true;
 
   for (const rawLine of lines) {
-    if (activeFence) {
-      if (isClosingFence(rawLine, activeFence)) {
-        activeFence = null;
-      }
-      out.push("");
+    if (inHtmlComment) {
+      const stripped = stripCommentsOnLine(rawLine, true);
+      inHtmlComment = stripped.inComment;
+      out.push(stripped.text);
+      prevWasBlank = stripped.text.trim() === "";
       continue;
+    }
+
+    if (activeFence) {
+      if (activeFence.quoteDepth > 0 && leadingQuoteDepth(rawLine) < activeFence.quoteDepth) {
+        activeFence = null;
+      } else {
+        if (isClosingFence(rawLine, activeFence)) {
+          activeFence = null;
+        }
+        out.push("");
+        prevWasBlank = false;
+        continue;
+      }
     }
 
     const isBlank = rawLine.trim() === "";
@@ -101,36 +205,17 @@ function stripCodeBlocksPreservingLines(markdown: string): string {
       continue;
     }
 
-    out.push(rawLine);
+    const withoutCode = stripInlineCodeOnLine(rawLine);
+    const stripped = stripCommentsOnLine(withoutCode, false);
+    inHtmlComment = stripped.inComment;
+    out.push(stripped.text);
     prevWasBlank = isBlank;
   }
 
   return out.join("\n");
 }
 
-function blankPreservingNewlines(text: string): string {
-  return text.replace(/[^\n]/g, " ");
-}
-
-function findClosingBackticks(text: string, start: number, tickCount: number): number {
-  let pos = start;
-  while (pos < text.length) {
-    if (text[pos] === "\n" && text[pos + 1] === "\n") return -1;
-    if (text[pos] !== "`") {
-      pos += 1;
-      continue;
-    }
-    let run = 0;
-    while (pos + run < text.length && text[pos + run] === "`") {
-      run += 1;
-    }
-    if (run === tickCount) return pos;
-    pos += run;
-  }
-  return -1;
-}
-
-function stripInlineCodeAndComments(text: string): string {
+function stripMultilineInlineCode(text: string): string {
   let out = "";
   let i = 0;
   while (i < text.length) {
@@ -139,30 +224,23 @@ function stripInlineCodeAndComments(text: string): string {
       i += 2;
       continue;
     }
-    if (text[i] === "`") {
-      let tickCount = 0;
-      while (i + tickCount < text.length && text[i + tickCount] === "`") {
-        tickCount += 1;
-      }
-      const closeIdx = findClosingBackticks(text, i + tickCount, tickCount);
-      if (closeIdx === -1) {
-        out += text.slice(i, i + tickCount);
-        i += tickCount;
-      } else {
-        out += blankPreservingNewlines(text.slice(i, closeIdx + tickCount));
-        i = closeIdx + tickCount;
-      }
+    if (text[i] !== "`") {
+      out += text[i];
+      i += 1;
       continue;
     }
-    if (text.startsWith("<!--", i)) {
-      const end = text.indexOf("-->", i + 4);
-      const stop = end === -1 ? text.length : end + 3;
-      out += blankPreservingNewlines(text.slice(i, stop));
-      i = stop;
-      continue;
+    let tickCount = 0;
+    while (i + tickCount < text.length && text[i + tickCount] === "`") {
+      tickCount += 1;
     }
-    out += text[i];
-    i += 1;
+    const closeIdx = findClosingBackticks(text, i + tickCount, tickCount);
+    if (closeIdx === -1) {
+      out += text.slice(i, i + tickCount);
+      i += tickCount;
+    } else {
+      out += blankPreservingNewlines(text.slice(i, closeIdx + tickCount));
+      i = closeIdx + tickCount;
+    }
   }
   return out;
 }
@@ -302,8 +380,8 @@ function extractInlineLinks(text: string, out: LinkTarget[]): void {
 }
 
 function extractMarkdownLinks(markdown: string): LinkTarget[] {
-  const withoutBlocks = stripCodeBlocksPreservingLines(markdown);
-  const withoutInlineNoise = stripInlineCodeAndComments(withoutBlocks);
+  const withoutBlocks = stripBlocksAndCommentsPreservingLines(markdown);
+  const withoutInlineNoise = stripMultilineInlineCode(withoutBlocks);
   const targets: LinkTarget[] = [];
   const bodyWithoutRefs = extractRefDefinitions(withoutInlineNoise, targets);
   extractInlineLinks(bodyWithoutRefs, targets);
