@@ -11,6 +11,7 @@ import {
   runTextAsync,
   stripGitEnv,
 } from "./git.ts";
+import { checkMarkdownLinks } from "./markdown-links.ts";
 import { checkTextBudgets } from "./text-budget.ts";
 
 export interface VerifyTask {
@@ -186,6 +187,7 @@ export async function runVerify(repoRoot: string): Promise<void> {
   const entries = listWorkspaceEntries(repoRoot);
   checkTextBudgets(repoRoot, entries);
   checkBoundaries(repoRoot, entries);
+  checkMarkdownLinks(repoRoot, entries);
 
   const biomeBin = join(repoRoot, "node_modules", "@biomejs", "biome", "bin", "biome");
   const tscBin = join(repoRoot, "node_modules", "typescript", "bin", "tsc");
