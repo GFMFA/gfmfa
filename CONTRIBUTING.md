@@ -22,3 +22,7 @@
 
 - **Live documents**: keep one authoritative owner per fact, link downward to detail, and rewrite stale documents in place rather than appending patches.
 - **ADRs**: add an ADR in `docs/adr/` only for hard-to-reverse, non-obvious trade-offs after the decision is implemented. When a newer decision replaces an old one, record the superseded approach under `Considered Options` in the new ADR and delete the old file.
+- **Links**: match each reference format to its resolution boundary.
+  - **Live repository files**: use relative paths in tracked Markdown so links stay valid across branches and pass `pnpm run verify`.
+  - **GitHub tracker surfaces**: use bare `#N` or `owner/repo#N` inside issues and pull requests.
+  - **Tracker records and historical snapshots in Markdown**: use full GitHub URLs for issues, pull requests, comments, and attachments, and exact commit permalinks for historical files.
