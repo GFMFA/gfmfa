@@ -11,5 +11,5 @@ GFMFA organization monorepo: repo-level tooling lives in `tools/` and independen
 ## Agent skills
 
 - **Issue tracker**: track GitHub issues for `GFMFA/gfmfa` with `gh`; read `docs/agents/issue-tracker.md` before issue operations.
-- **Triage labels**: apply orthogonal state and category labels; read `docs/agents/triage-labels.md` before labeling or changing triage state.
+- **Triage and issue types**: read `docs/agents/triage-labels.md` before creating delivery issues, triaging issues, or changing their state or type.
 - **Domain docs**: single-context glossary and ADR layout rooted at `GLOSSARY.md` and `docs/adr/`; read `docs/agents/domain.md` before exploring the codebase or naming a domain concept.

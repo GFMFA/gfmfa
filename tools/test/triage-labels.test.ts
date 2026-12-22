@@ -11,17 +11,17 @@ describe("triage-labels", () => {
         repo: "GFMFA/gfmfa",
         eventState: "open",
         addedLabel: "ready-for-agent",
-        eventLabels: new Set(["needs-triage", "ready-for-agent", "bug"]),
+        eventLabels: new Set(["needs-triage", "ready-for-agent", "non-triage"]),
       },
       {
         state: "open",
-        labels: new Set(["needs-triage", "ready-for-agent", "bug"]),
+        labels: new Set(["needs-triage", "ready-for-agent", "non-triage"]),
       },
     );
     assert.deepEqual(plan, { addLabel: null, removeLabels: ["needs-triage"] });
   });
 
-  it("clears open-queue labels when an issue is closed while preserving category labels", () => {
+  it("clears open-queue labels when an issue is closed while preserving non-triage labels", () => {
     const plan = computeTriageLabelPlan(
       {
         action: "closed",
@@ -29,11 +29,11 @@ describe("triage-labels", () => {
         repo: "GFMFA/gfmfa",
         eventState: "closed",
         addedLabel: "",
-        eventLabels: new Set(["ready-for-human", "enhancement"]),
+        eventLabels: new Set(["ready-for-human", "non-triage"]),
       },
       {
         state: "closed",
-        labels: new Set(["ready-for-human", "enhancement"]),
+        labels: new Set(["ready-for-human", "non-triage"]),
       },
     );
     assert.deepEqual(plan, { addLabel: null, removeLabels: ["ready-for-human"] });
@@ -47,11 +47,11 @@ describe("triage-labels", () => {
         repo: "GFMFA/gfmfa",
         eventState: "open",
         addedLabel: "",
-        eventLabels: new Set(["wontfix", "bug"]),
+        eventLabels: new Set(["wontfix", "non-triage"]),
       },
       {
         state: "open",
-        labels: new Set(["wontfix", "bug"]),
+        labels: new Set(["wontfix", "non-triage"]),
       },
     );
     assert.deepEqual(plan, { addLabel: "needs-triage", removeLabels: ["wontfix"] });

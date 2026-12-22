@@ -14,7 +14,7 @@
 
 ## Issues and pull requests
 
-- **Issues**: file bugs and feature proposals with the repository issue forms, and use blank issues for specs or open discussions. Use Markdown task checkboxes in delivery issues only for verifiable acceptance items.
+- **Issues**: file bugs, feature proposals, and engineering tasks with the repository issue forms, which assign native `Bug`, `Feature`, or `Task` issue types. Use blank issues for specs or open discussions. Use Markdown task checkboxes in delivery issues only for verifiable acceptance items.
 - **Branches and commits**: branch from `main` for short-lived work; follow the single-line Conventional Commit format enforced by `.githooks/commit-msg` on both commits and PR titles.
 - **Pull requests**: complete every section of `.github/pull_request_template.md`. Non-draft PR validation checks unticked task items in the closing issue's body and maintainer comments; keep PRs in draft while acceptance items remain open, and re-run the `pull-request` check after ticking them. Pull requests squash-merge into `main` with linear history; contributor PRs require one maintainer approval.
 

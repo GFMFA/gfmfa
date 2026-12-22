@@ -1,0 +1,33 @@
+name: Task
+description: Track bounded engineering work that is neither a bug nor a new feature.
+type: Task
+labels: ["needs-triage"]
+body:
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - projects/<name>
+        - tools & CI
+        - Repo-wide
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      placeholder: What work needs to be completed and why.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      placeholder: "Optional: concrete conditions that confirm this task is done."
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      placeholder: "Optional: related issues, PRs, commits, or references."
