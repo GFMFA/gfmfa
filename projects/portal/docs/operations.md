@@ -65,7 +65,7 @@ Accept a run only after the command exits successfully and creates the output fi
 
 | Output | Evidence and test destination |
 | --- | --- |
-| `denied` | Use the sanitized GraphQL response as the source for a repository access denial when adding a query fixture to the [GitHub adapter](../test/network.ts). |
+| `denied` | Remove private identifiers from the recorded GraphQL response before using it for a repository access denial in the [GitHub adapter](../test/network.ts). |
 | `outsiderStatus` | Compare the REST status with the [non-collaborator case](../test/github.worker.test.ts). |
 | `issue` | Check the rendered local mention against the [codec assertions](../test/codec.test.ts). The sample omits comments and redacts HTTPS URLs in rendered HTML. |
 | `upload`, `completion` | Compare the first chunk’s status and range and the final status with the [Drive relay tests](../test/assets.worker.test.ts) and [browser upload fixture](../browser/local.ts). |
