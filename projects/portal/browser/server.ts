@@ -19,7 +19,11 @@ const mf = new Miniflare(
     port: 8793,
     modules: true,
     script: bundle.outputFiles[0].text,
-    assets: { directory: "dist", binding: "ASSETS", routerConfig: { has_user_worker: true } },
+    assets: {
+      directory: "dist/browser",
+      binding: "ASSETS",
+      routerConfig: { has_user_worker: true },
+    },
     d1Databases: ["DB"],
     bindings: {
       APP_KEY: generateKeyPairSync("rsa", { modulusLength: 2048 })
