@@ -23,7 +23,7 @@ A named unit of **Portal** membership that can own **Folders** and correspond to
 _Avoid_: Team, department, squad, user group, circle
 
 **Group Lead**:
-A **Member** with authority over ordinary membership in one **Group** and the **Assets** in its **Folders**. This authority belongs to that membership and leaves the **Portal Role** unchanged.
+A **Member** with authority over ordinary membership in one **Group** and **Asset** placement in its **Folders**. This authority belongs to that membership and leaves the **Portal Role** unchanged.
 _Avoid_: Team maintainer, group admin, moderator
 
 **Invite**:
@@ -45,11 +45,11 @@ Authorship under the **Member**'s own **External Identity** with write access to
 _Avoid_: Native post, personal write
 
 **Proxied Authorship**:
-Authorship credited to a **Member** in **Portal** when **Portal** publishes on that person's behalf through its GitHub App.
+Authorship credited to a **Member** when **Portal** publishes on their behalf because they lack an **External Identity** with repository write access.
 _Avoid_: Bot post, ghost write, anonymous proxy
 
 **Local Assignment**:
-Responsibility for a GitHub issue assigned in **Portal** to a **Member** who lacks access to the repository. It is independent of whether the issue has **Direct Authorship** or **Proxied Authorship**.
+An issue assignment recorded in **Portal** for a **Member** who had no **External Identity** with repository access at the time of assignment. It is independent of whether the issue has **Direct Authorship** or **Proxied Authorship**.
 _Avoid_: Local ownership, proxy assignment
 
 **Node Sidecar**:
