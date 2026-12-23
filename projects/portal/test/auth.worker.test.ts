@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { api } from "./fixture.ts";
+import { admin, api } from "./fixture.ts";
 
 it("does not disclose private routes before admission", async () => {
   const { request } = await api();
@@ -91,4 +91,44 @@ it("rejects revoked invites during verification and reports invalid server confi
   expect((await request("/auth/verify", data)).status).toBe(403);
   Object.assign(bindings, { LOCALE: '{"ui":{"Sign in":5}}' });
   expect((await request("/locale")).status).toBe(500);
+});
+
+it("invalidates undelivered codes and permits an immediate retry", async () => {
+  const f = await api();
+  let code = "";
+  const deliver = f.bindings.EMAIL.send;
+  f.bindings.EMAIL.send = async ({ subject }) => {
+    code = subject.slice(0, 6);
+    throw Error("unavailable");
+  };
+  expect((await f.request("/auth/start", { email: admin })).ok).toBe(false);
+  expect(code).toMatch(/^\d{6}$/);
+  expect(
+    (await f.request("/auth/verify", { email: admin, code, name: "A", real: "Alex" })).status,
+  ).toBe(403);
+  f.bindings.EMAIL.send = deliver;
+  expect(await f.login()).toContain("__Host-portal");
+  expect(f.mail).toHaveLength(1);
+});
+
+it("removes a rejected email Invite with its Group defaults but keeps other Invites", async () => {
+  const f = await api();
+  const owner = await f.login();
+  const { id } = await (await f.request("/groups", { name: "Design" }, owner)).json<{
+    id: string;
+  }>();
+  const invite = { groups: [id], uses: 1, days: 1 };
+  expect((await f.request("/invites", invite, owner)).ok).toBe(true);
+  f.providers.faults.email = true;
+  const named = { ...invite, email: "artist@example.test" };
+  expect((await f.request("/invites", named, owner)).ok).toBe(false);
+  expect(await (await f.request("/invites", undefined, owner)).json()).toMatchObject([
+    { email: null },
+  ]);
+  f.providers.faults.email = false;
+  const { token } = await (await f.request("/invites", named, owner)).json<{ token: string }>();
+  const cookie = await f.login(named.email, token);
+  expect(await (await f.request("/members?group=" + id, undefined, cookie)).json()).toMatchObject({
+    members: [{ email: named.email }],
+  });
 });

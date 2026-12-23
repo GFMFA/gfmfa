@@ -1,24 +1,7 @@
 import { vi } from "vitest";
 import { api } from "./fixture.ts";
-export const root = {
-  id: "I_1",
-  number: 1,
-  title: "Walk",
-  body: "Intro",
-  author: { id: "U_1", login: "native" },
-  comments: { totalCount: 0, nodes: [], pageInfo: { hasNextPage: false } },
-  labels: { nodes: [] },
-  assignees: { nodes: [] },
-  issueType: { name: "Task" },
-  state: "OPEN",
-};
-export const repo = {
-  id: "R",
-  issueTypes: { nodes: [{ name: "Task", id: "T" }] },
-  labels: { nodes: [] },
-  discussionCategories: { nodes: [] },
-  issue: root,
-};
+
+export { repo, root } from "./github-fake.ts";
 export async function network() {
   const f = await api();
   const keys = await crypto.subtle.generateKey(
@@ -43,41 +26,33 @@ export async function network() {
       ),
     ),
   });
-  const writes: { query: string; variables: { input: Record<string, unknown> }; auth: string }[] =
-    [];
-  const handler = {
-    errors: undefined as { type: string; path: string[] }[] | undefined,
-    read: (_query: string): unknown => ({ repository: repo }),
-    write: (_query: string): unknown => ({ createIssue: { issue: root } }),
-    extra: (url: string, _init: RequestInit): Response | Promise<Response> => {
-      throw Error(url);
-    },
-  };
-  vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
-    if (url.endsWith("/app/installations/1/access_tokens"))
-      return Response.json({ token: "ghs_app" });
-    if (url.endsWith("/graphql")) {
-      const { query, variables } = JSON.parse(String(init.body));
-      const mutation = query.startsWith("mutation");
-      if (mutation)
-        writes.push({
-          query,
-          variables,
-          auth: new Headers(init.headers).get("Authorization") ?? "",
-        });
-      return Response.json({
-        data: mutation ? handler.write(query) : handler.read(query),
-        errors: mutation ? handler.errors : undefined,
-      });
-    }
-    if (url.endsWith("/contents/.github/ISSUE_TEMPLATE"))
-      return new Response(null, { status: 404 });
-    return handler.extra(url, init);
-  });
+  const { writes, handler, issues, discussions } = f.providers.github;
+  vi.stubGlobal("fetch", f.providers.fetch);
   const owner = await f.login();
   const { token } = await (await f.request("/invites", { uses: 1, days: 1 }, owner)).json<{
     token: string;
   }>();
   const member = await f.login("member@example.test", token);
-  return { ...f, writes, handler, owner, member };
+  async function connect() {
+    const start = await f.request("/github", {}, member);
+    const { url } = await start.json<{ url: string }>();
+    const state = new URL(url).searchParams.get("state");
+    const result = await f.request(
+      "/callback?code=test&state=" + state,
+      undefined,
+      member + "; " + start.headers.get("set-cookie")?.split(";")[0],
+    );
+    if (result.status !== 302) throw Error("OAuth failed");
+  }
+  return {
+    ...f,
+    writes,
+    handler,
+    issues,
+    discussions,
+    owner,
+    member,
+    connect,
+    faults: f.providers.faults,
+  };
 }

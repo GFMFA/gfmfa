@@ -218,6 +218,28 @@ export class MutationRejected extends HTTPException {
     super(502);
   }
 }
+type GraphError = { type?: string; path?: string[]; extensions?: { code?: string } };
+function rejected(error: GraphError, noData: boolean) {
+  const type = error.type ?? error.extensions?.code;
+  if (error.path?.length)
+    return (
+      error.path.length === 1 && ["FORBIDDEN", "UNPROCESSABLE", "NOT_FOUND"].includes(type ?? "")
+    );
+  // A data object can signal execution even if every mutation field is null.
+  return (
+    noData &&
+    (!type ||
+      [
+        "GRAPHQL_VALIDATION_FAILED",
+        "GRAPHQL_PARSE_FAILED",
+        "VALIDATION",
+        "VALIDATION_FAILED",
+        "BAD_USER_INPUT",
+        "RATE_LIMITED",
+        "MAX_NODE_LIMIT_EXCEEDED",
+      ].includes(type))
+  );
+}
 export async function graph<T>(token: string, query: string, variables: Record<string, unknown>) {
   const response = await github("/graphql", token, {
     method: "POST",
@@ -226,15 +248,11 @@ export async function graph<T>(token: string, query: string, variables: Record<s
   if (query.startsWith("mutation") && [400, 401, 403, 404, 422, 429].includes(response.status))
     throw new MutationRejected();
   if (!response.ok) deny(502);
-  const result = await response.json<{ data: T; errors?: { type?: string; path?: string[] }[] }>();
+  const result = await response.json<{ data: T; errors?: GraphError[] }>();
   if (
     query.startsWith("mutation") &&
     result.errors?.length &&
-    result.errors.every(
-      (err) =>
-        ["FORBIDDEN", "UNPROCESSABLE", "NOT_FOUND"].includes(err.type ?? "") &&
-        err.path?.length === 1,
-    ) &&
+    result.errors.every((err) => rejected(err, !("data" in result) || result.data === null)) &&
     !Object.values(result.data ?? {}).some(Boolean)
   )
     throw new MutationRejected();

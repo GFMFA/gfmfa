@@ -1,6 +1,7 @@
 import { applyD1Migrations, reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import worker from "../src/worker.ts";
+import { boundary } from "./boundary.ts";
 
 declare global {
   namespace Cloudflare {
@@ -14,17 +15,13 @@ export const admin = "owner@example.test";
 export async function api() {
   await reset();
   await applyD1Migrations(env.DB, env.MIGRATIONS);
-  const mail: { to: string; subject: string; text: string }[] = [];
-  const jobs: import("../src/events.ts").Job[] = [];
+  const providers = boundary(env.DB);
+  const { mail, jobs, EMAIL, EVENTS, DB } = providers;
   const bindings = {
     WEBHOOK: "hook",
     GRACE: "86400",
-    EVENTS: {
-      async send(job: (typeof jobs)[number]) {
-        jobs.push(job);
-      },
-    },
-    DB: env.DB,
+    EVENTS,
+    DB,
     ORIGIN: "https://portal.test",
     OWNER: admin,
     DRIVE_CLIENT: "a",
@@ -40,11 +37,7 @@ export async function api() {
     KEY: "a".repeat(32),
     FROM: "mail@notify.example.test",
     SENDER: "Portal",
-    EMAIL: {
-      async send(message: (typeof mail)[number]) {
-        mail.push(message);
-      },
-    },
+    EMAIL,
   };
   async function request(path: string, body?: unknown, cookie = "") {
     return worker.fetch(
@@ -71,5 +64,5 @@ export async function api() {
     if (!r.ok) throw Error(await r.text());
     return r.headers.get("set-cookie")?.split(";")[0] ?? "";
   }
-  return { jobs, request, mail, challenge, login, bindings };
+  return { providers, jobs, request, mail, challenge, login, bindings };
 }

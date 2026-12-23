@@ -51,11 +51,8 @@ import worker from "../src/worker.ts";
 import { network } from "./network.ts";
 
 it("uses native Task and restores proxied authorship despite an external edit", async () => {
-  const { request, member, writes, bindings } = await network();
-  await worker.queue(
-    { messages: [{ body: { reason: "opened", kind: "issues", node: "I_1", number: 1 } }] },
-    bindings,
-  );
+  const { request, member, writes, bindings, issues } = await network();
+  const { id } = await (await request("/me", undefined, member)).json<{ id: string }>();
   const created = await request("/issues", { title: "Walk", body: "Intro" }, member);
   expect(created.status).toBe(200);
   expect(writes[0].auth).toBe("Bearer ghs_app");
@@ -64,14 +61,29 @@ it("uses native Task and restores proxied authorship despite an external edit", 
     title: "Walk",
     body: expect.stringContaining("portal:meta"),
   });
+  issues[0].body = "Edited outside Portal";
+  await worker.queue(
+    { messages: [{ body: { reason: "edited", kind: "issues", node: "I_1", number: 1 } }] },
+    bindings,
+  );
   const read = await request("/issues/1", undefined, member);
-  expect(await read.json()).toMatchObject({ body: "Intro", author: { name: "Example" } });
+  expect(await read.json()).toMatchObject({
+    body: "Edited outside Portal",
+    author: { id },
+    canEdit: true,
+  });
+  expect((await request("/issues/1", { action: "edit", body: "Updated" }, member)).status).toBe(
+    200,
+  );
 });
 it("rejects edits by unrelated Members and preserves proxied ownership on moderation", async () => {
   const { request, handler, member, owner, writes } = await network();
+  const read = handler.read;
+  handler.read = () => ({ repository: repo });
   const edit = { action: "edit", body: "Changed" };
   expect((await request("/issues/1", edit, member)).status).toBe(403);
   expect(writes).toHaveLength(0);
+  handler.read = read;
   await request("/issues", { title: "Walk", body: "Intro" }, member);
   handler.write = () => ({ updateIssue: { clientMutationId: null } });
   expect((await request("/issues/1", edit, owner)).status).toBe(200);

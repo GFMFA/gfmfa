@@ -1,5 +1,5 @@
 import { LoaderCircle } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { Copy } from "../src/copy.ts";
 
 let locale: Partial<Record<Copy, string>> = {};
@@ -27,9 +27,9 @@ export async function api<T>(path: string, data?: unknown): Promise<T> {
         },
   );
   if (response.status === 401 && path !== "/me") location.reload();
-  if (path === "/issues" && data !== undefined && response.status === 409)
+  if (response.status === 409)
     throw new Error(
-      t("Check Issues before submitting again. The original submission may still be in progress."),
+      t("Check the result before submitting again. The original request may still be in progress."),
     );
   if (!response.ok)
     throw new Error(
@@ -43,7 +43,22 @@ export async function api<T>(path: string, data?: unknown): Promise<T> {
               ? t("Limit reached. Check storage or try later")
               : t("Request failed. Try again"),
     );
-  return response.json();
+  const result = await response.json<T>();
+  if (
+    data !== undefined &&
+    result &&
+    typeof result === "object" &&
+    "recoveryRequired" in result &&
+    result.recoveryRequired
+  ) {
+    const number = "number" in result ? "#" + result.number + " · " : "";
+    warn(
+      new Error(
+        number + t("Contribution saved. Ask an admin to verify authorship and assignments."),
+      ),
+    );
+  }
+  return result;
 }
 export async function language() {
   const pack = await api<{ ui: typeof locale; taxonomy: typeof labels; lang: string }>("/locale");
@@ -83,12 +98,18 @@ export function Form({
   submit,
   children,
 }: {
-  submit: (form: FormData) => Promise<unknown>;
+  submit: (form: FormData, requestId: string) => Promise<unknown>;
   children: ReactNode;
 }) {
   const [busy, set] = useState(false);
+  const request = useRef<string | null>(null);
+  function edited({ target }: { target: EventTarget }) {
+    if (target instanceof HTMLElement && "name" in target && target.name) request.current = null;
+  }
   return (
     <form
+      onInput={edited}
+      onChange={edited}
       onSubmit={(event) => {
         event.preventDefault();
         if (busy) return;
@@ -96,7 +117,9 @@ export function Form({
         const data = new FormData(event.currentTarget);
         run(async () => {
           try {
-            await submit(data);
+            request.current ??= crypto.randomUUID();
+            await submit(data, request.current);
+            request.current = null;
           } finally {
             set(false);
           }

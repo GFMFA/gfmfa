@@ -1,6 +1,14 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
-test("admission, responsive navigation and discussion handoff", async ({ page }) => {
+async function control(page: Page, action: "reset" | "drop" | "repair" | "warning") {
+  const response = await page.request.post("/__test/" + action, {
+    headers: { "x-portal-test": "1" },
+  });
+  expect(response.status()).toBe(204);
+}
+
+test.beforeEach(async ({ page }) => {
+  await control(page, "reset");
   await page.goto("/");
   await page.getByLabel("Email").fill("owner@example.test");
   await page.getByRole("button", { name: "Send code" }).click();
@@ -11,6 +19,31 @@ test("admission, responsive navigation and discussion handoff", async ({ page })
   await page.getByLabel("Real name").fill("Alex Example");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await page.getByText("Planning our winter exhibition").waitFor();
+});
+
+async function submit(page: Page, button: string) {
+  const pending = page.waitForRequest((r) => r.method() === "POST");
+  await page.locator('button[type="submit"]').filter({ hasText: button }).click();
+  const { requestId } = (await pending).postDataJSON();
+  expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
+  return requestId as string;
+}
+
+async function lose(page: Page, button: string) {
+  await control(page, "drop");
+  const request = await submit(page, button);
+  await expect(page.locator(".error")).toBeVisible();
+  await page.locator(".error").click();
+  return request;
+}
+
+async function retry(page: Page, button: string) {
+  const request = await lose(page, button);
+  expect(await submit(page, button)).toBe(request);
+  return request;
+}
+
+test("admission, responsive navigation and discussion handoff", async ({ page }) => {
   for (const width of [360, 430, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 810 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
@@ -48,25 +81,115 @@ test("admission, responsive navigation and discussion handoff", async ({ page })
     .locator("input[type=file]")
     .setInputFiles({ name: "scene.mp4", mimeType: "video/mp4", buffer: Buffer.alloc(8388609) });
   await expect(page.getByLabel("Body")).toHaveValue(/scene.mp4.*8388609 B/);
-  // Lose the first HTTP response only after the Worker has confirmed the creation.
-  await page.route(
-    "**/issues",
-    async (route) => {
-      const response = await route.fetch();
-      expect(response.status()).toBe(200);
-      expect(await response.json()).toMatchObject({ number: 13 });
-      await route.abort();
-    },
-    { times: 1 },
-  );
-  const publish = page.getByRole("button", { name: "Publish" });
-  await publish.click();
-  await expect(page.locator(".error")).toBeVisible();
-  await page.locator(".error").click();
-  await publish.click();
+
+  await retry(page, "Publish");
   await expect(page).toHaveURL(/#issues\/13$/);
+  await expect(page.getByText("Bug · Open", { exact: false })).toBeVisible();
+  await expect(page.locator(".prose")).toContainText("discussions/12");
+  await expect(page.locator(".prose")).toContainText("scene.mp4");
+  await page.getByLabel("Body").fill("Ready");
+  await retry(page, "Comment");
+  await expect(page.getByText("Ready", { exact: true })).toHaveCount(1);
   await page.getByRole("navigation").getByText("Files").click();
   await expect(page.locator("video")).toHaveCount(1);
   await page.getByRole("navigation").getByText("Members").click();
   await expect(page.getByText("Alex Example", { exact: false })).toBeVisible();
+});
+
+async function draft(page: Page) {
+  await page.getByRole("link", { name: "New discussion" }).click();
+  await page.getByLabel("Title").fill("Opening times");
+  await page.getByLabel("Body").fill("When do we open?");
+}
+
+test("replays a discussion, comments and replies but allows a deliberate identical comment", async ({
+  page,
+}) => {
+  await draft(page);
+  await control(page, "repair");
+  await retry(page, "Publish");
+  await expect(page).toHaveURL(/#discussions\/13$/);
+  await page.getByLabel("Body").fill("At noon");
+  const first = await retry(page, "Comment");
+  await expect(page.getByText("At noon", { exact: true })).toHaveCount(1);
+  await page.getByRole("button", { name: "Reply" }).click();
+  await page.locator("article").getByLabel("Body").fill("Agreed");
+  await retry(page, "Reply");
+  await expect(page.locator(".reply")).toHaveCount(1);
+  await page.getByLabel("Body").fill("At noon");
+  expect(await submit(page, "Comment")).not.toBe(first);
+  await expect(page.getByText("At noon", { exact: true })).toHaveCount(2);
+});
+
+test("editing even back to the original text starts a new request", async ({ page }) => {
+  await page.getByText("Planning our winter exhibition").click();
+  const editor = page.getByLabel("Body");
+  await editor.fill("First");
+  const first = await lose(page, "Comment");
+  await editor.fill("Revised");
+  await editor.fill("First");
+  expect(await submit(page, "Comment")).not.toBe(first);
+  await expect(page.getByText("First", { exact: true })).toHaveCount(2);
+});
+
+test("reuses the Folder request after losing the response", async ({ page }) => {
+  await page.getByRole("navigation").getByText("Files").click();
+  await page.getByText("New folder").click();
+  await page.getByLabel("Name").fill("Art");
+  await retry(page, "Create");
+  await expect(page).toHaveURL(/#files\/[\da-f-]+$/);
+  await page.getByRole("navigation").getByText("Files").click();
+  await expect(page.getByRole("link", { name: "Art" })).toHaveCount(1);
+});
+
+for (const kind of ["issue", "discussion", "comment"]) {
+  test(
+    "warns after confirmed " + kind + " when neither recovery path is available",
+    async ({ page }) => {
+      if (kind === "issue") {
+        await page.getByRole("navigation").getByText("Issues").click();
+        await page.getByRole("link", { name: "New issue" }).click();
+        await page.getByLabel("Title").fill("Opening times");
+        await page.getByLabel("Body").fill("Set the schedule");
+      } else if (kind === "discussion") await draft(page);
+      else {
+        await page.getByText("Planning our winter exhibition").click();
+        await page.getByLabel("Body").fill("Opening times");
+      }
+      await control(page, "warning");
+      await submit(page, kind === "comment" ? "Comment" : "Publish");
+      await expect(page.getByText("Opening times", { exact: true })).toBeVisible();
+      await expect(page.locator(".error")).toContainText(
+        "Contribution saved. Ask an admin to verify authorship and assignments.",
+      );
+    },
+  );
+}
+
+test("never falls back to root while a Folder is awaiting repair", async ({ page }) => {
+  await page.getByRole("navigation").getByText("Files").click();
+  await page.getByText("New folder").click();
+  await page.getByLabel("Name").fill("Pending");
+  await control(page, "repair");
+  await submit(page, "Create");
+  await expect(page).toHaveURL(/#files\/[\da-f-]+$/);
+  await expect(
+    page.getByText("This folder is unavailable. It may still be syncing."),
+  ).toBeVisible();
+  await expect(page.locator("input[type=file]")).toHaveCount(0);
+  await expect(page.getByText("New folder")).toHaveCount(0);
+  await page.locator('main a[href="#files"]').click();
+  await expect(page.getByText("New folder")).toBeVisible();
+});
+
+test("retains the request after a failed attachment upload", async ({ page }) => {
+  await draft(page);
+  const first = await lose(page, "Publish");
+  await page
+    .locator("input[type=file]")
+    .setInputFiles({ name: "empty.txt", mimeType: "text/plain", buffer: Buffer.alloc(0) });
+  await expect(page.locator(".error")).toBeVisible();
+  await page.locator(".error").click();
+  expect(await submit(page, "Publish")).toBe(first);
+  await expect(page).toHaveURL(/#discussions\/13$/);
 });

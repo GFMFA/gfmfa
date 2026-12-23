@@ -54,32 +54,47 @@ auth.post("/auth/start", async (c) => {
         ).first())))
   )
     return c.json({});
-  const limit = await sql(
-    c,
-    "INSERT INTO limits VALUES(?,?) ON CONFLICT(key) DO UPDATE SET until=excluded.until WHERE until<=? RETURNING key",
-    input.email,
-    now() + 60,
-    now(),
-  ).first();
-  if (!limit) return c.json({});
   const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, "0");
   const link = id();
-  await sql(
-    c,
-    "INSERT OR REPLACE INTO challenges VALUES(?,?,?,?,?,5)",
-    input.email,
-    await hash(c.env, `${input.email}:${code}`),
-    await hash(c.env, link),
-    digest,
-    now() + 600,
-  ).run();
+  const challenge = await hash(c.env, link);
   const m = messages(c.env);
-  await send(
-    c.env,
-    input.email,
-    `${code} ${m.code}`,
-    `${m.signIn} ${c.env.ORIGIN}/#${new URLSearchParams({ email: input.email, link, ...(member ? { mode: "login" } : {}) })}`,
-  );
+  const [limit] = await c.env.DB.batch([
+    sql(
+      c,
+      `INSERT INTO limits(key,until,challenge) VALUES(?,?,?)
+        ON CONFLICT(key) DO UPDATE SET until=excluded.until,challenge=excluded.challenge WHERE until<=?`,
+      input.email,
+      now() + 60,
+      challenge,
+      now(),
+    ),
+    sql(
+      c,
+      `INSERT OR REPLACE INTO challenges
+      SELECT key,?,challenge,?,?,5 FROM limits WHERE key=? AND challenge=?`,
+      await hash(c.env, `${input.email}:${code}`),
+      digest,
+      now() + 600,
+      input.email,
+      challenge,
+    ),
+  ]);
+  if (!limit.meta.changes) return c.json({});
+  try {
+    await send(
+      c.env,
+      input.email,
+      `${code} ${m.code}`,
+      `${m.signIn} ${c.env.ORIGIN}/#${new URLSearchParams({ email: input.email, link, ...(member ? { mode: "login" } : {}) })}`,
+    );
+  } catch (error) {
+    // A slow failure must not revoke a newer challenge after the cooldown.
+    await c.env.DB.batch([
+      sql(c, "DELETE FROM limits WHERE key=? AND challenge=?", input.email, challenge),
+      sql(c, "DELETE FROM challenges WHERE email=? AND link=?", input.email, challenge),
+    ]);
+    throw error;
+  }
   return c.json({});
 });
 auth.post("/auth/verify", async (c) => {
