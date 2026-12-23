@@ -132,7 +132,7 @@ try {
 } finally {
   terminal.close();
 }
-console.log("Waiting for attachment expiry (up to 20 minutes)");
+console.log("Checking attachment expiry for up to 20 minutes");
 for (let i = 0; i < 40 && [200, 206].includes(await status(first)); i++) await wait(30000);
 assert.ok([401, 403, 404].includes(await status(first)));
 const refreshed = await thread(env, await installation(env), "issues", number);
