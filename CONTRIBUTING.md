@@ -9,8 +9,10 @@
 
 ## Verification
 
-- **Local check**: run `pnpm run verify` to check structure and formatting globally and typecheck and test projects changed since HEAD (including untracked files). Shared changes, workspace dependencies, unknown baselines and clean trees run everything. Use `pnpm run verify:all` to force full verification. The `pre-push` hook enforces a clean working tree matching `HEAD` and checks changes from each remote tip to HEAD.
-- **CI**: GitHub Actions runs `pnpm run verify:all` on pull requests and pushes to `main`, and runs PR validation on pull requests.
+- **Local edits** — Run `pnpm run verify`. Text budgets, import boundaries, Markdown links and Biome checks cover the repository. Typechecks and tests cover projects with staged, unstaged or untracked changes relative to `HEAD`.
+- **Full verification** — Run `pnpm run verify:all` to include repository tooling and every project. Local verification takes this path when a change falls outside a project, the baseline is unavailable, the diff is empty or a project declares a workspace dependency.
+- **Push** — The [pre-push hook](tools/lib/pre-push.ts) requires a clean tree and the checked-out `HEAD` as the new tip of every ref that publishes a commit. It checks the union of changes from the previous remote tips to `HEAD`. New branches trigger full verification. Deletion-only pushes skip verification.
+- **CI** — The [verification workflow](.github/workflows/verify.yml) runs full verification on pull requests and pushes to `main`. For pull request validation and the draft exemption, see [Issues and pull requests](#issues-and-pull-requests).
 
 ## Issues and pull requests
 
