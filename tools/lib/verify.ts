@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { checkBoundaries } from "./boundaries.ts";
 import {
   type CommandResult,
+  gitText,
   isRecord,
   listWorkspaceEntries,
   RepoError,
@@ -15,6 +16,7 @@ import { checkMarkdownLinks } from "./markdown-links.ts";
 import { checkTextBudgets } from "./text-budget.ts";
 
 export interface VerifyTask {
+  project?: string;
   label: string;
   run: () => Promise<CommandResult>;
 }
@@ -134,6 +136,7 @@ export function discoverTestTasks(repoRoot: string): VerifyTask[] {
     if (existsSync(verifyManifest)) {
       const command = readVerifyManifestCommand(name, verifyManifest);
       tasks.push({
+        project: name,
         label: `projects/${name}`,
         run: () => runProjectCommand(command, projectDir),
       });
@@ -143,6 +146,7 @@ export function discoverTestTasks(repoRoot: string): VerifyTask[] {
     const pkgPath = join(projectDir, "package.json");
     if (existsSync(pkgPath) && hasPackageTestScript(name, pkgPath)) {
       tasks.push({
+        project: name,
         label: `projects/${name}`,
         run: () =>
           runPnpmAsync(["--dir", projectDir, "test"], { cwd: repoRoot, env: stripGitEnv() }),
@@ -183,7 +187,36 @@ export async function runTests(repoRoot: string): Promise<void> {
   }
 }
 
-export async function runVerify(repoRoot: string): Promise<void> {
+type Baseline = "all" | "local" | string[];
+
+function impacted(root: string, baseline: Baseline) {
+  if (baseline === "all") return;
+  const commands =
+    baseline === "local"
+      ? [
+          ["diff", "--no-renames", "--name-only", "-z", "HEAD", "--"],
+          ["ls-files", "--others", "--exclude-standard", "-z"],
+        ]
+      : baseline.map((base) => ["diff", "--no-renames", "--name-only", "-z", base, "HEAD", "--"]);
+  const projects = new Set<string>();
+  for (const args of commands) {
+    const diff = gitText(args, { cwd: root });
+    if (diff.returncode !== 0) return;
+    for (const file of diff.stdout.split("\0").filter(Boolean)) {
+      const [prefix, name] = file.split("/");
+      if (prefix !== "projects" || !name) return;
+      projects.add(name);
+    }
+  }
+  if (!projects.size) return;
+  for (const name of discoverProjectDirs(root)) {
+    const pkg = join(root, "projects", name, "package.json");
+    if (existsSync(pkg) && readFileSync(pkg, "utf8").includes("workspace:")) return;
+  }
+  return projects;
+}
+export async function runVerify(repoRoot: string, baseline: Baseline = "local"): Promise<void> {
+  const scope = impacted(repoRoot, baseline);
   const entries = listWorkspaceEntries(repoRoot);
   checkTextBudgets(repoRoot, entries);
   checkBoundaries(repoRoot, entries);
@@ -197,17 +230,24 @@ export async function runVerify(repoRoot: string): Promise<void> {
       run: () =>
         runTextAsync(process.execPath, [biomeBin, "check"], { cwd: repoRoot, env: stripGitEnv() }),
     },
-    ...discoverTsConfigs(repoRoot).map((configPath) => ({
-      label: `tsc (${configPath})`,
-      run: () =>
-        runTextAsync(process.execPath, [tscBin, "--noEmit", "-p", configPath], {
-          cwd: repoRoot,
-          env: stripGitEnv(),
-        }),
-    })),
+    ...discoverTsConfigs(repoRoot)
+      .filter((path) => !scope || scope.has(path.split("/")[1]))
+      .map((configPath) => ({
+        label: `tsc (${configPath})`,
+        run: () =>
+          runTextAsync(process.execPath, [tscBin, "--noEmit", "-p", configPath], {
+            cwd: repoRoot,
+            env: stripGitEnv(),
+          }),
+      })),
   ];
 
-  const allFailures = await runTasksConcurrently([...staticTasks, ...discoverTestTasks(repoRoot)]);
+  const allFailures = await runTasksConcurrently([
+    ...staticTasks,
+    ...discoverTestTasks(repoRoot).filter(
+      (task) => !scope || (task.project && scope.has(task.project)),
+    ),
+  ]);
   if (allFailures.length > 0) {
     throw new RepoError(allFailures.join("\n\n"));
   }

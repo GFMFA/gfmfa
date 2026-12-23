@@ -36,4 +36,4 @@ jobs:
           node-version: "24"
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run verify
+      - run: pnpm run verify:all
