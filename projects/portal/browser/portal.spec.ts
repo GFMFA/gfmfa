@@ -32,10 +32,16 @@ test("admission, responsive navigation and discussion handoff", async ({ page })
     "/attachments/discussions/12/D/1?download",
   ]);
   await page.getByRole("link", { name: "Convert to issue" }).click();
-  await expect(page.locator('select[name="type"]')).toHaveValue("Bug");
-  await page.getByLabel("Template").selectOption({ label: "Feature" });
-  await expect(page.locator('select[name="type"]')).toHaveValue("Feature");
-  await page.getByLabel("Template").selectOption({ label: "Bug" });
+  const template = page.getByLabel("Template");
+  const type = page.locator('select[name="type"]');
+  await expect(type).toHaveValue("Task");
+  await expect(template.locator("option:checked")).toHaveText("Task");
+  await template.selectOption({ label: "Bug" });
+  await expect(type).toHaveValue("Bug");
+  await template.selectOption({ label: "Feature" });
+  await expect(type).toHaveValue("Feature");
+  await template.selectOption({ label: "Bug" });
+  await expect(type).toHaveValue("Bug");
   await expect(page.getByLabel("Title")).toHaveValue("Planning our winter exhibition");
   await expect(page.getByLabel("Body")).toHaveValue(/discussions\/12/);
   await page
