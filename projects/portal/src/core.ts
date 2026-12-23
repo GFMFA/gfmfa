@@ -12,6 +12,11 @@ export type Member = {
 export type Bindings = {
   DB: D1Database;
   KEY: string;
+  APP_KEY: string;
+  INSTALLATION: string;
+  REPO: string;
+  CLIENT: string;
+  CLIENT_SECRET: string;
   OWNER: string;
   ORIGIN: string;
   FROM: string;

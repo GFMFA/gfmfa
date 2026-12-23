@@ -41,15 +41,19 @@ _Avoid_: Deleted user, archived account
 ### Collaboration
 
 **Direct Authorship**:
-Upstream content creation recorded directly under a **Member**'s bound **External Identity** when that identity holds write access to the upstream repository.
+Authorship under the **Member**'s own **External Identity** with write access to the GitHub repository.
 _Avoid_: Native post, personal write
 
 **Proxied Authorship**:
-Upstream content creation recorded by the **Portal** on behalf of a **Member** without upstream write access, attributed back to that **Member** through a **Node Sidecar**.
+Authorship credited to a **Member** when **Portal** publishes on their behalf because they lack an **External Identity** with repository write access.
 _Avoid_: Bot post, ghost write, anonymous proxy
 
+**Local Assignment**:
+An issue assignment recorded in **Portal** for a **Member** who had no **External Identity** with repository access at the time of assignment. It is independent of whether the issue has **Direct Authorship** or **Proxied Authorship**.
+_Avoid_: Local ownership, proxy assignment
+
 **Node Sidecar**:
-Supplementary **Portal** record associated with an upstream discussion, issue, or comment, holding **Proxied Authorship**, local assignments, each **Asset Reference**, and unread notification state.
+The supplementary **Portal** record for one GitHub discussion, issue or comment. It is the authority for **Proxied Authorship** and **Local Assignment** on that contribution.
 _Avoid_: Shadow record, local copy
 
 ### Files
