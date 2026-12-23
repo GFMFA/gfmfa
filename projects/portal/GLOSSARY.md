@@ -40,6 +40,10 @@ _Avoid_: Deleted user, archived account
 
 ### Collaboration
 
+**Contribution**:
+A GitHub discussion, issue or comment published or managed through **Portal**.
+_Avoid_: Post, entry, item
+
 **Direct Authorship**:
 Authorship under the **Member**'s own **External Identity** with write access to the GitHub repository.
 _Avoid_: Native post, personal write
@@ -53,7 +57,7 @@ An issue assignment recorded in **Portal** for a **Member** who had no **Externa
 _Avoid_: Local ownership, proxy assignment
 
 **Node Sidecar**:
-The supplementary **Portal** record for one GitHub discussion, issue or comment. It is the authority for **Proxied Authorship** and **Local Assignment** on that contribution.
+The supplementary **Portal** record for one **Contribution**. It is the authority for **Proxied Authorship** and **Local Assignment** on that **Contribution**.
 _Avoid_: Shadow record, local copy
 
 **Root Thread**:
@@ -63,7 +67,7 @@ _Avoid_: Conversation, notification group
 ### Files
 
 **Asset**:
-A file managed by **Portal** with a permanent identity independent of its storage location. The same file can appear in a **Folder**, in contributions and as a **Member**'s avatar.
+A file managed by **Portal** with a permanent identity independent of its storage location. The same file can appear in a **Folder**, in a **Contribution** and as a **Member**'s avatar.
 _Avoid_: Attachment, upload, blob, drive file
 
 **Folder**:
@@ -71,7 +75,7 @@ A named container in the shared file hierarchy that can belong to a **Group**. T
 _Avoid_: Directory, bucket, partition
 
 **Asset Reference**:
-A live link to an **Asset** in a GitHub discussion, issue or comment.
+A live link to an **Asset** in a **Contribution**.
 _Avoid_: Attachment binding, file association
 
 **Orphan Asset**:
