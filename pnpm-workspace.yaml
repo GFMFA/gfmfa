@@ -1,2 +1,6 @@
 packages:
   - "projects/*"
+allowBuilds:
+  esbuild: false
+  workerd: false
+  sharp: false

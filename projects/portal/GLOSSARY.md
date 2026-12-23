@@ -1,41 +1,41 @@
 # Portal
 
-Internal collaboration workspace that presents an organization's upstream discussions, issues, and project boards alongside unified **Member** identity, **Group** directory, and managed **Asset** storage.
+**Portal** lets **Members** collaborate and share files whether or not they have GitHub accounts.
 
 ## Language
 
-### Identity and Organization
+### Identity and organization
 
 **Portal**:
-The focused internal workspace where each **Member** collaborates on discussions, issues, project boards, shared **Folder** hierarchies, and the **Member** directory without repository-oriented developer chrome.
+The organization's private workspace for discussions, issues, project boards, shared files and the **Member** directory.
 _Avoid_: Hub, site, mirror
 
 **Member**:
-A person admitted to the **Portal** with an immutable identity, a real name, a nickname, a sign-in email address, and optional additional contact fields.
+A person admitted to **Portal** with a verified email address, a real name and a nickname. The person's identity survives changes to their profile or **External Identity**.
 _Avoid_: User, account, subscriber
 
 **Portal Role**:
-A **Member**'s workspace-wide authority level within the **Portal**, either `admin` or `member`, independent of any upstream organization role.
+A **Member**'s workspace-wide authority in **Portal**, either `admin` or `member`. It is independent of GitHub permissions and **Group** leadership.
 _Avoid_: Organization role, permission tier, access level
 
 **Group**:
-A named functional unit within the **Portal** to which a **Member** can belong, optionally linked to an upstream organization team.
+A named unit of **Portal** membership that can own **Folders** and correspond to a GitHub team. A **Member** can belong to any number of **Groups**.
 _Avoid_: Team, department, squad, user group, circle
 
 **Group Lead**:
-A **Member** of a **Group** authorized to manage membership in that **Group** and every **Folder** owned by it.
+A **Member** with authority over ordinary membership in one **Group** and **Asset** placement in its **Folders**. This authority belongs to that membership and leaves the **Portal Role** unchanged.
 _Avoid_: Team maintainer, group admin, moderator
 
 **Invite**:
-A revocable shared link or single-recipient email invitation that authorizes activating a **Member** profile after email verification.
+A revocable invitation to become a **Member** after email verification. A shared link can admit several people, while an email invitation is reserved for one recipient.
 _Avoid_: Registration code, signup link, allowlist entry
 
 **External Identity**:
-An optional upstream account bound to a **Member** for sign-in and **Direct Authorship**.
+A GitHub account that a **Member** has linked to **Portal** for sign-in and attribution. The link alone gives no repository permissions.
 _Avoid_: Social login, linked profile
 
 **Tombstone**:
-The deactivated state of a former **Member** whose access and notifications are revoked while preserving all historical authorship and audit references.
+The retained identity of a deactivated **Member**. Historical authorship and upload attribution remain intact after access and notifications end.
 _Avoid_: Deleted user, archived account
 
 ### Collaboration
