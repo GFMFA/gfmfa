@@ -1,6 +1,8 @@
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { ZodError } from "zod";
+import { library } from "./assets.ts";
+import { attachments } from "./attachments.ts";
 import { auth, identify, protectedAuth } from "./auth.ts";
 import { projects } from "./boards.ts";
 import { collaboration } from "./collaboration.ts";
@@ -38,4 +40,6 @@ app.route("/", people);
 app.route("/", identity);
 app.route("/", collaboration);
 app.route("/", projects);
+app.route("/", library);
+app.route("/", attachments);
 export default app;

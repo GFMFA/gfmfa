@@ -59,17 +59,17 @@ _Avoid_: Shadow record, local copy
 ### Files
 
 **Asset**:
-A managed binary file behind the **Portal** with a permanent identifier, whether placed in a **Folder** or referenced inline within a discussion, issue, or comment.
+A file managed by **Portal** with a permanent identity independent of its storage location. The same file can appear in a **Folder**, in contributions and as a **Member**'s avatar.
 _Avoid_: Attachment, upload, blob, drive file
 
 **Folder**:
-A named container in the **Portal**'s shared file hierarchy, optionally owned by a **Group**, in which an **Asset** can be placed for browsing and organization.
+A named container in the shared file hierarchy that can belong to a **Group**. The top level of the library is itself a **Folder**.
 _Avoid_: Directory, bucket, partition
 
 **Asset Reference**:
-A live link from an upstream discussion, issue, or comment to an **Asset**, acting alongside **Folder** placement and active **Member** avatar assignment as a reachability root that keeps the **Asset** alive.
+A live link to an **Asset** in a GitHub discussion, issue or comment.
 _Avoid_: Attachment binding, file association
 
 **Orphan Asset**:
-An **Asset** that is not placed in a **Folder**, not held by any live **Asset Reference**, and not assigned as an active **Member** avatar, making it eligible for automatic trashing once its grace period expires.
+An **Asset** with no **Folder** placement, no **Asset Reference** and no use as an active **Member**'s avatar.
 _Avoid_: Dangling upload, dead attachment

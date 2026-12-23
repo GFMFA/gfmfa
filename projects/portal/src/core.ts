@@ -12,6 +12,11 @@ export type Member = {
 export type Bindings = {
   DB: D1Database;
   KEY: string;
+  DRIVE_CLIENT: string;
+  DRIVE_SECRET: string;
+  DRIVE_REFRESH: string;
+  DRIVE_ROOT: string;
+  MAX_BYTES: string;
   APP_KEY: string;
   INSTALLATION: string;
   REPO: string;

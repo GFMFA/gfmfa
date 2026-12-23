@@ -147,7 +147,7 @@ export async function identify(c: C) {
   const digest = await hash(c.env, token);
   const member = await sql(
     c,
-    "SELECT m.id,email,name,real,role,summary,phone,contact,notify FROM members m JOIN sessions s ON s.member=m.id WHERE token=? AND expires>? AND status='active'",
+    "SELECT m.id,email,name,real,role,summary,phone,contact,notify,avatar,sync_avatar FROM members m JOIN sessions s ON s.member=m.id WHERE token=? AND expires>? AND status='active'",
     digest,
     now(),
   ).first<Member>();

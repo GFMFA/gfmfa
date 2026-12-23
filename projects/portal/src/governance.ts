@@ -95,7 +95,7 @@ people.get("/members", async (c) => {
   const [members, groups, roster] = await c.env.DB.batch([
     sql(
       c,
-      "SELECT id,email,real,name,role,summary,phone,contact FROM members WHERE status='active' AND (? IS NULL OR id IN (SELECT member FROM roster WHERE team=?)) ORDER BY name",
+      "SELECT id,email,real,name,role,summary,phone,contact,avatar,sync_avatar,(SELECT login FROM identities WHERE member=members.id) AS login,(SELECT avatar FROM identities WHERE member=members.id) AS github_avatar FROM members WHERE status='active' AND (? IS NULL OR id IN (SELECT member FROM roster WHERE team=?)) ORDER BY name",
       team,
       team,
     ),
