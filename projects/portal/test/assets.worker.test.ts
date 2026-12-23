@@ -114,3 +114,41 @@ it("re-resolves expired private attachment signatures without exposing bearer cr
   expect(response.status).toBe(200);
   expect(n).toBe(2);
 });
+it("trashes only after a complete pass and grace period, preserving inline links across failures", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const { upload, handler, bindings, writes, request, owner } = await storage();
+    const id = await upload();
+    const link = `${bindings.ORIGIN}/assets/${id}`;
+    let body = link;
+    let fail = false;
+    handler.read = (query) => {
+      if (query.includes("discussions(") && fail) throw Error("network failure");
+      const pageInfo = { hasNextPage: false };
+      return {
+        repository: {
+          issues: { nodes: [root], pageInfo, totalCount: 1 },
+          discussions: { nodes: [], pageInfo, totalCount: 0 },
+          issue: { ...root, body },
+        },
+      };
+    };
+    const tick = () => vi.setSystemTime(Date.now() + 90000000);
+    const run = () => worker.scheduled({}, bindings);
+    tick();
+    await run();
+    body = "gone";
+    fail = true;
+    tick();
+    await expect(run()).rejects.toThrow();
+    fail = false;
+    await run();
+    expect(writes.join("")).not.toContain("trashed");
+    tick();
+    await run();
+    expect(writes.join("")).toContain('"trashed":true');
+    expect((await request(`/assets/${id}`, undefined, owner)).status).toBe(404);
+  } finally {
+    vi.useRealTimers();
+  }
+});

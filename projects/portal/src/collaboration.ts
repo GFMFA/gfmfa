@@ -4,6 +4,7 @@ import { attribute, compose, strip } from "./codec.ts";
 import { type C, deny, type Portal, sql, title } from "./core.ts";
 import { renderForm } from "./forms.ts";
 import { direct, installation, mutate } from "./github.ts";
+import { links } from "./refresh.ts";
 import { type Kind, list, type Post, type Root, taxonomy, templates, thread } from "./upstream.ts";
 
 type Actor = {
@@ -90,6 +91,7 @@ async function load(c: C, token: string) {
 }
 collaboration.get(`${route}/:number`, async (c) => {
   const item = await load(c, await installation(c.env));
+  await sql(c, "DELETE FROM unread WHERE root=? AND member=?", item.id, c.var.member.id).run();
   return c.json((await project(c, [item]))[0]);
 });
 const assignments = z.array(z.uuid()).max(10).default([]);
@@ -119,6 +121,9 @@ async function save(
   proxy: boolean,
   local: Actor[],
   targets: string[],
+  body: string,
+  reason: string,
+  assigned: string[] = [],
 ) {
   await sql(
     c,
@@ -131,6 +136,18 @@ async function save(
     JSON.stringify(local.map((a) => a.id)),
     JSON.stringify(targets),
   ).run();
+  await c.env.DB.batch([
+    links(c.env, node, body),
+    sql(c, "UPDATE revisions SET version=version+1"),
+  ]);
+  await c.env.EVENTS.send({
+    kind,
+    number: item.number,
+    actor: c.var.member.id,
+    node,
+    reason,
+    targets: [...targets, ...assigned],
+  });
 }
 async function issueInput(c: C, app: string, input: z.infer<typeof create>) {
   const { forms, blank } = await templates(c.env, app);
@@ -189,7 +206,18 @@ collaboration.post(route, async (c) => {
       )
     ).discussion;
   }
-  await save(c, kind, item, item.id, !token, local, content.targets);
+  await save(
+    c,
+    kind,
+    item,
+    item.id,
+    !token,
+    local,
+    content.targets,
+    body,
+    "create",
+    input.assigned,
+  );
   if (kind === "discussions" && labelIds.length)
     await mutate(token ?? app, "addLabelsToLabelable", { labelableId: item.id, labelIds });
   return c.json(item);
@@ -256,7 +284,7 @@ async function comment(
             "comment{id}",
           )
         ).comment.id;
-  await save(c, kind, item, node, !token, [], content.targets);
+  await save(c, kind, item, node, !token, [], content.targets, body, "comment");
 }
 async function update(
   c: C,
@@ -294,7 +322,7 @@ async function update(
     await mutate(credential, "updateDiscussion", { discussionId: id, body, title: data.title });
   else if (issue) await mutate(credential, "updateIssueComment", { id, body });
   else await mutate(credential, "updateDiscussionComment", { commentId: id, body });
-  await save(c, kind, item, id, false, local, content.targets);
+  await save(c, kind, item, id, false, local, content.targets, body, data.action, data.assigned);
 }
 async function remove(credential: string, kind: Kind, item: Root, target: Post) {
   const id = target.id;
@@ -334,6 +362,13 @@ collaboration.post(`${route}/:number`, async (c) => {
     case "state":
       if (!data.state) deny(400);
       await mutate(credential, "updateIssue", { id, state: data.state });
+      await c.env.EVENTS.send({
+        kind,
+        number: item.number,
+        node: id,
+        reason: "state",
+        actor: c.var.member.id,
+      });
       break;
     case "comment":
       await comment(c, kind, token, app, item, target, data, people);

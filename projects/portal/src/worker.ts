@@ -7,8 +7,11 @@ import { auth, identify, protectedAuth } from "./auth.ts";
 import { projects } from "./boards.ts";
 import { collaboration } from "./collaboration.ts";
 import { deny, messages, type Portal } from "./core.ts";
+import { webhook } from "./events.ts";
 import { identity, oauth } from "./github.ts";
 import { people } from "./governance.ts";
+import { scheduled } from "./reconcile.ts";
+import { queue } from "./refresh.ts";
 
 const app = new Hono<Portal>();
 app.onError((err, c) => {
@@ -24,6 +27,7 @@ app.onError((err, c) => {
 app.use("*", async (c, next) => {
   c.header("Cache-Control", "private, no-store");
   c.header("X-Content-Type-Options", "nosniff");
+  if (c.req.path === "/webhook" && c.req.method === "POST") return webhook(c);
   if (c.req.method !== "GET" && c.req.header("origin") !== c.env.ORIGIN) deny();
   await next();
 });
@@ -42,4 +46,4 @@ app.route("/", collaboration);
 app.route("/", projects);
 app.route("/", library);
 app.route("/", attachments);
-export default app;
+export default { fetch: app.fetch, queue, scheduled };
