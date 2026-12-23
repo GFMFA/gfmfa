@@ -47,10 +47,10 @@ attachments.get("/attachments/:kind/:number/:node/:index", async (c) => {
     const url = (await signed(post.bodyHTML))[index];
     if (!url) deny(404);
     const range = c.req.header("Range");
-    const result = await fetch(url, { redirect: "error", headers: range ? { Range: range } : {} });
+    const result = await fetch(url, { redirect: "manual", headers: range ? { Range: range } : {} });
     if (result.ok || result.status === 416)
       return stream(result, result.headers.get("content-type") ?? "", "attachment", false);
-    if (![401, 403].includes(result.status)) break;
+    if (![401, 403, 404].includes(result.status)) break;
   }
   deny(502);
 });

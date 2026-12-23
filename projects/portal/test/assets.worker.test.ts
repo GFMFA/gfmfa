@@ -114,3 +114,20 @@ it("re-resolves expired private attachment signatures without exposing bearer cr
   expect(response.status).toBe(200);
   expect(n).toBe(2);
 });
+it("supports manual redirect mode without following attachment redirects", async () => {
+  const { member, handler, request } = await storage();
+  handler.read = () => ({
+    repository: {
+      issue: {
+        ...root,
+        bodyHTML:
+          '<img src="https://private-user-images.githubusercontent.com/1/abc.png?jwt=test">',
+      },
+    },
+  });
+  handler.extra = (url, init) => {
+    expect(new Request(url, init).redirect).toBe("manual");
+    return new Response(null, { status: 302, headers: { Location: "https://example.test/" } });
+  };
+  expect((await request("/attachments/issues/1/I_1/0", undefined, member)).status).toBe(502);
+});
