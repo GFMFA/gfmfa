@@ -159,11 +159,11 @@ library.post("/folders", async (c) => {
   ).run();
   return c.json({ id: key });
 });
-async function lead(c: C, team: string) {
+async function lead(c: C, group_id: string) {
   return sql(
     c,
-    "SELECT 1 FROM roster WHERE team=? AND member=? AND rank='lead'",
-    team,
+    "SELECT 1 FROM roster WHERE group_id=? AND member=? AND rank='lead'",
+    group_id,
     c.var.member.id,
   ).first();
 }
