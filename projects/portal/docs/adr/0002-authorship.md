@@ -1,6 +1,6 @@
 # Separate Portal authority from GitHub authorship
 
-GitHub owns collaboration content, but one GitHub App can publish for many Members. Portal resolves the author through the bound External Identity first and the Node Sidecar second so a Member can claim their own GitHub history without losing earlier Proxied Authorship. Portal checks the acting Member’s authority before routing a write because the App may have broader permissions than the Member.
+GitHub owns collaboration content, but one GitHub App can publish for many Members. Portal matches authors to bound External Identities first and uses the Node Sidecar for Proxied Authorship so linking an account brings earlier GitHub contributions into the same Member history. Portal checks the acting Member’s authority before routing a write because the App may have broader permissions than the Member.
 
 ## Considered Options
 
