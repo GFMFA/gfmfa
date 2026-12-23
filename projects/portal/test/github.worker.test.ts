@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "./fixture.ts";
 
@@ -48,8 +49,51 @@ it("binds an External Identity only to the initiating session and signs back int
   expect((await request(next.path, undefined, next.header)).status).toBe(403);
 });
 
+import { installation } from "../src/github.ts";
 import worker from "../src/worker.ts";
 import { network } from "./network.ts";
+
+it("mints without D1 for the sandbox probe", async () => {
+  const { bindings, handler } = await network();
+  const probe = { ...bindings, DB: undefined };
+  expect(await installation(probe)).toBe("ghs_app");
+  expect(await installation(probe)).toBe("ghs_app_2");
+  expect(handler.mints).toBe(2);
+});
+
+it("refreshes templates but reuses the installation token after a signed webhook", async () => {
+  const { bindings, handler, jobs, member, request } = await network();
+  const options = async () =>
+    (await request("/options", undefined, member)).json<{ forms: unknown[] }>();
+  expect((await options()).forms).toHaveLength(0);
+  handler.templates = true;
+  expect((await options()).forms).toHaveLength(0);
+  expect(handler.mints).toBe(1);
+
+  const body = JSON.stringify({
+    repository: { full_name: bindings.REPO },
+    issue: { number: 1, node_id: "I_1" },
+    action: "closed",
+  });
+  const signature = createHmac("sha256", bindings.WEBHOOK).update(body).digest("hex");
+  const response = await worker.fetch(
+    new Request(`${bindings.ORIGIN}/webhook`, {
+      method: "POST",
+      body,
+      headers: {
+        "X-Hub-Signature-256": `sha256=${signature}`,
+        "X-GitHub-Delivery": crypto.randomUUID(),
+        "X-GitHub-Event": "issues",
+      },
+    }),
+    bindings,
+  );
+  expect(response.ok).toBe(true);
+  expect(jobs).toHaveLength(1);
+  await worker.queue({ messages: [{ body: jobs[0] }] }, bindings);
+  expect((await options()).forms).toHaveLength(3);
+  expect(handler.mints).toBe(1);
+});
 
 it("reuses an encrypted installation token until five minutes before GitHub expiry", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -84,6 +128,34 @@ it("reuses an encrypted installation token until five minutes before GitHub expi
   expect(handler.mints).toBe(4);
   await worker.scheduled({}, rotated);
   expect(handler.mints).toBe(4);
+});
+
+it("does not extend the encrypted installation deadline when the cache column changes", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { bindings, handler } = await network();
+  handler.lifetime = 1200;
+  const first = await installation(bindings);
+  await bindings.DB.prepare("UPDATE cache SET expires=expires+3600 WHERE key='installation'").run();
+  vi.setSystemTime(Date.now() + 900000);
+  expect(await installation(bindings)).not.toBe(first);
+  expect(handler.mints).toBe(2);
+});
+
+it.each(["CLIENT", "INSTALLATION"])("binds the installation cache to %s", async (field) => {
+  const { bindings, handler } = await network();
+  const first = await installation(bindings);
+  const changed = { ...bindings, [field]: "2" };
+  const fresh = await installation(changed);
+  expect(fresh).not.toBe(first);
+  expect(await installation(changed)).toBe(fresh);
+  expect(handler.mints).toBe(2);
+});
+
+it("rejects already expired installation tokens from GitHub", async () => {
+  const { bindings, handler } = await network();
+  handler.lifetime = -1;
+  await expect(installation(bindings)).rejects.toMatchObject({ status: 502 });
+  await expect(installation({ ...bindings, DB: undefined })).rejects.toMatchObject({ status: 502 });
 });
 
 it("bounds installation caching when expiry is missing or imminent", async () => {

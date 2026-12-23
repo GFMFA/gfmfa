@@ -48,6 +48,40 @@ type Thread = Comment & {
   comments: ReturnType<typeof page<Comment>>;
   assignees?: { nodes: { id: string; login: string }[] };
 };
+// Keep nested selections separate: a parent field cannot supply a missing child field.
+function checkScan(query: string, field: string, discussion: boolean) {
+  const paths = new Set<string>();
+  const stack: string[] = [];
+  const selection = query.slice(query.indexOf(`${field}(`));
+  for (const [, name, open] of selection.matchAll(/(\w+)(?:\([^)]*\))?\s*(\{)?|\}/g)) {
+    if (!name) {
+      stack.pop();
+      if (!stack.length) break;
+    } else {
+      paths.add([...stack, name].join("."));
+      if (open) stack.push(name);
+    }
+  }
+  function requireField(path: string) {
+    if (!paths.has(path)) throw Error("Missing scan selection: " + path);
+  }
+  function connection(path: string) {
+    requireField(`${path}.totalCount`);
+    requireField(`${path}.pageInfo.hasNextPage`);
+    requireField(`${path}.pageInfo.endCursor`);
+    requireField(`${path}.nodes.id`);
+    requireField(`${path}.nodes.body`);
+  }
+  if (field === "replies") return connection(field);
+  if (field !== "comments") {
+    connection(field);
+    requireField(`${field}.nodes.number`);
+  }
+  const comments = field === "comments" ? field : `${field}.nodes.comments`;
+  connection(comments);
+  if (discussion) connection(`${comments}.nodes.replies`);
+}
+
 export function githubFake() {
   const issues: Thread[] = [],
     discussions: Thread[] = [];
@@ -127,10 +161,12 @@ export function githubFake() {
     if (query.includes("... on User{login}")) return { node: { login: "writer" } };
     function node(id: unknown, type: string) {
       if (type === "DiscussionComment") {
+        checkScan(query, "replies", false);
         const entry = discussions.flatMap((t) => t.comments.nodes).find((c) => c.id === id);
         return entry ? { replies: replies(entry) } : null;
       }
       if (type !== "Issue" && type !== "Discussion") throw Error("Unknown node type " + type);
+      checkScan(query, "comments", type === "Discussion");
       const items = type === "Issue" ? issues : discussions;
       const item = items.find((t) => t.id === id);
       return item ? { comments: comments(item) } : null;
@@ -142,11 +178,13 @@ export function githubFake() {
       ["discussions", discussions, "Discussion"],
     ] as const) {
       if (query.includes(kind + "(")) {
+        const summary = query.includes("comments{totalCount}");
+        if (!summary) checkScan(query, kind, type === "Discussion");
         const result = connection(kind, page(items));
         const nodes = result.nodes.map((item) =>
-          query.includes("comments(")
-            ? { id: item.id, number: item.number, body: item.body, comments: comments(item) }
-            : { ...item, comments: { totalCount: item.comments.totalCount } },
+          summary
+            ? { ...item, comments: { totalCount: item.comments.totalCount } }
+            : { id: item.id, number: item.number, body: item.body, comments: comments(item) },
         );
         return { repository: { [kind]: { ...result, nodes } } };
       }
@@ -309,7 +347,7 @@ export function githubFake() {
     lifetime: 3600 as number | undefined,
   };
   async function fetch(url: string, init: RequestInit = {}) {
-    if (url.endsWith("/app/installations/1/access_tokens")) {
+    if (/^https:\/\/api\.github\.com\/app\/installations\/\d+\/access_tokens$/.test(url)) {
       const token = ++handler.mints === 1 ? "ghs_app" : "ghs_app_" + handler.mints;
       const expires_at =
         handler.lifetime === undefined

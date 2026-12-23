@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import worker from "../src/worker.ts";
-import { type Comment, page } from "./github-fake.ts";
+import { type Comment, githubFake, page } from "./github-fake.ts";
 import { root } from "./network.ts";
 import { storage } from "./storage.ts";
 
@@ -69,6 +69,21 @@ function thread(id: string, number: number, body: string, comments: Comment[] = 
     comments: page(comments),
   };
 }
+it.each(["body", "totalCount", "pageInfo"])(
+  "rejects a scan missing %s from replies even when selected on comments",
+  (field) => {
+    const { handler } = githubFake();
+    const info = "pageInfo{hasNextPage endCursor} totalCount";
+    const replies = `${info} nodes{id body}`.replace(
+      field === "pageInfo" ? "pageInfo{hasNextPage endCursor}" : field,
+      "",
+    );
+    const comments = `${info} nodes{id body replies(first:100){${replies}}}`;
+    const query = `query($id:ID!){node(id:$id){... on Discussion{comments(first:50){${comments}}}}}`;
+    expect(() => handler.read(query, { id: "D1" })).toThrow(field);
+  },
+);
+
 it("scans lightweight pages and follows only overflowing comments and replies", async () => {
   const { upload, issues, discussions, handler, bindings } = await storage();
   const link = bindings.ORIGIN + "/assets/" + (await upload());
@@ -78,7 +93,8 @@ it("scans lightweight pages and follows only overflowing comments and replies", 
   for (let i = 1; i <= 5; i++) discussions.push(thread("D" + i, i + 51, link));
   const comments = Array.from({ length: 51 }, (_, i) => post("IC" + i, commentLink));
   issues[50].comments = page(comments);
-  const replies = Array.from({ length: 101 }, (_, i) => post("R" + i, replyLink));
+  // Discussion posts alone must cross the 250-row scan batch boundary.
+  const replies = Array.from({ length: 201 }, (_, i) => post("R" + i, replyLink));
   const parents = Array.from({ length: 51 }, (_, i) => ({
     ...post("DC" + i, commentLink),
     replies: page(i === 50 ? replies : []),
@@ -88,7 +104,7 @@ it("scans lightweight pages and follows only overflowing comments and replies", 
   await worker.scheduled({}, bindings);
 
   const calls = reads.mock.calls;
-  expect(calls).toHaveLength(6);
+  expect(calls).toHaveLength(7);
   const queries = calls.map(([query]) => query);
   expect(queries.filter((q) => q.includes("issues(first:50"))).toHaveLength(2);
   expect(queries.filter((q) => q.includes("discussions(first:50"))).toHaveLength(1);
@@ -98,7 +114,7 @@ it("scans lightweight pages and follows only overflowing comments and replies", 
       .filter(([q]) => q.includes("node(id:"))
       .map(([, v]) => v.id)
       .sort(),
-  ).toEqual(["D1", "DC50", "I51"]);
+  ).toEqual(["D1", "DC50", "DC50", "I51"]);
   const refs = await bindings.DB.prepare("SELECT node,asset FROM refs").all<{
     node: string;
     asset: string;
@@ -157,7 +173,10 @@ async function expectProtected(f: Storage, id: string) {
   await check();
   pastGrace(f);
   await check();
-  expect(f.writes.join("")).not.toContain("trashed");
+  const file = Array.from(f.drive.files.values()).find(
+    (file) => file.appProperties.portalId === id,
+  );
+  expect(file?.trashed).toBe(false);
 }
 
 it("protects inline Asset References and starts grace only after a complete scan loses the link", async () => {
@@ -208,11 +227,15 @@ it("shares root Files with other Members and keeps the placement through reconci
   const f = await storage();
   const { request, login, owner, upload } = f;
   const id = await upload("root");
+  const orphan = await upload();
   const invite = await (await request("/invites", { uses: 1, days: 1 }, owner)).json<{
     token: string;
   }>();
   const member = await login("visitor@example.test", invite.token);
   await expectProtected(f, id);
+  const trashed = Array.from(f.drive.files.values()).filter((file) => file.trashed);
+  expect(trashed.map((file) => file.appProperties.portalId)).toEqual([orphan]);
+  expect((await request(`/assets/${orphan}`, undefined, owner)).status).toBe(404);
   expect(await (await request("/files", undefined, member)).json()).toMatchObject({
     assets: [{ id, folder_id: "root" }],
   });
