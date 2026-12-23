@@ -43,7 +43,7 @@ it("checks live Drive state before expiring uploads and starts grace for recover
   expect(await f.list()).toMatchObject({ assets: [{ id: lost.id, status: "trashed" }] });
 });
 
-it("reserves Folder requests, releases rejection and recovers the same directory on retry", async () => {
+it("reserves Folder requests, releases rejection and recovers the same Folder on retry", async () => {
   const f = await library();
   const requestId = crypto.randomUUID();
   const create = (name = "Art") => f.request("/folders", { name, requestId }, f.member);
@@ -61,7 +61,7 @@ it("reserves Folder requests, releases rejection and recovers the same directory
   expect(f.drive.lookups).toContain(result.id);
   expect(f.drive.files.size).toBe(1);
 });
-it("reconciles lost Folder responses without creating another directory", async () => {
+it("reconciles lost Folder responses without creating another Folder", async () => {
   const f = await library();
   const requestId = crypto.randomUUID();
   const create = () => f.request("/folders", { name: "Art", requestId }, f.member);
@@ -141,19 +141,183 @@ it("keeps an inaccessible move locked without blocking other Drive and Contribut
   );
   if (!file) throw Error("Missing file");
   f.drive.files.delete(file.id);
+  const orphan = await f.upload();
   const pending = await f.begin();
   f.faults.afterCommit = 1;
   expect((await pending.finish()).ok).toBe(true);
   f.faults.queue = true;
   expect((await f.request("/issues", { title: "A", body: "Intro" }, f.member)).ok).toBe(true);
   f.faults.queue = false;
-  await expect(f.reconcile()).rejects.toThrow();
+  await expect(f.reconcile(86401)).rejects.toThrow();
   expect((await move()).status).toBe(409);
   expect(f.jobs).toMatchObject([{ reason: "create", node: "I_1" }]);
-  expect(await f.list()).toMatchObject({ assets: [{ id: pending.id }] });
+  expect(await f.list()).toMatchObject({
+    assets: expect.arrayContaining([
+      expect.objectContaining({ id: pending.id }),
+      expect.objectContaining({ id: orphan, status: "trashed" }),
+    ]),
+  });
   f.drive.files.set(file.id, file);
   await f.reconcile();
   expect(await f.list()).toMatchObject({
     assets: expect.arrayContaining([expect.objectContaining({ id, folder_id: folder })]),
   });
+});
+
+it("does not release another upload's active ticket when probing", async () => {
+  const f = await library();
+  const { id } = await (
+    await f.request("/uploads", { name: "Art", size: 262145, mime: "video/mp4" }, f.member)
+  ).json<{ id: string }>();
+  const path = "/uploads/" + id;
+  const chunk = () =>
+    f.raw(path, { "content-range": "bytes 0-262143/262145" }, new Uint8Array(262144));
+  let probe = 0,
+    competing = 0;
+  f.drive.controls.before = async () => {
+    f.drive.controls.before = undefined;
+    probe = (await f.request(path, {}, f.member)).status;
+    competing = (await chunk()).status;
+  };
+  const response = await chunk();
+  expect([probe, competing, response.status]).toEqual([409, 409, 200]);
+});
+
+it("resumes immediately after a final chunk fails before commit", async () => {
+  const f = await library();
+  const pending = await f.begin();
+  f.drive.controls.reject = 503;
+  expect((await pending.finish()).status).toBe(502);
+  expect(await (await f.request("/uploads/" + pending.id, {}, f.member)).json()).toMatchObject({
+    offset: 262144,
+  });
+  expect((await pending.finish()).ok).toBe(true);
+  expect(f.drive.files.size).toBe(1);
+});
+
+it("settles an initial purge 404 when Drive has already emptied trash", async () => {
+  const f = await library();
+  const id = await f.upload();
+  await f.reconcile(86401);
+  f.drive.files.clear();
+  const purge = () => f.request("/assets/" + id, { purge: true, folder: null }, f.owner);
+  expect((await purge()).status).toBe(200);
+  expect((await purge()).status).toBe(404);
+  expect(await f.list()).toMatchObject({ assets: [] });
+});
+
+it("restores a surviving untrashed file after an ambiguous purge", async () => {
+  const f = await library();
+  const id = await f.upload();
+  await f.reconcile(86401);
+  f.drive.controls.reject = 503;
+  expect((await f.request("/assets/" + id, { purge: true, folder: null }, f.owner)).ok).toBe(false);
+  for (const file of f.drive.files.values()) file.trashed = false;
+  await f.reconcile();
+  expect(await f.list()).toMatchObject({ assets: [{ id, status: "active", folder_id: null }] });
+});
+
+it.each(["trashed", "moved", "wrong type"])(
+  "refuses to link a %s upload or Folder on replay or reconciliation",
+  async (mode) => {
+    const f = await library();
+    const pending = await f.begin();
+    const requestId = crypto.randomUUID();
+    const create = () => f.request("/folders", { name: "Art", requestId }, f.member);
+    f.faults.afterCommit = 1;
+    await create();
+    f.faults.afterCommit = 1;
+    await pending.finish();
+    expect(f.drive.files.size).toBe(2);
+    for (const file of f.drive.files.values()) {
+      if (mode === "trashed") file.trashed = true;
+      if (mode === "moved") file.parents = ["unknown"];
+      if (mode === "wrong type")
+        file.mimeType =
+          file.appProperties.portalId === pending.id
+            ? "application/vnd.google-apps.folder"
+            : "image/png";
+    }
+    expect((await create()).ok).toBe(false);
+    expect((await f.request("/uploads/" + pending.id, {}, f.member)).ok).toBe(false);
+    await expect(f.reconcile(604801)).rejects.toThrow();
+    expect(await f.list()).toMatchObject({ folders: [], assets: [] });
+    expect(f.drive.files.size).toBe(2);
+  },
+);
+
+it("removes only empty unlinked Portal Folders", async () => {
+  const f = await library();
+  const { id } = await (await f.request("/folders", { name: "Linked" }, f.owner)).json<{
+    id: string;
+  }>();
+  const [linked] = f.drive.files.values();
+  const add = (name: string, properties: Record<string, string>, parent = "root") => {
+    f.drive.files.set(name, {
+      ...linked,
+      id: name,
+      name,
+      parents: [parent],
+      appProperties: properties,
+    });
+  };
+  const orphan = () => ({ portalId: crypto.randomUUID(), portalKind: "folder" });
+  add("empty", orphan());
+  add("parent", orphan());
+  add("child", {}, "parent");
+  add("manual", {});
+  add("duplicate", { ...orphan(), portalId: id });
+  await f.reconcile();
+  expect([...f.drive.files.keys()]).toEqual([linked.id, "parent", "child", "manual", "duplicate"]);
+  expect(linked.appProperties).toMatchObject({ portalKind: "folder" });
+});
+
+it("rotates past fifty unresolved Folder creations", async () => {
+  const f = await library();
+  for (let n = 0; n < 50; n++) {
+    f.drive.controls.reject = 503;
+    await f.request("/folders", { name: "Pending " + n }, f.owner);
+  }
+  vi.setSystemTime(Date.now() + 1000);
+  f.faults.afterCommit = 1;
+  await f.request("/folders", { name: "Last" }, f.owner);
+  await f.reconcile();
+  await f.reconcile();
+  expect(await f.list()).toMatchObject({ folders: [{ name: "Last" }] });
+}, 30000);
+
+it("rejects a new avatar while the Asset is being trashed", async () => {
+  const f = await library();
+  const id = await f.upload(undefined, { name: "Avatar", mime: "image/png" });
+  let status = 0;
+  f.drive.controls.before = async () => {
+    status = (await f.request("/avatar", { id }, f.member)).status;
+  };
+  await f.reconcile(86401);
+  expect(status).toBe(400);
+  expect(await f.list()).toMatchObject({ assets: [{ id, status: "trashed" }] });
+});
+
+it("keeps a visible final chunk reserved until its PUT returns", async () => {
+  const f = await library();
+  const pending = await f.begin();
+  const original = f.drive.fetch;
+  let status = 0;
+  f.drive.fetch = async (url, init) => {
+    const response = await original(url, init);
+    if (init?.method === "PUT" && response.ok) {
+      status = (await f.request("/uploads/" + pending.id, {}, f.member)).status;
+    }
+    return response;
+  };
+  expect((await pending.finish()).ok).toBe(true);
+  expect(status).toBe(409);
+});
+
+it("checks avatar eligibility at the write even when collection wins the race", async () => {
+  const f = await library();
+  const id = await f.upload(undefined, { name: "Avatar", mime: "image/png" });
+  f.faults.beforeWrite = () => f.reconcile(86401);
+  expect((await f.request("/avatar", { id }, f.member)).status).toBe(400);
+  expect(await f.list()).toMatchObject({ assets: [{ id, status: "trashed" }] });
 });

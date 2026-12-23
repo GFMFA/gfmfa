@@ -63,13 +63,14 @@ async function apply(e: Bindings, job: Confirmed, body?: string) {
   const statements: D1PreparedStatement[] = [];
   if (job.reason !== "state")
     statements.push(
-      e.DB.prepare(`INSERT INTO sidecars(node,root,kind,number,author,local,targets,revised)
-      SELECT node,root,?,number,?,?,?,CASE WHEN ? THEN sequence ELSE 0 END FROM submissions
+      e.DB.prepare(`INSERT INTO sidecars(node,root,kind,number,author,local,targets,revised,assigned)
+      SELECT node,root,?,number,?,?,?,sequence,CASE WHEN ? THEN sequence ELSE 0 END FROM submissions
       WHERE actor=? AND request=? AND node=? AND applied=0
       ON CONFLICT(node) DO UPDATE SET author=coalesce(sidecars.author,excluded.author),
-      local=CASE WHEN sidecars.revised<excluded.revised THEN excluded.local ELSE sidecars.local END,
+      local=CASE WHEN sidecars.assigned<excluded.assigned THEN excluded.local ELSE sidecars.local END,
+      assigned=max(sidecars.assigned,excluded.assigned),
       revised=max(sidecars.revised,excluded.revised),
-      targets=excluded.targets`).bind(
+      targets=CASE WHEN sidecars.revised<excluded.revised THEN excluded.targets ELSE sidecars.targets END`).bind(
         job.kind,
         receipt.proxy ? actor : null,
         JSON.stringify(receipt.local),
@@ -89,7 +90,7 @@ async function apply(e: Bindings, job: Confirmed, body?: string) {
 }
 async function labels(e: Bindings, job: Confirmed, token?: string) {
   const labelIds = job.receipt.labelIds;
-  if (!labelIds?.length) return;
+  if (!token || !labelIds?.length) return;
   const key = [job.actor, job.receipt.request];
   if (
     !(await e.DB.prepare("SELECT 1 FROM submissions WHERE actor=? AND request=? AND labeling=1")
@@ -97,7 +98,7 @@ async function labels(e: Bindings, job: Confirmed, token?: string) {
       .first())
   )
     return;
-  if (token) await mutate(token, "addLabelsToLabelable", { labelableId: job.node, labelIds });
+  await mutate(token, "addLabelsToLabelable", { labelableId: job.node, labelIds });
   await e.DB.prepare("UPDATE submissions SET labeling=0 WHERE actor=? AND request=?")
     .bind(...key)
     .run();
@@ -144,15 +145,35 @@ export async function repair(e: Bindings, job: Job, token: string, root?: string
     .all<{ pending: string }>();
   for (const row of rows.results) await apply(e, JSON.parse(row.pending));
 }
+// Only a complete upstream scan retires stale change leases. Creation keys never expire here.
+export function releaseChanges(e: Bindings, cutoff: number) {
+  const stale = "busy IS NOT NULL AND node IS NULL AND created<?";
+  return [
+    e.DB.prepare(`UPDATE sidecars SET revised=max(revised,(SELECT sequence FROM submissions WHERE busy=sidecars.node))
+      WHERE node IN (SELECT busy FROM submissions WHERE ${stale})`).bind(cutoff),
+    e.DB.prepare(`UPDATE submissions SET busy=NULL WHERE ${stale}`).bind(cutoff),
+  ];
+}
 export async function retrySubmissions(e: Bindings) {
-  const rows = await e.DB.prepare(
-    "SELECT pending,applied FROM submissions WHERE pending IS NOT NULL ORDER BY created LIMIT 50",
-  ).all<{ pending: string; applied: number }>();
-  for (const row of rows.results) {
-    const job: Confirmed = JSON.parse(row.pending);
-    if (!row.applied) await apply(e, job);
-    await deliver(e, job);
+  const rows =
+    await e.DB.prepare(`UPDATE submissions SET attempted=(SELECT max(attempted)+1 FROM submissions WHERE pending IS NOT NULL)
+    WHERE sequence IN (SELECT sequence FROM submissions WHERE pending IS NOT NULL ORDER BY attempted,sequence LIMIT 50)
+    RETURNING sequence,pending,applied`).all<{
+      sequence: number;
+      pending: string;
+      applied: number;
+    }>();
+  const failures: unknown[] = [];
+  for (const row of rows.results.sort((a, b) => a.sequence - b.sequence)) {
+    try {
+      const job: Confirmed = JSON.parse(row.pending);
+      if (!row.applied) await apply(e, job);
+      await deliver(e, job);
+    } catch (error) {
+      failures.push(error);
+    }
   }
+  if (failures.length) throw new AggregateError(failures, "Incomplete Contribution recovery");
 }
 
 type Change = {

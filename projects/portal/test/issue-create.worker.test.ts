@@ -180,3 +180,30 @@ it("warns when neither D1 nor Queue can retain the confirmed mapping", async () 
   expect((await f.submit()).status).toBe(409);
   expect(f.issues).toHaveLength(1);
 });
+
+it.each([
+  "RATE_LIMITED",
+  "MAX_NODE_LIMIT_EXCEEDED",
+  "GRAPHQL_VALIDATION_FAILED",
+  "VALIDATION_FAILED",
+  "BAD_USER_INPUT",
+])("releases a request after pre-execution %s without arming a D1 failure", async (type) => {
+  const f = await issueCreation();
+  const write = f.handler.write;
+  f.handler.write = () => undefined;
+  f.handler.errors = [{ type }];
+  f.faults.afterCommit = 1;
+  expect((await f.submit()).status).toBe(502);
+  f.faults.afterCommit = 0;
+  f.handler.errors = undefined;
+  f.handler.write = write;
+  expect((await f.submit()).status).toBe(200);
+  expect(f.issues).toHaveLength(1);
+});
+it("retains an ambiguous execution with a nested error path", async () => {
+  const f = await issueCreation();
+  f.handler.errors = [{ type: "RATE_LIMITED", path: ["createIssue", "issue"] }];
+  expect((await f.submit()).status).toBe(502);
+  expect((await f.submit()).status).toBe(409);
+  expect(f.issues).toHaveLength(1);
+});

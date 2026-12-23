@@ -108,9 +108,9 @@ async function scope() {
   return scope;
 }
 
-async function lookup(portalId: string, id: string) {
+async function lookup(portalId: string, id: string, parent: string, kind: "folder" | "asset") {
   for (let n = 0; n < 6; n++) {
-    const found = await locate(env, portalId);
+    const found = await locate(env, portalId, parent, kind);
     if (found) {
       assert.equal(found, id);
       return true;
@@ -164,7 +164,7 @@ async function checkDrive() {
   assert.ok(folder.id);
   const folderInfo = await inspect(folder.id, async () => ({
     created: response.status,
-    lookup: await lookup(key, folder.id),
+    lookup: await lookup(key, folder.id, env.DRIVE_ROOT, "folder"),
     ...(await metadata(folder.id, env.DRIVE_ROOT, false)),
     file: await checkAsset(folder.id),
   }));
@@ -192,7 +192,7 @@ async function checkAsset(parent: string) {
   assert.ok(result.id);
 
   const asset = await inspect(result.id, async () => {
-    const matched = await lookup(key, result.id);
+    const matched = await lookup(key, result.id, parent, "asset");
     const active = await metadata(result.id, parent, false);
     await drive(env, `${files}/${result.id}`, {
       method: "PATCH",

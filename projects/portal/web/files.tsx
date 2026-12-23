@@ -215,6 +215,13 @@ export function Files({ folder }: { folder?: string }) {
   const dir = useData<Directory>("/members");
   if (!lib) return <Loading />;
   const here = lib.folders.find((f) => f.id === folder);
+  if (folder && !here)
+    return (
+      <>
+        <p role="status">{t("This folder is unavailable. It may still be syncing.")}</p>
+        <a href="#files">{t("Files")}</a>
+      </>
+    );
   const path = (id?: string | null) => `files${id ? `/${id}` : ""}`;
   return (
     <>

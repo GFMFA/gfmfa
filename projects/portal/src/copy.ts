@@ -55,6 +55,7 @@ export const english = [
   "Name",
   "New discussion",
   "New folder",
+  "This folder is unavailable. It may still be syncing.",
   "New issue",
   "Nickname",
   "No folder",

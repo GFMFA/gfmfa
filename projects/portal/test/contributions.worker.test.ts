@@ -104,6 +104,13 @@ it("repairs failed discussion labels without creating or labeling twice", async 
   expect((await submit()).status).toBe(200);
   expect(f.discussions[0].labels.nodes).toEqual([]);
   f.handler.write = write;
+  const read = f.handler.read;
+  f.handler.read = () => ({ repository: { discussion: null } });
+  await worker.queue({ messages: [{ body: f.jobs[0] }] }, f.bindings);
+  expect(f.writes).toHaveLength(2);
+  f.handler.read = read;
+  await worker.scheduled({}, f.bindings);
+  expect(f.jobs).toHaveLength(2);
   await worker.queue({ messages: [{ body: f.jobs[0] }] }, f.bindings);
   expect(f.discussions[0].labels.nodes).toMatchObject([{ name: "Design" }]);
   f.discussions[0].labels.nodes = [];
@@ -191,4 +198,128 @@ it("retains the only queued receipt even if GitHub is unavailable during refresh
   expect(replay.status).toBe(200);
   expect(await replay.json()).toEqual({ id: "D_1", number: 1 });
   expect(f.writes).toHaveLength(1);
+});
+
+it.each(["edit", "assign", "state", "lost receipt"])(
+  "releases an unresolved %s after a fresh scan without unlocking creations",
+  async (mode) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const f = await network();
+      await f.request("/issues", { title: "First", body: "Original" }, f.owner);
+      const edit = () => f.request("/issues/1", { action: "edit", body: "Next" }, f.owner);
+      const write = f.handler.write;
+      f.handler.write = (q) => {
+        write(q);
+        throw Error("Dropped response");
+      };
+      const create = () =>
+        f.request("/issues", { title: "Second", body: "New", requestId: key }, f.owner);
+      const key = crypto.randomUUID();
+      expect((await create()).ok).toBe(false);
+      if (mode === "lost receipt") {
+        f.handler.write = write;
+        f.faults.afterCommit = 1;
+        f.faults.queue = true;
+        expect(await (await edit()).json()).toMatchObject({ recoveryRequired: true });
+      } else
+        expect(
+          (
+            await f.request(
+              "/issues/1",
+              { action: mode, body: "Changed", state: "CLOSED", assigned: [] },
+              f.owner,
+            )
+          ).ok,
+        ).toBe(false);
+      f.handler.write = write;
+      f.faults.queue = false;
+      await worker.scheduled({}, f.bindings);
+      expect((await edit()).status).toBe(409);
+      vi.setSystemTime(Date.now() + 3601000);
+      await worker.scheduled({}, f.bindings);
+      expect((await edit()).status).toBe(200);
+      expect((await create()).status).toBe(409);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("rejects an assignment holding the body from before a concurrent edit", async () => {
+  const f = await network();
+  await f.request("/issues", { title: "First", body: "Original" }, f.owner);
+  await f.connect();
+  const { id } = await (await f.request("/me", undefined, f.member)).json<{ id: string }>();
+  const extra = f.handler.extra;
+  f.handler.extra = async (url, init) => {
+    if (url.endsWith("/writer/permission")) {
+      expect(
+        (await f.request("/issues/1", { action: "edit", body: "New body" }, f.owner)).status,
+      ).toBe(200);
+    }
+    return extra(url, init);
+  };
+  expect((await f.request("/issues/1", { action: "assign", assigned: [id] }, f.owner)).status).toBe(
+    409,
+  );
+  expect(f.issues[0].body).toContain("New body");
+  expect(f.writes).toHaveLength(2);
+});
+
+it("retries beyond a full batch of missing label targets", async () => {
+  const f = await network();
+  const write = f.handler.write;
+  f.handler.write = (q) =>
+    q.includes("addLabelsToLabelable") ? { addLabelsToLabelable: null } : write(q);
+  f.faults.queue = true;
+  for (let n = 0; n < 50; n++)
+    expect(
+      (
+        await f.request(
+          "/discussions",
+          { title: "A", body: "B", category: "general", labels: ["Design"] },
+          f.owner,
+        )
+      ).ok,
+    ).toBe(true);
+  expect((await f.request("/issues", { title: "Last", body: "C" }, f.owner)).ok).toBe(true);
+  f.faults.queue = false;
+  await worker.scheduled({}, f.bindings);
+  await worker.scheduled({}, f.bindings);
+  expect(f.jobs.some((j) => j.node === "I_51")).toBe(true);
+}, 30000);
+
+it("keeps board status on the selected card", async () => {
+  const f = await network();
+  for (const title of ["One", "Two"]) await f.request("/issues", { title, body: "Start" }, f.owner);
+  expect((await f.request("/status/1", { project: 1, item: "P1", option: "O" }, f.owner)).ok).toBe(
+    true,
+  );
+  expect(await (await f.request("/boards", undefined, f.owner)).json()).toMatchObject([
+    {
+      cards: [
+        { id: "P1", value: { optionId: "O" } },
+        { id: "P2", value: null },
+      ],
+    },
+  ]);
+});
+
+it("repairs other confirmed submissions even if the first repair batch fails", async () => {
+  const f = await network();
+  f.faults.queue = true;
+  for (const title of ["One", "Two"]) {
+    f.faults.afterCommit = 2;
+    expect((await f.request("/issues", { title, body: "Start" }, f.member)).ok).toBe(true);
+  }
+  f.faults.queue = false;
+  f.faults.failBatch = true;
+  await expect(worker.scheduled({}, f.bindings)).rejects.toThrow();
+  expect(f.jobs.map((j) => j.node)).toEqual(["I_2"]);
+  expect(await (await f.request("/issues/2", undefined, f.member)).json()).toMatchObject({
+    canEdit: true,
+  });
+  await worker.scheduled({}, f.bindings);
+  expect(f.jobs.map((j) => j.node)).toEqual(["I_2", "I_1"]);
 });

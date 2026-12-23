@@ -61,7 +61,7 @@ export function driveFake(committed: () => void) {
       const location =
         "https://www.googleapis.com/upload/drive/v3/files?upload_id=" + crypto.randomUUID();
       sessions.set(location, {
-        meta: JSON.parse(String(init.body)),
+        meta: { ...JSON.parse(String(init.body)), mimeType: headers.get("X-Upload-Content-Type") },
         size: Number(headers.get("X-Upload-Content-Length")),
         offset: 0,
       });
@@ -100,14 +100,40 @@ export function driveFake(committed: () => void) {
       writes.push(String(init.body));
       return complete(create(meta));
     }
-    const match =
-      /appProperties has \{\s*key\s*=\s*'portalId'\s+and\s+value\s*=\s*'([^']+)'\s*\}/.exec(
-        q.get("q") ?? "",
+    const filter = q.get("q") ?? "";
+    const matches = Array.from(files.values());
+    const property = /appProperties has \{ key='portalId' and value='([^']+)' \}/.exec(filter);
+    const parent = /^'([^']+)' in parents and trashed=false$/.exec(filter);
+    let rows: FileData[];
+    if (property) {
+      lookups.push(property[1]);
+      rows = matches.filter((f) => f.appProperties.portalId === property[1]);
+    } else if (parent) rows = matches.filter((f) => !f.trashed && f.parents.includes(parent[1]));
+    else if (
+      filter ===
+      "mimeType='application/vnd.google-apps.folder' and trashed=false and appProperties has { key='portalKind' and value='folder' }"
+    )
+      rows = matches.filter(
+        (f) =>
+          f.mimeType === "application/vnd.google-apps.folder" &&
+          !f.trashed &&
+          f.appProperties.portalKind === "folder",
       );
-    if (!match) throw Error("Missing appProperties filter");
-    lookups.push(match[1]);
+    else throw Error("Unexpected Drive filter");
+    const fields =
+      q
+        .get("fields")
+        ?.match(/files\(([^)]+)\)/)?.[1]
+        .split(",") ?? [];
+    const start = Number(q.get("pageToken") ?? 0);
+    const end = start + Number(q.get("pageSize"));
     return Response.json({
-      files: Array.from(files.values()).filter((f) => f.appProperties?.portalId === match[1]),
+      nextPageToken: end < rows.length ? String(end) : undefined,
+      files: rows
+        .slice(start, end)
+        .map((row) =>
+          Object.fromEntries(Object.entries(row).filter(([field]) => fields.includes(field))),
+        ),
     });
   }
   function resource(

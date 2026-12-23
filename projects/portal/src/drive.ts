@@ -44,35 +44,68 @@ export async function drive(
   }
   return r;
 }
-export async function locate(e: Bindings, portalId: string) {
+export const folderMime = "application/vnd.google-apps.folder";
+type Metadata = { id: string; trashed: boolean; parents: string[]; mimeType: string };
+export async function search<T>(
+  e: Bindings,
+  q: string,
+  fields: string,
+  pageSize: number,
+  cursor?: string,
+) {
   const params = new URLSearchParams({
-    q: "appProperties has { key='portalId' and value='" + portalId + "' }",
-    fields: "nextPageToken,incompleteSearch,files(id)",
-    pageSize: "2",
+    q,
+    fields: "nextPageToken,incompleteSearch,files(" + fields + ")",
+    pageSize: String(pageSize),
   });
+  if (cursor) params.set("pageToken", cursor);
   const response = await drive(e, files + "?" + params);
   const page = await response.json<{
-    files: { id: string }[];
+    files: T[];
     incompleteSearch?: boolean;
     nextPageToken?: string;
   }>();
+  if (!Array.isArray(page.files) || page.incompleteSearch) deny(502);
+  return page;
+}
+export async function locate(
+  e: Bindings,
+  portalId: string,
+  parent: string,
+  kind: "folder" | "asset",
+) {
+  const page = await search<Metadata>(
+    e,
+    `appProperties has { key='portalId' and value='${portalId}' }`,
+    "id,trashed,parents,mimeType",
+    2,
+  );
+  if (page.nextPageToken || page.files.length > 1) deny(502);
+  const file = page.files[0];
+  if (!file) return;
   if (
-    !Array.isArray(page.files) ||
-    page.incompleteSearch ||
-    page.nextPageToken ||
-    page.files.length > 1 ||
-    (page.files.length && !page.files[0].id)
+    !file.id ||
+    file.trashed !== false ||
+    file.parents?.length !== 1 ||
+    file.parents[0] !== parent ||
+    !file.mimeType ||
+    (file.mimeType === folderMime) !== (kind === "folder")
   )
     deny(502);
-  return page.files[0]?.id;
+  return file.id;
 }
 
 // A confirmed write already has a durable intent. Leave it for reconciliation on D1 failure.
-export async function commit(statement: D1PreparedStatement, key: string) {
+export async function commit(
+  statement: D1PreparedStatement,
+  key: string,
+  unlock?: D1PreparedStatement,
+) {
   try {
     await statement.run();
   } catch {
     console.error({ event: "drive_pending", id: key });
+    await unlock?.run().catch(() => console.error({ event: "upload_locked", id: key }));
   }
 }
 export async function start(

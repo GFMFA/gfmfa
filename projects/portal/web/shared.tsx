@@ -103,13 +103,13 @@ export function Form({
 }) {
   const [busy, set] = useState(false);
   const request = useRef<string | null>(null);
-  function reset() {
-    request.current = null;
+  function edited({ target }: { target: EventTarget }) {
+    if (target instanceof HTMLElement && "name" in target && target.name) request.current = null;
   }
   return (
     <form
-      onInput={reset}
-      onChange={reset}
+      onInput={edited}
+      onChange={edited}
       onSubmit={(event) => {
         event.preventDefault();
         if (busy) return;
@@ -119,7 +119,7 @@ export function Form({
           try {
             request.current ??= crypto.randomUUID();
             await submit(data, request.current);
-            reset();
+            request.current = null;
           } finally {
             set(false);
           }

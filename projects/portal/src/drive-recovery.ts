@@ -1,5 +1,5 @@
 import { type Bindings, deny, id, now } from "./core.ts";
-import { commit, drive, files, locate } from "./drive.ts";
+import { commit, drive, files, folderMime, locate, search } from "./drive.ts";
 
 type Placement = { id: string; folder_id: string | null; status: string; drive: string };
 type Pending = Placement & { ticket: string; target: string | null };
@@ -34,7 +34,7 @@ export async function transition(
   const trash = intent.status === "trashing";
   const check = trash ? " AND orphan<? AND " + unheld + " AND " + stable : "";
   const claim = await e.DB.prepare(
-    `UPDATE assets SET status=?,target=?,ticket=?,claimed=?
+    `UPDATE assets SET status=?,target=?,ticket=?,claimed=?,attempted=0
       WHERE id=? AND status=? AND folder_id IS ?` + check,
   )
     .bind(
@@ -57,7 +57,7 @@ export async function transition(
   ).bind(file.status, file.id, ticket);
   const url = files + "/" + file.drive;
   if (intent.status === "purging") {
-    await drive(e, url, { method: "DELETE" }, rollback);
+    await drive(e, url, { method: "DELETE" }, rollback, true);
     return commit(settle(e, pending, "purged", null), file.id);
   }
   const restore = intent.status === "restoring";
@@ -113,12 +113,74 @@ async function recoverChange(e: Bindings, file: Pending) {
   }
   await settle(e, file, trashed ? "trashed" : "active", folder).run();
 }
-async function recoverChanges(
-  e: Bindings,
-  attempt: (id: string, work: () => Promise<void>) => Promise<void>,
-) {
-  const rows = await e.DB.prepare(`SELECT id,drive,status,folder_id,target,ticket FROM assets
-    WHERE status IN ('moving','restoring','trashing','purging') AND claimed<? ORDER BY claimed LIMIT 50`)
+export async function parentDrive(e: Bindings, key: string | null) {
+  if (!key || key === "root") return e.DRIVE_ROOT;
+  const driveId = await e.DB.prepare("SELECT drive FROM folders WHERE id=? AND status='active'")
+    .bind(key)
+    .first<string>("drive");
+  if (!driveId) deny(404);
+  return driveId;
+}
+type Attempt = (id: string, work: () => Promise<void>) => Promise<void>;
+type Candidate = {
+  id: string;
+  parents: string[];
+  appProperties?: { portalId?: string; portalKind?: string };
+};
+async function cleanFolders(e: Bindings, attempt: Attempt) {
+  const cursor = await e.DB.prepare("SELECT cursor FROM folder_scan WHERE id=1").first<string>(
+    "cursor",
+  );
+  const query = `mimeType='${folderMime}' and trashed=false and appProperties has { key='portalKind' and value='folder' }`;
+  const page = await search<Candidate>(
+    e,
+    query,
+    "id,parents,appProperties",
+    50,
+    cursor ?? undefined,
+  ).catch(async (error) => {
+    if (cursor) await e.DB.prepare("DELETE FROM folder_scan").run();
+    throw error;
+  });
+  for (const item of page.files)
+    await attempt(item.id, async () => {
+      const key = item.appProperties?.portalId;
+      if (
+        !key ||
+        item.appProperties?.portalKind !== "folder" ||
+        item.parents?.length !== 1 ||
+        !/^[\w-]+$/.test(item.id) ||
+        item.id === e.DRIVE_ROOT
+      )
+        return;
+      // An OAuth grant may be shared. Never collect outside this Portal's managed parents.
+      if (
+        item.parents[0] !== e.DRIVE_ROOT &&
+        !(await e.DB.prepare(
+          "SELECT 1 FROM folders WHERE drive=? AND status='active' AND id!='root'",
+        )
+          .bind(item.parents[0])
+          .first())
+      )
+        return;
+      if (
+        await e.DB.prepare("SELECT 1 FROM folders WHERE id=? OR drive=?").bind(key, item.id).first()
+      )
+        return;
+      const children = await search(e, `'${item.id}' in parents and trashed=false`, "id", 1);
+      if (children.files.length || children.nextPageToken) return;
+      await drive(e, files + "/" + item.id, { method: "DELETE" }, undefined, true);
+    });
+  await e.DB.prepare("INSERT OR REPLACE INTO folder_scan VALUES(1,?)")
+    .bind(page.nextPageToken ?? null)
+    .run();
+}
+
+async function recoverChanges(e: Bindings, attempt: Attempt) {
+  const rows = await e.DB.prepare(`UPDATE assets SET attempted=(SELECT max(attempted)+1 FROM assets)
+    WHERE id IN (SELECT id FROM assets WHERE status IN ('moving','restoring','trashing','purging')
+      AND claimed<? ORDER BY attempted,claimed,id LIMIT 50)
+    RETURNING id,drive,status,folder_id,target,ticket`)
     .bind(now() - 3600)
     .all<Pending>();
   for (const file of rows.results) await attempt(file.id, () => recoverChange(e, file));
@@ -151,13 +213,15 @@ export async function recoverDrive(e: Bindings) {
   await recoverChanges(e, attempt);
   const expiry = now() - 604800;
   const folders = await e.DB.prepare(
-    "SELECT id,claimed FROM folders WHERE status='creating' AND claimed<? ORDER BY claimed LIMIT 50",
+    `UPDATE folders SET attempted=(SELECT max(attempted)+1 FROM folders)
+     WHERE id IN (SELECT id FROM folders WHERE status='creating' AND claimed<? ORDER BY attempted,claimed,id LIMIT 50)
+     RETURNING id,claimed,parent`,
   )
     .bind(now() - 3600)
-    .all<{ id: string; claimed: number }>();
+    .all<{ id: string; claimed: number; parent: string | null }>();
   for (const folder of folders.results)
     await attempt(folder.id, async () => {
-      const found = await locate(e, folder.id);
+      const found = await locate(e, folder.id, await parentDrive(e, folder.parent), "folder");
       if (found) await linkFolder(e, folder.id, found).run();
       else if (folder.claimed < expiry)
         await e.DB.prepare("DELETE FROM folders WHERE id=? AND status='creating'")
@@ -165,26 +229,29 @@ export async function recoverDrive(e: Bindings) {
           .run();
     });
   const pending =
-    await e.DB.prepare(`SELECT id,ticket,orphan FROM assets WHERE status IN ('uploading','finalizing')
-    AND (claimed<? OR (claimed IS NULL AND orphan<?)) ORDER BY orphan LIMIT 50`)
+    await e.DB.prepare(`UPDATE assets SET attempted=(SELECT max(attempted)+1 FROM assets)
+    WHERE id IN (SELECT id FROM assets WHERE status IN ('uploading','finalizing')
+    AND (claimed<? OR (claimed IS NULL AND orphan<?)) ORDER BY attempted,orphan,id LIMIT 50)
+    RETURNING id,ticket,orphan,folder_id,claimed`)
       .bind(now() - 3600, expiry)
-      .all<Upload & { orphan: number }>();
+      .all<Upload & { orphan: number; folder_id: string | null; claimed: number | null }>();
   for (const file of pending.results)
     await attempt(file.id, async () => {
-      const drive = await locate(e, file.id);
+      const drive = await locate(e, file.id, await parentDrive(e, file.folder_id), "asset");
       if (drive) await activate(e, file, drive).run();
       else if (file.orphan < expiry)
         await e.DB.prepare(
-          "DELETE FROM assets WHERE id=? AND ticket IS ? AND status IN ('uploading','finalizing')",
+          "DELETE FROM assets WHERE id=? AND ticket IS ? AND claimed IS ? AND status IN ('uploading','finalizing')",
         )
-          .bind(file.id, file.ticket)
+          .bind(file.id, file.ticket, file.claimed)
           .run();
       else
         await e.DB.prepare(
-          "UPDATE assets SET status='uploading',ticket=NULL,claimed=NULL WHERE id=? AND ticket=?",
+          "UPDATE assets SET status='uploading',ticket=NULL,claimed=NULL WHERE id=? AND ticket IS ? AND claimed IS ? AND status IN ('uploading','finalizing')",
         )
-          .bind(file.id, file.ticket)
+          .bind(file.id, file.ticket, file.claimed)
           .run();
     });
+  await attempt("folders", () => cleanFolders(e, attempt));
   if (failures.length) throw new AggregateError(failures, "Incomplete Drive recovery");
 }

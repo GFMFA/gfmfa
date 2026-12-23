@@ -10,8 +10,10 @@ CREATE TABLE folders(
   request TEXT,
   fingerprint TEXT,
   claimed INTEGER,
+  attempted INTEGER NOT NULL DEFAULT 0,
   UNIQUE(creator,request)
 );
+CREATE TABLE folder_scan(id INTEGER PRIMARY KEY CHECK(id=1),cursor TEXT);
 CREATE TABLE assets(
   id TEXT PRIMARY KEY,
   uploader TEXT REFERENCES members(id),
@@ -27,6 +29,7 @@ CREATE TABLE assets(
   )),
   orphan INTEGER,
   claimed INTEGER,
+  attempted INTEGER NOT NULL DEFAULT 0,
   ticket TEXT,
   target TEXT REFERENCES folders(id)
 );

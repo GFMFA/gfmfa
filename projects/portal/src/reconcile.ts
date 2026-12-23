@@ -3,7 +3,7 @@ import { type Bindings, id, now } from "./core.ts";
 import { recoverDrive, stable, transition, unheld } from "./drive-recovery.ts";
 import { installation } from "./github.ts";
 import { posts } from "./refresh.ts";
-import { retrySubmissions } from "./submissions.ts";
+import { releaseChanges, retrySubmissions } from "./submissions.ts";
 import { type Kind, list, thread } from "./upstream.ts";
 
 async function scan(e: Bindings, token: string, run: string, kind: Kind) {
@@ -54,7 +54,17 @@ async function collect(e: Bindings, version: number) {
 }
 export async function scheduled(_controller: unknown, e: Bindings) {
   const repairs = await Promise.allSettled([recoverDrive(e), retrySubmissions(e)]);
-  for (const result of repairs) if (result.status === "rejected") throw result.reason;
+  const failures = repairs.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : [],
+  );
+  try {
+    await maintain(e);
+  } catch (error) {
+    failures.push(error);
+  }
+  if (failures.length) throw new AggregateError(failures, "Incomplete Portal reconciliation");
+}
+async function maintain(e: Bindings) {
   const run = id();
   const token = await installation(e);
   const version = await e.DB.prepare("SELECT version FROM revisions WHERE id=1").first<number>(
@@ -70,12 +80,14 @@ export async function scheduled(_controller: unknown, e: Bindings) {
         e.DB.prepare("DELETE FROM scans WHERE created<?").bind(now() - 86400),
       ]),
   );
+  const cutoff = now() - 3600;
   await scan(e, token, run, "issues");
   await scan(e, token, run, "discussions");
   await e.DB.batch([
     e.DB.prepare(
       "INSERT OR IGNORE INTO sidecars(node,root,kind,number) SELECT node,root,kind,number FROM scans WHERE run=?",
     ).bind(run),
+    ...releaseChanges(e, cutoff),
     e.DB.prepare(`DELETE FROM refs WHERE ${stable}`).bind(version),
     e.DB.prepare(
       "INSERT OR IGNORE INTO refs SELECT s.node,a.id FROM scans s,json_each(s.links) l JOIN assets a ON a.id=l.value WHERE s.run=? AND a.status='active'",

@@ -1,4 +1,4 @@
-// Match the GitHub GraphQL mutation payloads and REST credentials used by the sandbox probe.
+// Model the GitHub GraphQL schema and REST authentication and repository contracts.
 export const root = {
   id: "I_1",
   number: 1,
@@ -60,7 +60,20 @@ export function githubFake() {
     title: "Work",
     field: { id: "F", options: [{ id: "O", name: "Done" }] },
   };
-  let optionId = "";
+  const status = new Map<string, string>();
+  function setStatus(input: Record<string, unknown>) {
+    const option = (input.value as { singleSelectOptionId: string }).singleSelectOptionId;
+    const item = input.itemId;
+    if (
+      input.projectId !== board.id ||
+      input.fieldId !== board.field.id ||
+      typeof item !== "string" ||
+      !issues.some((issue) => "P" + issue.number === item) ||
+      !board.field.options.some((o) => o.id === option)
+    )
+      throw Error("Unknown board field or item");
+    status.set(item, option);
+  }
   function read(query: string, variables: Record<string, unknown>): unknown {
     if (query.includes("organization(")) {
       const project = {
@@ -68,7 +81,9 @@ export function githubFake() {
         items: page(
           issues.map((issue) => ({
             id: "P" + issue.number,
-            value: { optionId },
+            value: status.has("P" + issue.number)
+              ? { optionId: status.get("P" + issue.number) }
+              : null,
             isArchived: false,
             content: { ...issue, __typename: "Issue", repository: { nameWithOwner: "demo/work" } },
           })),
@@ -167,11 +182,23 @@ export function githubFake() {
     const list = lists.find((l) => l.nodes.some((c) => c.id === id));
     const target = thread ?? list?.nodes.find((c) => c.id === id);
     if (op === "updateProjectV2ItemFieldValue") {
-      optionId = (input.value as { singleSelectOptionId: string }).singleSelectOptionId;
+      setStatus(input);
     } else if (op === "addLabelsToLabelable" && thread) {
       thread.labels = page([...new Set([...thread.labels.nodes, ...labels()])]);
-    } else if (op.startsWith("update") && target) update(target);
-    else if (op.startsWith("delete") && target) remove();
+    } else if (
+      ["updateIssue", "updateDiscussion", "updateIssueComment", "updateDiscussionComment"].includes(
+        op,
+      ) &&
+      target
+    )
+      update(target);
+    else if (
+      ["deleteIssue", "deleteDiscussion", "deleteIssueComment", "deleteDiscussionComment"].includes(
+        op,
+      ) &&
+      target
+    )
+      remove();
     else throw Error("Unexpected GitHub mutation: " + op);
     return { [op]: { clientMutationId: null } };
     function update(target: Comment) {
@@ -218,7 +245,7 @@ export function githubFake() {
     throw Error(url);
   }
   const handler = {
-    errors: undefined as { type: string; path: string[] }[] | undefined,
+    errors: undefined as { type?: string; path?: string[] }[] | undefined,
     read,
     write,
     extra: rest,

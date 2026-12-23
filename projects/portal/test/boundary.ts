@@ -4,7 +4,7 @@ import { driveFake } from "./drive-fake.ts";
 import { githubFake } from "./github-fake.ts";
 
 // Faults are armed by successful provider calls, not by application SQL identifiers.
-function database(db: D1Database, beforeWrite: () => void) {
+function database(db: D1Database, beforeWrite: (batch: boolean) => Promise<void>) {
   const wrapped = new WeakMap<
     D1PreparedStatement,
     { statement: D1PreparedStatement; write: boolean }
@@ -16,7 +16,7 @@ function database(db: D1Database, beforeWrite: () => void) {
         const field = Reflect.get(target, key, target);
         if (typeof field !== "function") return field;
         return async (...args: unknown[]) => {
-          if (write) beforeWrite();
+          if (write) await beforeWrite(false);
           return field.apply(target, args);
         };
       },
@@ -30,7 +30,7 @@ function database(db: D1Database, beforeWrite: () => void) {
         return (query: string) => wrap(db.prepare(query), !/^\s*(SELECT|PRAGMA)\b/i.test(query));
       if (key === "batch")
         return async (statements: D1PreparedStatement[]) => {
-          if (statements.some((s) => wrapped.get(s)?.write)) beforeWrite();
+          if (statements.some((s) => wrapped.get(s)?.write)) await beforeWrite(true);
           return db.batch(statements.map((s) => wrapped.get(s)?.statement ?? s));
         };
       const field = Reflect.get(target, key, target);
@@ -42,7 +42,13 @@ function database(db: D1Database, beforeWrite: () => void) {
 export function boundary(db: D1Database) {
   const mail: Parameters<Bindings["EMAIL"]["send"]>[0][] = [];
   const jobs: Job[] = [];
-  const faults = { email: false, queue: false, afterCommit: 0 };
+  const faults = {
+    email: false,
+    queue: false,
+    afterCommit: 0,
+    failBatch: false,
+    beforeWrite: undefined as (() => Promise<void>) | undefined,
+  };
   let countdown = 0;
   function committed() {
     if (faults.afterCommit) {
@@ -50,7 +56,14 @@ export function boundary(db: D1Database) {
       faults.afterCommit = 0;
     }
   }
-  const DB = database(db, () => {
+  const DB = database(db, async (batch) => {
+    if (batch && faults.failBatch) {
+      faults.failBatch = false;
+      throw Error("D1 batch unavailable");
+    }
+    const before = faults.beforeWrite;
+    faults.beforeWrite = undefined;
+    await before?.();
     if (countdown && --countdown === 0) throw Error("D1 unavailable");
   });
   const EMAIL: Bindings["EMAIL"] = {
@@ -75,7 +88,8 @@ export function boundary(db: D1Database) {
     if (
       url.endsWith("/graphql") &&
       JSON.parse(String(init?.body)).query.startsWith("mutation") &&
-      result.ok
+      result.ok &&
+      !(await result.clone().json<{ errors?: unknown[] }>()).errors?.length
     )
       committed();
     return result;

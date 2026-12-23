@@ -307,6 +307,18 @@ async function comment(
     },
   );
 }
+// An assignment rewrites the GitHub body. Capture its revision before reading that body.
+async function assignmentRevision(c: C, kind: Kind) {
+  const number = z.coerce.number().int().positive().parse(c.req.param("number"));
+  return (
+    (await sql(
+      c,
+      "SELECT revised FROM sidecars WHERE kind=? AND number=? AND node=root",
+      kind,
+      number,
+    ).first<number>("revised")) ?? 0
+  );
+}
 async function update(
   c: C,
   kind: Kind,
@@ -315,6 +327,7 @@ async function update(
   target: Post,
   data: Action,
   people: Actor[],
+  snapshot?: number,
 ) {
   const root = target === item;
   const issue = kind === "issues";
@@ -349,7 +362,7 @@ async function update(
       node: id,
       reason: assigned ? "assign" : "edit",
       body,
-      revised: record?.revised ?? 0,
+      revised: snapshot ?? record?.revised ?? 0,
       local: local.map((p) => p.id),
       mentions: content.targets,
       assigned: added,
@@ -406,6 +419,7 @@ collaboration.post(`${route}/:number`, async (c) => {
   const creation = data.action === "comment" ? await submission(c, data) : null;
   if (creation?.previous) return c.json(creation.previous);
   const app = await installation(c.env);
+  const snapshot = data.action === "assign" ? await assignmentRevision(c, kind) : undefined;
   const item = await load(c, app);
   if (item.poll) deny();
   const target = targetOf(item, data);
@@ -419,7 +433,7 @@ collaboration.post(`${route}/:number`, async (c) => {
   switch (action) {
     case "edit":
     case "assign":
-      return c.json(await update(c, kind, credential, item, target, data, people));
+      return c.json(await update(c, kind, credential, item, target, data, people, snapshot));
     case "state":
       if (!data.state) deny(400);
       return c.json(

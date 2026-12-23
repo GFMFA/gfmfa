@@ -165,3 +165,31 @@ for (const kind of ["issue", "discussion", "comment"]) {
     },
   );
 }
+
+test("never falls back to root while a Folder is awaiting repair", async ({ page }) => {
+  await page.getByRole("navigation").getByText("Files").click();
+  await page.getByText("New folder").click();
+  await page.getByLabel("Name").fill("Pending");
+  await control(page, "repair");
+  await submit(page, "Create");
+  await expect(page).toHaveURL(/#files\/[\da-f-]+$/);
+  await expect(
+    page.getByText("This folder is unavailable. It may still be syncing."),
+  ).toBeVisible();
+  await expect(page.locator("input[type=file]")).toHaveCount(0);
+  await expect(page.getByText("New folder")).toHaveCount(0);
+  await page.locator('main a[href="#files"]').click();
+  await expect(page.getByText("New folder")).toBeVisible();
+});
+
+test("retains the request after a failed attachment upload", async ({ page }) => {
+  await draft(page);
+  const first = await lose(page, "Publish");
+  await page
+    .locator("input[type=file]")
+    .setInputFiles({ name: "empty.txt", mimeType: "text/plain", buffer: Buffer.alloc(0) });
+  await expect(page.locator(".error")).toBeVisible();
+  await page.locator(".error").click();
+  expect(await submit(page, "Publish")).toBe(first);
+  await expect(page).toHaveURL(/#discussions\/13$/);
+});
