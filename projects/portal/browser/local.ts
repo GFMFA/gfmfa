@@ -43,6 +43,7 @@ const data = {
   },
   organization: { projectsV2: { nodes: [], pageInfo: {} } },
 };
+let issueNumber = 12;
 let probed = false;
 globalThis.fetch = async (input, init) => {
   const url = String(input);
@@ -57,7 +58,10 @@ globalThis.fetch = async (input, init) => {
         !i.body.includes("scene.mp4")
       )
         return Response.json({ errors: [{ message: "Unexpected issue" }] });
-      return Response.json({ data: { createIssue: { issue: { id: "I", number: 13 } } } });
+      issueNumber++;
+      return Response.json({
+        data: { createIssue: { issue: { id: `I${issueNumber}`, number: issueNumber } } },
+      });
     }
     return Response.json({ data });
   }

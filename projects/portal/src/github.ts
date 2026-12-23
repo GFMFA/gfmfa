@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
+import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { identify, session } from "./auth.ts";
 import { type Bindings, type C, deny, hash, id, now, type Portal, sql } from "./core.ts";
@@ -212,13 +213,31 @@ export async function installation(e: Bindings) {
   if (!response.ok) deny(502);
   return (await response.json<{ token: string }>()).token;
 }
+export class MutationRejected extends HTTPException {
+  constructor() {
+    super(502);
+  }
+}
 export async function graph<T>(token: string, query: string, variables: Record<string, unknown>) {
   const response = await github("/graphql", token, {
     method: "POST",
     body: JSON.stringify({ query, variables }),
   });
+  if (query.startsWith("mutation") && [400, 401, 403, 404, 422, 429].includes(response.status))
+    throw new MutationRejected();
   if (!response.ok) deny(502);
-  const result = await response.json<{ data: T; errors?: unknown[] }>();
+  const result = await response.json<{ data: T; errors?: { type?: string; path?: string[] }[] }>();
+  if (
+    query.startsWith("mutation") &&
+    result.errors?.length &&
+    result.errors.every(
+      (err) =>
+        ["FORBIDDEN", "UNPROCESSABLE", "NOT_FOUND"].includes(err.type ?? "") &&
+        err.path?.length === 1,
+    ) &&
+    !Object.values(result.data ?? {}).some(Boolean)
+  )
+    throw new MutationRejected();
   if (result.errors?.length || !result.data) deny(502);
   return result.data;
 }

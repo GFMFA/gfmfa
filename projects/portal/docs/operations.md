@@ -17,7 +17,7 @@ Use string values throughout. The [validator](../operator.ts) owns the field con
 | `FROM`, `SENDER` | An address on the verified sending subdomain and its display name. |
 | `REPO`, `INSTALLATION` | The organization’s private repository and its GitHub App installation ID. Copy GitHub’s `full_name` exactly, including case. [Boards](../src/boards.ts) query the organization and [webhooks](../src/events.ts) compare the full name. |
 | `CLIENT`, `CLIENT_SECRET`, `APP_KEY` | The GitHub App client ID, client secret and RSA private key in PEM format. |
-| `KEY`, `WEBHOOK` | Two independently generated random secrets. Set the GitHub App webhook secret to the exact `WEBHOOK` value. Back up `KEY` and keep it stable across deployments. Changing it invalidates existing sessions, unused Invites and pending email and GitHub verifications. Existing External Identity tokens also require the original key for decryption. |
+| `KEY`, `WEBHOOK` | Two independently generated random secrets. Set the GitHub App webhook secret to the exact `WEBHOOK` value. Back up `KEY` and keep it stable across deployments. Changing it invalidates existing sessions, unused Invites, pending email and GitHub verifications and the fingerprints used to match repeated issue submissions. Existing External Identity tokens also require the original key for decryption. |
 | `DRIVE_CLIENT`, `DRIVE_SECRET`, `DRIVE_REFRESH`, `DRIVE_ROOT` | The Google OAuth client ID and secret, offline refresh token and ID of the dedicated root Folder created through the same application. |
 
 | Optional field | Meaning |
@@ -77,10 +77,12 @@ Keep raw evidence private. Share only sanitized results with the tested commit a
 ## Release to production
 
 1. Keep `PORTAL_DEPLOY` disabled until the first release candidate passes sandbox acceptance. Repeat provisioning with production resources. Set the Actions secrets `PORTAL_CONFIG`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `PORTAL_DB`. Use the contents of the validated production file for `PORTAL_CONFIG`. Set the Actions variable `PORTAL_WORKER` to the production Worker name.
-2. Review [pending migrations](../migrations). For a first deployment, check the candidate against a fresh database. For an upgrade, record a D1 recovery point and verify that both the live Worker and its replacement can use the migrated schema.
+2. Review [pending migrations](../migrations). For a first deployment, check the candidate against a fresh database. For an upgrade, record a D1 recovery point and verify that both the live Worker and its replacement can use the migrated schema. Before [migration 0007](../migrations/0007_issue_creations.sql), check the live Node Sidecar writer. If it inserts by position, deploy a version that names the original seven columns and passes the [GitHub write tests](../test/github.worker.test.ts) on both schemas. The [issue creation handler](../src/issue-creation.ts) requires the new table and can go live only after migration.
 3. Set the Actions variable `PORTAL_DEPLOY` to `true` when the candidate is ready. While enabled, every push to `main` that passes the `verify` and `browser` jobs can deploy. The workflow does not check the sandbox commit. For a single release, isolate the candidate push and disable the variable once its [deployment job](../../../.github/workflows/verify.yml) starts.
 4. Match the deployed revision to the accepted candidate and confirm the build, migrations and deployment each succeed. Open the production origin and check sign-in and authenticated directory access. Remove temporary copies of secrets after verifying secure storage.
 
 ## Roll back a release
 
-If release checks fail, disable `PORTAL_DEPLOY` and compare the deployed Worker version and applied migrations. Restore only a Worker compatible with the live D1 schema. Evaluate writes since the recovery point before any database restore. Verify sign-in and directory access on the restored version.
+If release checks fail, disable `PORTAL_DEPLOY` and compare the deployed Worker version and applied migrations. Restore only a Worker compatible with the live D1 schema. Once the new issue handler has accepted a submission, a rollback must also preserve [request replay](../src/issue-creation.ts) and [receipt processing](../src/refresh.ts). An older Worker can write the migrated table yet consume the only copy of a receipt without restoring authorship. If no previous version supports both, retain the handler and fix the failure in place.
+
+Evaluate writes since the recovery point before any database restore. Verify sign-in and directory access on the restored version. If the affected version accepted issue submissions, verify that retries return the original issue numbers and that Members retain their editing rights.

@@ -46,6 +46,7 @@ export async function network() {
   const writes: { query: string; variables: { input: Record<string, unknown> }; auth: string }[] =
     [];
   const handler = {
+    errors: undefined as { type: string; path: string[] }[] | undefined,
     read: (_query: string): unknown => ({ repository: repo }),
     write: (_query: string): unknown => ({ createIssue: { issue: root } }),
     extra: (url: string, _init: RequestInit): Response | Promise<Response> => {
@@ -64,7 +65,10 @@ export async function network() {
           variables,
           auth: new Headers(init.headers).get("Authorization") ?? "",
         });
-      return Response.json({ data: mutation ? handler.write(query) : handler.read(query) });
+      return Response.json({
+        data: mutation ? handler.write(query) : handler.read(query),
+        errors: mutation ? handler.errors : undefined,
+      });
     }
     if (url.endsWith("/contents/.github/ISSUE_TEMPLATE"))
       return new Response(null, { status: 404 });
