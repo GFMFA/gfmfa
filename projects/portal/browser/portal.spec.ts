@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { test as base, expect, type Page } from "@playwright/test";
 
 async function control(page: Page, action: "reset" | "drop" | "repair" | "warning") {
   const response = await page.request.post("/__test/" + action, {
@@ -7,18 +7,63 @@ async function control(page: Page, action: "reset" | "drop" | "repair" | "warnin
   expect(response.status()).toBe(204);
 }
 
-test.beforeEach(async ({ page }) => {
+async function start(page: Page) {
   await control(page, "reset");
   await page.goto("/");
   await page.getByLabel("Email").fill("owner@example.test");
   await page.getByRole("button", { name: "Send code" }).click();
   await page.getByLabel("Verification code").waitFor();
   const subject = await (await page.request.get("/mailbox")).text();
-  await page.getByLabel("Verification code").fill(subject.slice(0, 6));
+  return subject.slice(0, 6);
+}
+
+async function activate(page: Page) {
   await page.getByLabel("Nickname").fill("Alex");
   await page.getByLabel("Real name").fill("Alex Example");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await page.getByText("Planning our winter exhibition").waitFor();
+}
+
+base(
+  "first admin can complete activation with the same code after a missing profile",
+  async ({ page }) => {
+    const code = await start(page);
+    await page.getByLabel("Verification code").fill(code);
+    const verification = page.waitForResponse("**/auth/verify");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    expect((await verification).status()).toBe(400);
+    await expect(page.locator(".error")).toContainText("Check the required fields");
+    await expect(page.getByLabel("Verification code")).toHaveValue(code);
+    await activate(page);
+  },
+);
+
+base("email activation link requires both names instead of a code", async ({ page }) => {
+  await control(page, "reset");
+  const message = await page.request.post("/__test/activation", {
+    headers: { "x-portal-test": "1" },
+  });
+  expect(message.ok()).toBe(true);
+  const url = new URL((await message.text()).split(" ").at(-1) ?? "");
+  const params = new URLSearchParams(url.hash.slice(1));
+  expect(params.get("email")).toBe("owner@example.test");
+  expect(params.get("link")).toBeTruthy();
+  expect(params.has("mode")).toBe(false);
+  await page.goto(url.href);
+  await expect(page.getByLabel("Nickname")).toHaveJSProperty("required", true);
+  await expect(page.getByLabel("Real name")).toHaveJSProperty("required", true);
+  await expect(page.getByLabel("Verification code")).toHaveCount(0);
+  await activate(page);
+  await expect(page).toHaveURL("/");
+});
+
+const test = base.extend({
+  page: async ({ page }, use) => {
+    const code = await start(page);
+    await page.getByLabel("Verification code").fill(code);
+    await activate(page);
+    await use(page);
+  },
 });
 
 async function submit(page: Page, button: string) {

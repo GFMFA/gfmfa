@@ -43,6 +43,7 @@ function Login() {
   const [email, set] = useState(params.get("email") ?? "");
   const link = params.get("link");
   const mode = params.get("mode");
+  const activation = !!invite || (!!link && !!email && mode !== "login");
   useEffect(() => {
     if (!link || !email || mode !== "login") return;
     history.replaceState(null, "", "/");
@@ -75,8 +76,8 @@ function Login() {
             <strong>{email}</strong>
             {!link && <Field label="Verification code" name="code" required />}
             <p>{t("First visit? Enter your name to activate your profile.")}</p>
-            <Field label="Nickname" name="name" required={!!invite} />
-            <Field label="Real name" name="real" required={!!invite} />
+            <Field label="Nickname" name="name" required={activation} />
+            <Field label="Real name" name="real" required={activation} />
           </>
         )}
         <button type="submit" className="primary">

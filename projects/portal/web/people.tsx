@@ -45,7 +45,6 @@ function Admin({ data }: { data: Directory }) {
           submit={async (f) => {
             const result = await api<{ url: string }>("/invites", {
               email: f.get("email") || undefined,
-              real: f.get("real") || undefined,
               role: f.get("role"),
               groups: f.getAll("groups"),
               uses: Number(f.get("uses")),
@@ -56,7 +55,6 @@ function Admin({ data }: { data: Directory }) {
         >
           <p>{t("Leave email blank for a shared link. Admin invites require an email.")}</p>
           <Field name="email" label="Email" type="email" />
-          <Field name="real" label="Real name" />
           <Role />
           <label>
             {t("Groups")}

@@ -4,6 +4,7 @@ import { readD1Migrations } from "@cloudflare/vitest-plugin";
 import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { runtime } from "../runtime.ts";
+import { auth } from "../src/auth.ts";
 
 const bundle = await build({
   entryPoints: ["browser/local.ts"],
@@ -38,7 +39,7 @@ async function fresh() {
   );
   const db = await mf.getD1Database("DB");
   for (const migration of migrations) await db.batch(migration.queries.map((q) => db.prepare(q)));
-  return { mf, endpoint: await mf.ready };
+  return { mf, db, endpoint: await mf.ready };
 }
 
 // A new runtime resets D1 and all provider state without coupling tests to the schema.
@@ -53,6 +54,27 @@ createServer(async (req, res) => {
       current = await fresh();
       drop = false;
       return res.writeHead(204).end();
+    }
+    if (req.url === "/__test/activation") {
+      // Capture the message body against the same D1 database as the browser Worker.
+      const email = "owner@example.test";
+      let message = "";
+      const response = await auth.request(
+        "/auth/start",
+        { method: "POST", body: JSON.stringify({ email }) },
+        {
+          DB: current.db,
+          OWNER: email,
+          ORIGIN: "http://127.0.0.1:8793",
+          KEY: "fixture",
+          EMAIL: {
+            async send({ text }: { text: string }) {
+              message = text;
+            },
+          },
+        },
+      );
+      return res.writeHead(response.status).end(message);
     }
     if (req.url === "/__test/drop") {
       drop = true;
