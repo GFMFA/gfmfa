@@ -57,3 +57,22 @@ it("limits Group Leads to their own roster and never lets them grant leadership"
   const directory = await (await request(`/members?group=${one.id}`, undefined, cookie)).json();
   expect(directory).toMatchObject({ members: [{ id: me.id }], roster: [{ rank: "lead" }] });
 });
+it("injects non-ASCII email and UI strings without disclosing private taxonomy", async () => {
+  const { bindings, request, mail, login } = await api();
+  Object.assign(bindings, {
+    LOCALE: JSON.stringify({
+      lang: "xx",
+      ui: { "Send code": "Ω ↑" },
+      taxonomy: { Design: "Δ" },
+      code: "Ω",
+    }),
+  });
+  expect(await (await request("/locale")).json()).toEqual({
+    ui: { "Send code": "Ω ↑" },
+    lang: "xx",
+  });
+  expect((await request("/taxonomy")).status).toBe(401);
+  const cookie = await login();
+  expect(mail[0].subject).toMatch(/^[0-9]{6} Ω$/);
+  expect(await (await request("/taxonomy", undefined, cookie)).json()).toEqual({ Design: "Δ" });
+});

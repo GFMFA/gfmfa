@@ -1,0 +1,170 @@
+import { LoaderCircle } from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
+import type { Copy } from "../src/copy.ts";
+
+let locale: Partial<Record<Copy, string>> = {};
+let labels: Record<string, string> = {};
+export function t(key: Copy) {
+  return locale[key] ?? key;
+}
+export function term(value?: string) {
+  return value ? (Object.hasOwn(labels, value) ? labels[value] : value) : "";
+}
+export function warn(error: unknown) {
+  window.dispatchEvent(
+    new CustomEvent("failure", { detail: error instanceof Error ? error.message : t("Try again") }),
+  );
+}
+export async function api<T>(path: string, data?: unknown): Promise<T> {
+  const response = await fetch(
+    path,
+    data === undefined
+      ? {}
+      : {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(data),
+        },
+  );
+  if (response.status === 401 && path !== "/me") location.reload();
+  if (!response.ok)
+    throw new Error(
+      response.status === 403
+        ? t("Access denied")
+        : response.status === 400
+          ? t("Check the required fields")
+          : response.status === 413
+            ? t("This file exceeds the size limit")
+            : response.status === 429
+              ? t("Limit reached. Check storage or try later")
+              : t("Request failed. Try again"),
+    );
+  return response.json();
+}
+export async function language() {
+  const pack = await api<{ ui: typeof locale; taxonomy: typeof labels; lang: string }>("/locale");
+  locale = pack.ui ?? {};
+  document.documentElement.lang = pack.lang ?? "en";
+}
+export async function taxonomy() {
+  labels = await api("/taxonomy");
+}
+export const refresh = () => window.dispatchEvent(new Event("refresh"));
+export function go(hash: string) {
+  if (location.hash === `#${hash}`) refresh();
+  else location.hash = hash;
+}
+export function run(action: () => Promise<unknown>) {
+  action().catch(warn);
+}
+export function useData<T>(path: string) {
+  const [data, set] = useState<T>();
+  useEffect(() => {
+    let active = true;
+    api<T>(path)
+      .then((value) => {
+        if (active) set(value);
+      })
+      .catch(warn);
+    return () => {
+      active = false;
+    };
+  }, [path]);
+  return data;
+}
+export function Loading() {
+  return <LoaderCircle className="spin" aria-label={t("Loading")} />;
+}
+export function Form({
+  submit,
+  children,
+}: {
+  submit: (form: FormData) => Promise<unknown>;
+  children: ReactNode;
+}) {
+  const [busy, set] = useState(false);
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (busy) return;
+        set(true);
+        const data = new FormData(event.currentTarget);
+        run(async () => {
+          try {
+            await submit(data);
+          } finally {
+            set(false);
+          }
+        });
+      }}
+    >
+      <fieldset disabled={busy}>{children}</fieldset>
+    </form>
+  );
+}
+export function Field({
+  name,
+  label,
+  value = "",
+  type = "text",
+  required = false,
+}: {
+  name: string;
+  label: Copy;
+  value?: string;
+  type?: string;
+  required?: boolean;
+}) {
+  return (
+    <label>
+      {t(label)}
+      <input type={type} name={name} required={required} defaultValue={value} />
+    </label>
+  );
+}
+export function Heading({ label, children }: { label: Copy; children?: ReactNode }) {
+  return (
+    <div className="heading">
+      <h1>{t(label)}</h1>
+      {children}
+    </div>
+  );
+}
+export type Person = {
+  id: string;
+  name: string;
+  real: string;
+  email: string;
+  role: string;
+  summary: string;
+  phone: string;
+  contact: string;
+  notify: number | null;
+  login?: string;
+  avatar?: string;
+  sync_avatar?: number;
+  github_avatar?: string;
+};
+export type Directory = {
+  members: Person[];
+  groups: { id: string; name: string; slug: string }[];
+  roster: { team: string; member: string; rank: string }[];
+};
+export function Avatar({ person }: { person: Partial<Person> }) {
+  const url = person.sync_avatar
+    ? person.github_avatar
+    : person.avatar
+      ? `/assets/${person.avatar}`
+      : null;
+  return url ? (
+    <img className="avatar" alt="" src={url} />
+  ) : (
+    <span className="avatar">{(person.name ?? person.login ?? "?").slice(0, 1)}</span>
+  );
+}
+export function github() {
+  run(async () => {
+    location.href = (await api<{ url: string }>("/github", {})).url;
+  });
+}

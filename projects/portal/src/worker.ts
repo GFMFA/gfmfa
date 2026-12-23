@@ -31,13 +31,14 @@ app.use("*", async (c, next) => {
   if (c.req.method !== "GET" && c.req.header("origin") !== c.env.ORIGIN) deny();
   await next();
 });
-app.get("/locale", (c) => c.json(messages(c.env)));
+app.get("/locale", (c) => c.json({ ui: messages(c.env).ui, lang: messages(c.env).lang }));
 app.route("/", auth);
 app.route("/", oauth);
 app.use("*", async (c, next) => {
   await identify(c);
   await next();
 });
+app.get("/taxonomy", (c) => c.json(messages(c.env).taxonomy ?? {}));
 app.route("/", protectedAuth);
 
 app.route("/", people);

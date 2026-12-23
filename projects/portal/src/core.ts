@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
+import { english } from "./copy.ts";
 export type Member = {
   id: string;
   name: string;
@@ -70,7 +71,14 @@ export function send(e: Bindings, to: string, subject: string, text: string) {
   return e.EMAIL.send({ from: { email: e.FROM, name: e.SENDER }, to, subject, text });
 }
 export const catalog = z
-  .object({ signIn: z.string(), invite: z.string(), code: z.string() })
+  .object({
+    signIn: z.string(),
+    invite: z.string(),
+    code: z.string(),
+    lang: z.string(),
+    ui: z.partialRecord(z.enum(english), z.string()),
+    taxonomy: z.record(z.string(), z.string()),
+  })
   .partial();
 export function messages(e: Bindings) {
   return {
