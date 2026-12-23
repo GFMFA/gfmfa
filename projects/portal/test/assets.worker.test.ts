@@ -43,10 +43,10 @@ async function storage() {
       }),
       f.bindings,
     );
-  const upload = async () => {
+  const upload = async (folder_id?: string) => {
     const result = await f.request(
       "/uploads",
-      { name: "clip.mp4", size: 262145, mime: "video/mp4" },
+      { folder_id, name: "clip.mp4", size: 262145, mime: "video/mp4" },
       f.member,
     );
     expect(result.status).toBe(200);
@@ -151,4 +151,83 @@ it("trashes only after a complete pass and grace period, preserving inline links
   } finally {
     vi.useRealTimers();
   }
+});
+it("shares root Files with other Members and keeps the placement through reconciliation", async () => {
+  const { request, login, owner, upload, bindings, handler } = await storage();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const id = await upload("root");
+    const invite = await (await request("/invites", { uses: 1, days: 1 }, owner)).json<{
+      token: string;
+    }>();
+    const member = await login("visitor@example.test", invite.token);
+    handler.read = () => ({
+      repository: {
+        issues: { nodes: [], totalCount: 0, pageInfo: {} },
+        discussions: { nodes: [], totalCount: 0, pageInfo: {} },
+      },
+    });
+    vi.setSystemTime(Date.now() + 90000000);
+    await worker.scheduled({}, bindings);
+    expect(await (await request("/files", undefined, member)).json()).toMatchObject({
+      assets: [{ id, folder_id: "root" }],
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+import { repo } from "./network.ts";
+
+it("blocks publishing during a Drive trash claim and recovers ambiguous provider outcomes", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const { upload, request, handler, bindings, member } = await storage();
+    const id = await upload();
+    const tick = () => vi.setSystemTime(Date.now() + 90000000);
+    const entry = () => worker.scheduled({}, bindings);
+    const empty = { totalCount: 0, nodes: [], pageInfo: {} };
+    handler.read = () => ({ repository: { ...repo, issues: empty, discussions: empty } });
+    const previous = handler.extra;
+    let status = 0;
+    handler.extra = async (url, init) => {
+      if (url.endsWith("?fields=trashed")) return Response.json({ trashed: true });
+      if (init.method === "PATCH") {
+        status = (
+          await request(
+            "/issues",
+            { title: "File", body: `${bindings.ORIGIN}/assets/${id}` },
+            member,
+          )
+        ).status;
+        throw Error("Dropped response");
+      }
+      return previous(url, init);
+    };
+    tick();
+    await expect(entry()).rejects.toThrow();
+    expect(status).toBe(409);
+    tick();
+    await entry();
+    expect((await request(`/assets/${id}`, undefined, member)).status).toBe(404);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("supports manual redirect mode without following attachment redirects", async () => {
+  const { member, handler, request } = await storage();
+  handler.read = () => ({
+    repository: {
+      issue: {
+        ...root,
+        bodyHTML:
+          '<img src="https://private-user-images.githubusercontent.com/1/abc.png?jwt=test">',
+      },
+    },
+  });
+  handler.extra = (url, init) => {
+    expect(new Request(url, init).redirect).toBe("manual");
+    return new Response(null, { status: 302, headers: { Location: "https://example.test/" } });
+  };
+  expect((await request("/attachments/issues/1/I_1/0", undefined, member)).status).toBe(502);
 });

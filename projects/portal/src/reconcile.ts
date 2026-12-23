@@ -48,22 +48,36 @@ async function collect(e: Bindings, version: number) {
     .all<{ id: string; drive: string }>();
   for (const asset of filesToTrash.results) {
     const claim = await e.DB.prepare(
-      `UPDATE assets SET status='trashing' WHERE id=? AND status='active' AND orphan<? AND ${unheld} AND ${stable}`,
+      `UPDATE assets SET status='trashing',claimed=? WHERE id=? AND status='active' AND orphan<? AND ${unheld} AND ${stable}`,
     )
-      .bind(asset.id, cutoff, version)
+      .bind(now(), asset.id, cutoff, version)
       .run();
     if (!claim.meta.changes) continue;
-    try {
-      await drive(e, `${files}/${asset.drive}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ trashed: true }),
-      });
-    } catch (error) {
-      await e.DB.prepare("UPDATE assets SET status='active' WHERE id=?").bind(asset.id).run();
-      throw error;
-    }
-    await e.DB.prepare("UPDATE assets SET status='trashed' WHERE id=?").bind(asset.id).run();
+    await drive(e, `${files}/${asset.drive}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ trashed: true }),
+    });
+    await e.DB.prepare("UPDATE assets SET status='trashed',claimed=NULL WHERE id=?")
+      .bind(asset.id)
+      .run();
+  }
+}
+async function recover(e: Bindings) {
+  const pending = await e.DB.prepare(
+    "SELECT id,drive,claimed FROM assets WHERE status='trashing' AND claimed<? LIMIT 50",
+  )
+    .bind(now() - 3600)
+    .all<{ id: string; drive: string; claimed: number }>();
+  for (const file of pending.results) {
+    const response = await drive(e, `${files}/${file.drive}?fields=trashed`);
+    const { trashed } = await response.json<{ trashed: boolean }>();
+    if (typeof trashed !== "boolean") throw Error("Unknown Drive state");
+    await e.DB.prepare(
+      "UPDATE assets SET status=?,claimed=NULL WHERE id=? AND status='trashing' AND claimed=?",
+    )
+      .bind(trashed ? "trashed" : "active", file.id, file.claimed)
+      .run();
   }
 }
 export async function scheduled(_controller: unknown, e: Bindings) {
@@ -85,6 +99,7 @@ export async function scheduled(_controller: unknown, e: Bindings) {
         ),
       ]),
   );
+  await recover(e);
   await scan(e, token, run, "issues");
   await scan(e, token, run, "discussions");
   await e.DB.batch([

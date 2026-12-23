@@ -4,3 +4,4 @@ ALTER TABLE members ADD COLUMN avatar TEXT REFERENCES assets(id);
 ALTER TABLE members ADD COLUMN sync_avatar INTEGER DEFAULT 0;
 CREATE TABLE refs(node TEXT REFERENCES sidecars(node),asset TEXT REFERENCES assets(id),PRIMARY KEY(node,asset));
 CREATE INDEX referenced ON refs(asset);
+INSERT INTO folders(id,name,drive) VALUES('root','Files','root');

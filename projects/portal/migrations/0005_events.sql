@@ -7,3 +7,4 @@ CREATE TRIGGER protect_avatar AFTER UPDATE OF avatar ON members WHEN NEW.avatar 
  UPDATE assets SET orphan=NULL WHERE id=NEW.avatar;
 END;
 CREATE TRIGGER protect_link AFTER INSERT ON refs BEGIN UPDATE assets SET orphan=NULL WHERE id=NEW.asset; END;
+ALTER TABLE assets ADD COLUMN claimed INTEGER;
