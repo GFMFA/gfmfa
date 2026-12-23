@@ -99,6 +99,15 @@ describe("verify project discovery and pre-push", () => {
 
       await runPrePush(dir, `refs/heads/main ${headSha} refs/heads/main ${zeroSha}\n`, fakeVerify);
       assert.equal(verified, 1);
+      const baselines: unknown[] = [];
+      const capture: Parameters<typeof runPrePush>[2] = async (_root, baseline) => {
+        baselines.push(baseline);
+      };
+      const push = (from: string) => `refs/heads/topic ${headSha} refs/heads/topic ${from}\n`;
+      await runPrePush(dir, push(headSha) + push("1".repeat(40)), capture);
+      await runPrePush(dir, push(headSha) + push(zeroSha), capture);
+      await runPrePush(dir, push("unknown"), capture);
+      assert.deepEqual(baselines, [[headSha, "1".repeat(40)], "all", "all"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
