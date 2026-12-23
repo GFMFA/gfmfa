@@ -23,7 +23,6 @@ people.post("/invites", async (c) => {
   const data = z
     .object({
       email: email.optional(),
-      real: title.optional(),
       role: role.default("member"),
       uses: z.int().positive().max(10000),
       days: z.int().positive().max(365),
@@ -36,11 +35,10 @@ people.post("/invites", async (c) => {
   await c.env.DB.batch([
     sql(
       c,
-      "INSERT INTO invites VALUES(?,?,?,?,?,?,?,NULL)",
+      "INSERT INTO invites(id,digest,email,role,remaining,expires) VALUES(?,?,?,?,?,?)",
       key,
       await hash(c.env, token),
       data.email ?? null,
-      data.real ?? null,
       data.role,
       data.email ? 1 : data.uses,
       now() + data.days * 86400,

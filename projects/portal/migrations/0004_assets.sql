@@ -4,7 +4,6 @@ CREATE TABLE folders(
   drive TEXT UNIQUE,
   name TEXT NOT NULL,
   owner_group_id TEXT REFERENCES groups(id) ON DELETE SET NULL,
-  visibility TEXT DEFAULT 'members',
   status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('creating','active')),
   creator TEXT REFERENCES members(id),
   request TEXT,

@@ -44,7 +44,12 @@ export type Portal = { Bindings: Bindings; Variables: { member: Member; session:
 export type C = Context<Portal>;
 export const id = () => crypto.randomUUID();
 export const now = () => Math.floor(Date.now() / 1000);
-export const title = z.string().trim().min(1).max(120);
+export const title = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .refine((v) => !v.includes("\0"));
 export const email = z.email().toLowerCase();
 export function deny(status: 400 | 401 | 403 | 404 | 409 | 413 | 429 | 502 = 403): never {
   throw new HTTPException(status);

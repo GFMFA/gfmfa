@@ -20,13 +20,14 @@ const cookie = "__Host-portal";
 const year = 365 * 86400;
 export async function session(c: C, member: string) {
   const token = id();
-  await sql(
+  const issued = await sql(
     c,
-    "INSERT INTO sessions VALUES(?,?,?)",
+    "INSERT INTO sessions(token,member,expires) SELECT ?,id,? FROM members WHERE id=? AND status='active'",
     await hash(c.env, token),
-    member,
     now() + year,
+    member,
   ).run();
+  if (!issued.meta.changes) deny();
   setCookie(c, cookie, token, {
     httpOnly: true,
     secure: true,
@@ -98,62 +99,74 @@ auth.post("/auth/start", async (c) => {
   return c.json({});
 });
 auth.post("/auth/verify", async (c) => {
+  const body = await c.req.json();
   const input = z
     .object({
       email,
       code: z
         .string()
         .regex(/^\d{6}$/)
-        .optional(),
-      link: z.uuid().optional(),
-      name: title.optional(),
-      real: title.optional(),
+        .catch(""),
+      link: z.uuid().catch(""),
     })
-    .parse(await c.req.json());
+    .parse(body);
   const proof = await hash(c.env, `${input.email}:${input.code}`);
-  const link = await hash(c.env, input.link ?? "");
-  const [, result] = await c.env.DB.batch<{ invite: string }>([
-    sql(c, "UPDATE challenges SET attempts=attempts-1 WHERE email=?", input.email),
+  const link = await hash(c.env, input.link);
+  const valid = "expires>? AND attempts>0 AND (proof=? OR link=?)";
+  const params = [input.email, now(), proof, link];
+  const [, verified] = await c.env.DB.batch<{ link: string; member: string | null }>([
+    sql(c, `UPDATE challenges SET attempts=attempts-1 WHERE email=? AND NOT (${valid})`, ...params),
     sql(
       c,
-      "DELETE FROM challenges WHERE email=? AND expires>? AND attempts>=0 AND (proof=? OR link=?) RETURNING invite",
-      input.email,
-      now(),
-      proof,
-      link,
+      `SELECT link, (SELECT id FROM members WHERE email=challenges.email AND status='active') AS member
+       FROM challenges WHERE email=? AND ${valid}`,
+      ...params,
     ),
   ]);
-  if (!result.results.length) deny();
-  const member = await sql(
-    c,
-    "SELECT id FROM members WHERE email=? AND status='active'",
-    input.email,
-  ).first<Member>();
-  if (member) return session(c, member.id);
-  if (!input.name || !input.real) deny();
+  const challenge = verified.results[0];
+  if (!challenge) deny();
+
+  // Pin the write to this challenge even if a new code was sent after verification.
+  const current = "email=? AND link=? AND expires>? AND attempts>0";
+  const match = [input.email, challenge.link, now()];
+  if (challenge.member) {
+    const consumed = await sql(c, `DELETE FROM challenges WHERE ${current}`, ...match).run();
+    if (!consumed.meta.changes) deny();
+    return session(c, challenge.member);
+  }
+
+  const { name, real } = z.object({ name: title, real: title }).parse(body);
   const key = id();
-  if (input.email !== c.env.OWNER) {
-    const inserted = await sql(
-      c,
-      "INSERT OR IGNORE INTO members(id,email,name,real,role,invite) SELECT ?,?,?,coalesce(real,?),role,id FROM invites WHERE digest=? AND revoked IS NULL AND remaining>0 AND expires>? AND (email IS NULL OR email=?)",
-      key,
-      input.email,
-      input.name,
-      input.real,
-      result.results[0].invite,
-      now(),
-      input.email,
-    ).run();
-    if (!inserted.meta.changes) deny();
-  } else
-    await sql(
-      c,
-      "INSERT INTO members(id,email,name,real,role) VALUES(?,?,?,?,'admin')",
-      key,
-      input.email,
-      input.name,
-      input.real,
-    ).run();
+  // Only a successful insert consumes the challenge and applies Invite defaults.
+  const admission =
+    input.email === c.env.OWNER
+      ? sql(
+          c,
+          `INSERT INTO members(id,email,name,real,role)
+           SELECT ?,email,?,?,'admin' FROM challenges WHERE ${current}
+           ON CONFLICT(email) DO NOTHING`,
+          key,
+          name,
+          real,
+          ...match,
+        )
+      : sql(
+          c,
+          `INSERT INTO members(id,email,name,real,role,invite)
+           SELECT ?,?,?,?,role,id FROM invites
+           WHERE digest=(SELECT invite FROM challenges WHERE ${current})
+             AND revoked IS NULL AND remaining>0 AND expires>? AND (email IS NULL OR email=?)
+           ON CONFLICT(email) DO NOTHING`,
+          key,
+          input.email,
+          name,
+          real,
+          ...match,
+          now(),
+          input.email,
+        );
+  const inserted = await admission.run();
+  if (!inserted.meta.changes) deny();
   return session(c, key);
 });
 export async function identify(c: C) {
