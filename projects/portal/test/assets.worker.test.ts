@@ -158,6 +158,7 @@ it("keeps a Member's avatar until deactivation and the end of the orphan grace p
     const path = `/assets/${id}`;
     const me = await (await request("/me", undefined, member)).json<{ id: string }>();
     expect((await request("/avatar", { id }, member)).status).toBe(200);
+    await worker.scheduled({}, bindings);
 
     vi.setSystemTime(Date.now() + 90000000);
     await worker.scheduled({}, bindings);
