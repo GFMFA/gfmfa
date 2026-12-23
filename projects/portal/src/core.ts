@@ -1,0 +1,69 @@
+import type { Context } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { z } from "zod";
+export type Member = {
+  id: string;
+  name: string;
+  real: string;
+  email: string;
+  role: "admin" | "member";
+  notify: number | null;
+};
+export type Bindings = {
+  DB: D1Database;
+  KEY: string;
+  OWNER: string;
+  ORIGIN: string;
+  FROM: string;
+  SENDER: string;
+  EMAIL: {
+    send(m: {
+      to: string;
+      from: { email: string; name: string };
+      subject: string;
+      text: string;
+    }): Promise<unknown>;
+  };
+  LOCALE?: string;
+};
+export type Portal = { Bindings: Bindings; Variables: { member: Member; session: string } };
+export type C = Context<Portal>;
+export const id = () => crypto.randomUUID();
+export const now = () => Math.floor(Date.now() / 1000);
+export const title = z.string().trim().min(1).max(120);
+export const email = z.email().toLowerCase();
+export function deny(status: 400 | 401 | 403 | 404 | 409 | 413 | 429 | 502 = 403): never {
+  throw new HTTPException(status);
+}
+export function sql(c: C, query: string, ...params: unknown[]) {
+  return c.env.DB.prepare(query).bind(...params);
+}
+export async function hash(env: Bindings, value: string) {
+  const bytes = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    bytes.encode(env.KEY),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  return btoa(
+    String.fromCharCode(
+      ...new Uint8Array(await crypto.subtle.sign("HMAC", key, bytes.encode(value))),
+    ),
+  );
+}
+export function send(e: Bindings, to: string, subject: string, text: string) {
+  return e.EMAIL.send({ from: { email: e.FROM, name: e.SENDER }, to, subject, text });
+}
+export const catalog = z
+  .object({ signIn: z.string(), invite: z.string(), code: z.string() })
+  .partial();
+export function messages(e: Bindings) {
+  return {
+    signIn: "Sign in",
+    invite: "Join Portal",
+    code: "Verification code",
+    ...catalog.parse(JSON.parse(e.LOCALE || "{}")),
+  };
+}

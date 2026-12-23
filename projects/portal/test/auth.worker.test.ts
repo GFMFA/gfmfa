@@ -1,0 +1,59 @@
+import { expect, it } from "vitest";
+import { api } from "./fixture.ts";
+
+it("does not disclose private routes before admission", async () => {
+  const { request } = await api();
+  const response = await request("/members");
+  expect(response.status).toBe(401);
+  expect(response.headers.get("cache-control")).toContain("no-store");
+});
+it("requires single-use email proof and revokes a signed-out session", async () => {
+  const { request, challenge, mail } = await api();
+  const input = await challenge();
+  expect(input.code).toMatch(/^\d{6}$/);
+  expect(mail[0].text).toContain("https://portal.test/#");
+  const r = await request("/auth/verify", input);
+  const cookie = r.headers.get("set-cookie") ?? "";
+  expect(cookie).toMatch(/HttpOnly/i);
+  expect(cookie).toMatch(/Secure/i);
+  expect((await request("/auth/verify", input)).status).toBe(403);
+  expect(await (await request("/me", undefined, cookie)).json()).toMatchObject({ role: "admin" });
+  await request("/logout", {}, cookie);
+  expect((await request("/me", undefined, cookie)).status).toBe(401);
+});
+it("admits one verified recipient atomically and removes all access on deactivation", async () => {
+  const { login, request, challenge } = await api();
+  const owner = await login();
+  const post = (path: string, body: unknown) => request(path, body, owner);
+  const invite = await (await post("/invites", { uses: 1, days: 2 })).json<{ token: string }>();
+  const a = await challenge("a@example.test", invite.token);
+  const b = await challenge("b@example.test", invite.token);
+  const results = await Promise.all([a, b].map((input) => request("/auth/verify", input)));
+  expect(results.map((r) => r.status).sort()).toEqual([200, 403]);
+  const success = results.find((r) => r.ok);
+  const cookie = success?.headers.get("set-cookie") ?? "";
+  const member = await success?.json<{ id: string }>();
+  expect((await request("/invites", { uses: 1, days: 2 }, cookie)).status).toBe(403);
+  expect((await post(`/members/${member?.id}`, { disable: true })).ok).toBe(true);
+  expect((await request("/me", undefined, cookie)).status).toBe(401);
+});
+it("limits Group Leads to their own roster and never lets them grant leadership", async () => {
+  const { request, login } = await api();
+  const owner = await login();
+  const make = async (name: string) =>
+    (await request("/groups", { name }, owner)).json<{ id: string }>();
+  const one = await make("Studio"),
+    two = await make("Operations");
+  const { token } = await (
+    await request("/invites", { groups: [one.id], days: 1, uses: 1 }, owner)
+  ).json<{ token: string }>();
+  const cookie = await login("lead@example.test", token);
+  const me = await (await request("/me", undefined, cookie)).json<{ id: string }>();
+  const roster = (team: string, rank: string, session: string) =>
+    request(`/groups/${team}/roster`, { member: me.id, rank }, session);
+  expect((await roster(one.id, "lead", owner)).ok).toBe(true);
+  expect((await roster(two.id, "member", cookie)).status).toBe(403);
+  expect((await roster(one.id, "lead", cookie)).status).toBe(403);
+  const directory = await (await request(`/members?group=${one.id}`, undefined, cookie)).json();
+  expect(directory).toMatchObject({ members: [{ id: me.id }], roster: [{ rank: "lead" }] });
+});

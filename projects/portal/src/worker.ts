@@ -1,0 +1,34 @@
+import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { ZodError } from "zod";
+import { auth, identify, protectedAuth } from "./auth.ts";
+import { deny, messages, type Portal } from "./core.ts";
+import { people } from "./governance.ts";
+
+const app = new Hono<Portal>();
+app.onError((err, c) => {
+  const status =
+    err instanceof HTTPException
+      ? err.status
+      : err instanceof ZodError || err instanceof SyntaxError
+        ? 400
+        : 500;
+  if (status === 500) console.error({ event: "request_failed", error: err.name });
+  return c.json({ error: status }, status);
+});
+app.use("*", async (c, next) => {
+  c.header("Cache-Control", "private, no-store");
+  c.header("X-Content-Type-Options", "nosniff");
+  if (c.req.method !== "GET" && c.req.header("origin") !== c.env.ORIGIN) deny();
+  await next();
+});
+app.get("/locale", (c) => c.json(messages(c.env)));
+app.route("/", auth);
+app.use("*", async (c, next) => {
+  await identify(c);
+  await next();
+});
+app.route("/", protectedAuth);
+
+app.route("/", people);
+export default app;

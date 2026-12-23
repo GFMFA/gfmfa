@@ -1,0 +1,23 @@
+CREATE TABLE members(
+ id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, real TEXT NOT NULL,
+ role TEXT NOT NULL CHECK(role IN ('admin','member')),
+ status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','invited','disabled')),
+ summary TEXT DEFAULT '', phone TEXT DEFAULT '', contact TEXT DEFAULT '', notify INTEGER, invite TEXT
+);
+CREATE TRIGGER retain BEFORE DELETE ON members BEGIN SELECT RAISE(ABORT,'Retain Tombstone'); END;
+CREATE TABLE sessions(token TEXT PRIMARY KEY, member TEXT REFERENCES members(id), expires INTEGER NOT NULL);
+CREATE INDEX session_member ON sessions(member);
+CREATE TABLE challenges(email TEXT PRIMARY KEY, proof TEXT, link TEXT, invite TEXT, expires INTEGER, attempts INTEGER);
+CREATE TABLE limits(key TEXT PRIMARY KEY, until INTEGER);
+CREATE TABLE groups(id TEXT PRIMARY KEY,name TEXT UNIQUE,slug TEXT);
+CREATE TABLE roster(team TEXT REFERENCES groups(id) ON DELETE CASCADE,member TEXT REFERENCES members(id),rank TEXT CHECK(rank IN ('lead','member')), PRIMARY KEY(team,member));
+CREATE TABLE invites(id TEXT PRIMARY KEY,digest TEXT UNIQUE,email TEXT,real TEXT,role TEXT,remaining INTEGER,expires INTEGER,revoked INTEGER);
+CREATE TABLE defaults(team TEXT REFERENCES groups(id) ON DELETE CASCADE,invite TEXT REFERENCES invites(id),PRIMARY KEY(team,invite));
+CREATE TRIGGER activate AFTER INSERT ON members WHEN NEW.invite IS NOT NULL BEGIN
+ UPDATE invites SET remaining=remaining-1 WHERE id=NEW.invite;
+ INSERT INTO roster SELECT team,NEW.id,'member' FROM defaults WHERE invite=NEW.invite;
+END;
+CREATE TRIGGER disable AFTER UPDATE OF status ON members WHEN NEW.status='disabled' BEGIN
+ DELETE FROM sessions WHERE member=NEW.id;
+ DELETE FROM roster WHERE member=NEW.id;
+END;
