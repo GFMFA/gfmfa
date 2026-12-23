@@ -13,7 +13,7 @@ async function control(
 const owner = "owner@example.test";
 
 async function requestCode(page: Page, email: string) {
-  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Email", { exact: true }).fill(email);
   await page.getByRole("button", { name: "Send code" }).click();
   await page.getByLabel("Verification code").waitFor();
 }
@@ -35,7 +35,7 @@ async function start(page: Page) {
 async function signOut(page: Page) {
   await page.getByRole("button", { name: "Alex", exact: true }).click();
   await page.getByRole("button", { name: "Sign out" }).click();
-  await page.getByLabel("Email").waitFor();
+  await page.getByLabel("Email", { exact: true }).waitFor();
 }
 
 async function followEmail(page: Page, url: URL) {
@@ -100,7 +100,7 @@ test("same-tab login link signs in a returning Member automatically", async ({ p
   const { url } = await sendCode(page);
   expect(new URLSearchParams(url.hash.slice(1)).get("mode")).toBe("login");
   await page.getByRole("button", { name: "Start over" }).click();
-  await page.getByLabel("Email").waitFor();
+  await page.getByLabel("Email", { exact: true }).waitFor();
   await followEmail(page, url);
   await expect(page.getByRole("button", { name: "Alex", exact: true })).toBeVisible();
   await expect(page).toHaveURL("/");
