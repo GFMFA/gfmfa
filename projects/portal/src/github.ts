@@ -46,12 +46,14 @@ async function exchange(e: Bindings, params: Record<string, string>) {
     body: new URLSearchParams({ client_id: e.CLIENT, client_secret: e.CLIENT_SECRET, ...params }),
   });
   if (!response.ok) deny(502);
-  return tokenShape.parse(await response.json());
+  const result = tokenShape.safeParse(await response.json());
+  if (!result.success) deny(502);
+  return result.data;
 }
 export function github(path: string, token: string, init: RequestInit = {}) {
   return fetch(`https://api.github.com${path}`, {
     ...init,
-    redirect: "error",
+    redirect: "manual",
     headers: {
       Authorization: `Bearer ${token}`,
       "User-Agent": "Portal",
@@ -234,4 +236,35 @@ export async function mutate<T>(
   );
   if (!result[name]) deny(502);
   return result[name];
+}
+export async function recipient(c: C, token: string, githubId: string) {
+  const { node } = await graph<{ node: { login: string } | null }>(
+    token,
+    "query($id:ID!){node(id:$id){... on User{login}}}",
+    { id: githubId },
+  );
+  if (!node?.login) return null;
+  const repo = await github(
+    `/repos/${c.env.REPO}/collaborators/${encodeURIComponent(node.login)}/permission`,
+    token,
+  );
+  if (!repo.ok && repo.status !== 404) deny(502);
+  const permission = repo.ok
+    ? await repo.json<{ permission: string; user: { login: string; node_id: string } }>()
+    : null;
+  const verified = permission?.user?.node_id === githubId && permission.user.login === node.login;
+  const access =
+    verified && ["write", "admin", "maintain"].includes(permission.permission)
+      ? "write"
+      : verified && ["read", "triage"].includes(permission.permission)
+        ? "read"
+        : "none";
+  await sql(
+    c,
+    "UPDATE identities SET login=?,access=? WHERE github=?",
+    node.login,
+    access,
+    githubId,
+  ).run();
+  return access === "none" ? null : node.login;
 }

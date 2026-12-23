@@ -144,8 +144,103 @@ it("chooses direct or proxied posting from current repository access", async () 
   expect((await post()).status).toBe(200);
   expect(writes[0].variables.input.body).toBe("Plan");
   expect(writes[0].auth).toBe("Bearer ghu_writer");
+  const { id } = await (await request("/me", undefined, owner)).json<{ id: string }>();
+  handler.read = (q) =>
+    q.includes("... on User{login}") ? { node: { login: "renamed" } } : { repository: repo };
+  const before = handler.extra;
+  handler.extra = (url, init) =>
+    url.endsWith("/renamed/permission")
+      ? Response.json({ permission: "read", user: { login: "renamed", node_id: "U_1" } })
+      : before(url, init);
+  await request("/issues", { title: "Ship", body: `@[${id}]` }, owner);
+  expect(writes.at(-1)?.variables.input.body).toEqual("@renamed");
   allowed = false;
   expect((await post()).ok).toBe(true);
-  expect(writes[1].auth).toBe("Bearer ghs_app");
-  expect(writes[1].variables.input.body).toContain("portal:meta");
+  expect(writes[2].auth).toBe("Bearer ghs_app");
+  expect(writes[2].variables.input.body).toContain("portal:meta");
+});
+it("loads subsequent reply pages for the same discussion comment", async () => {
+  const { request, handler, member } = await network();
+  const post = {
+    id: "D",
+    body: "Note",
+    labels: { nodes: [] },
+    comments: {
+      pageInfo: { hasNextPage: false },
+      nodes: [
+        {
+          id: "C",
+          body: "Top",
+          replies: {
+            nodes: [{ id: "R", body: "First" }],
+            pageInfo: { hasNextPage: true, endCursor: "more" },
+            totalCount: 2,
+          },
+        },
+      ],
+    },
+  };
+  handler.read = (q) =>
+    q.includes("DiscussionComment")
+      ? {
+          node: {
+            replies: { nodes: [{ id: "R2", body: "Last" }], pageInfo: { hasNextPage: false } },
+          },
+        }
+      : { repository: { discussion: post } };
+  expect(await (await request("/discussions/1", undefined, member)).json()).toMatchObject({
+    comments: [{ replies: [{ body: "First" }, { body: "Last" }] }],
+  });
+});
+
+import { repo, root } from "./network.ts";
+
+it("retains GitHub-only assignees when adding local assignments", async () => {
+  const { request, member, owner, handler, writes } = await network();
+  const { id } = await (await request("/me", undefined, member)).json<{ id: string }>();
+  handler.read = () => ({
+    repository: {
+      ...repo,
+      issue: { ...root, assignees: { nodes: [{ id: "U_Other", login: "other" }] } },
+    },
+  });
+  handler.write = () => ({ updateIssue: { clientMutationId: null } });
+  for (let i = 0; i < 2; i++)
+    expect((await request("/issues/1", { action: "assign", assigned: [id] }, owner)).ok).toBe(true);
+  expect(writes[0].variables.input.assigneeIds).toEqual(["U_Other"]);
+});
+it("allows a discussion owner to mark and unmark a threaded answer", async () => {
+  const { request, owner, handler, writes } = await network();
+  handler.read = () => ({
+    repository: {
+      discussion: {
+        ...root,
+        id: "D",
+        category: { isAnswerable: true },
+        comments: {
+          pageInfo: {},
+          nodes: [
+            {
+              id: "C",
+              body: "Top",
+              replies: {
+                nodes: [{ id: "R", body: "Reply", isAnswer: true }],
+                totalCount: 1,
+                pageInfo: {},
+              },
+            },
+          ],
+        },
+      },
+    },
+  });
+  handler.write = (q) =>
+    q.includes("unmarkDiscussion")
+      ? { unmarkDiscussionCommentAsAnswer: {} }
+      : { markDiscussionCommentAsAnswer: {} };
+  for (const remove of [true, false])
+    expect(
+      (await request("/discussions/1", { action: "answer", node: "R", remove }, owner)).status,
+    ).toBe(200);
+  expect(writes.map((w) => w.variables.input.id)).toEqual(["R", "R"]);
 });

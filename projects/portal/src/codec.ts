@@ -1,3 +1,5 @@
+import { fromMarkdown } from "mdast-util-from-markdown";
+
 type Person = { id: string; name: string; login?: string | null };
 type Meta = { author?: string; assignees?: string[] };
 export function strip(body: string): { body: string; meta: Meta } {
@@ -50,31 +52,51 @@ export function attribute(input: string, author: Person | null, assigned: Person
     body
   );
 }
+function prose(input: string, transform: (s: string) => string) {
+  let cursor = 0,
+    output = "";
+  type Part = {
+    type: string;
+    children?: Part[];
+    position?: { start: { offset?: number }; end: { offset?: number } };
+  };
+  function visit(node: Part) {
+    if (node.type === "text") {
+      const start = node.position?.start.offset,
+        end = node.position?.end.offset;
+      if (start === undefined || end === undefined) return;
+      output += input.slice(cursor, start) + transform(input.slice(start, end));
+      cursor = end;
+    } else if (node.type !== "link" && node.type !== "linkReference") node.children?.forEach(visit);
+  }
+  visit(fromMarkdown(input));
+  return output + input.slice(cursor);
+}
+function safe(name: string) {
+  return name.replace(/[^\p{L}\p{N} .-]/gu, " ");
+}
 export function compose(input: string, people: Person[]) {
   const targets = new Set<string>();
-  let fence = "";
-  const body = input
-    .split("\n")
-    .map((line) => {
-      const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
-      if (fence) {
-        if (marker?.startsWith(fence) && line.trim() === marker) fence = "";
-        return line;
-      }
-      if (marker) {
-        fence = marker;
-        return line;
-      }
-      return line.replace(/(`+).*?\1|@\[([\w-]+)\]/g, (raw, _, id) => {
-        const p = people.find((p) => p.id === id);
-        if (!p) return raw;
-        targets.add(id);
-        return p.login
-          ? `@${p.login}`
-          : `＠${p.name.replaceAll("@", "＠").replace(/[^\p{L}\p{N} _.-]/gu, "_")}`;
-      });
-    })
-    .join("\n");
+  const body = prose(input, (s) =>
+    s.replace(/@\[([\w-]+)\]/g, (raw, id) => {
+      const p = people.find((p) => p.id === id);
+      if (!p) return raw;
+      targets.add(id);
+      return p.login ? `@${p.login}` : `＠${safe(p.name)}`;
+    }),
+  );
+  return { body, targets: [...targets] };
+}
+export function nativeMentions(input: string, people: Person[]) {
+  const targets = new Set<string>();
+  const body = prose(input, (s) =>
+    s.replace(/(?<![\w@/\\])@([\w-]+)\b/g, (raw, login) => {
+      const p = people.find((p) => p.login?.toLowerCase() === login.toLowerCase());
+      if (!p) return raw;
+      targets.add(p.id);
+      return `@${safe(p.name)}`;
+    }),
+  );
   return { body, targets: [...targets] };
 }
 export function assets(body: string, origin: string) {

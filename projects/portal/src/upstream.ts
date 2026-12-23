@@ -31,7 +31,10 @@ export type Root = Post & {
   title: string;
   number: number;
   comments: Page<Post>;
-  poll?: { question: string };
+  poll?: {
+    question: string;
+    options: Page<{ id: string; option: string; totalVoteCount: number }>;
+  };
   category?: Term;
   issueType?: Term;
   assignees?: Page<{ id: string; login: string }>;
@@ -118,7 +121,7 @@ export async function templates(
 const common = "id body updatedAt url author{login ... on User{id}}";
 const page = "pageInfo{hasNextPage endCursor} totalCount";
 function summary(kind: Kind) {
-  return `${common} title number labels(first:100){nodes{id name}} ${kind === "issues" ? "issueType{id name} state assignees(first:100){nodes{id login}}" : "category{id name slug isAnswerable} poll{question} isAnswered upvoteCount"}`;
+  return `${common} title number labels(first:100){nodes{id name}} ${kind === "issues" ? "issueType{id name} state assignees(first:100){nodes{id login}}" : "category{id name slug isAnswerable} poll{question options(first:100){nodes{id option totalVoteCount}}} isAnswered upvoteCount"}`;
 }
 export async function thread(e: Bindings, token: string, kind: Kind, number: number) {
   const field = kind === "issues" ? "issue" : "discussion";
@@ -126,7 +129,7 @@ export async function thread(e: Bindings, token: string, kind: Kind, number: num
   const comment =
     kind === "issues"
       ? post
-      : `${post} isAnswer upvoteCount replies(first:100){${page} nodes{${post} upvoteCount}}`;
+      : `${post} isAnswer upvoteCount replies(first:100){${page} nodes{${post} isAnswer upvoteCount}}`;
   const query = `${field}(number:$number){${summary(kind)} bodyHTML reactionGroups{content users{totalCount}} comments(first:50,after:$cursor){${page} nodes{${comment}}}}`;
   let cursor: string | null = null;
   const comments: Post[] = [];
@@ -140,7 +143,21 @@ export async function thread(e: Bindings, token: string, kind: Kind, number: num
     );
     const item: Root = data[field];
     if (!item) return null;
-    comments.push(...item.comments.nodes);
+    for (const entry of item.comments.nodes) {
+      const replies = entry.replies;
+      while (replies?.pageInfo.hasNextPage) {
+        const query = `query($id:ID!,$after:String!){node(id:$id){... on DiscussionComment{replies(first:100,after:$after){${page} nodes{${post} isAnswer upvoteCount}}}}}`;
+        const more = await graph<{ node: { replies: Page<Post> } }>(token, query, {
+          id: entry.id,
+          after: replies.pageInfo.endCursor,
+        });
+        if (!more.node?.replies) deny(502);
+        replies.nodes.push(...more.node.replies.nodes);
+        replies.pageInfo = more.node.replies.pageInfo;
+      }
+      if (replies && replies.nodes.length !== replies.totalCount) deny(502);
+      comments.push(entry);
+    }
     if (!item.comments.pageInfo.hasNextPage)
       return { ...item, comments: { ...item.comments, nodes: comments } };
     cursor = item.comments.pageInfo.endCursor;
