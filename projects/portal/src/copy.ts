@@ -84,6 +84,7 @@ export const english = [
   "State",
   "Still exploring? Start a discussion",
   "This file exceeds the size limit",
+  "Template",
   "Title",
   "Trash",
   "Try again",

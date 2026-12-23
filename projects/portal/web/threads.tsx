@@ -1,6 +1,7 @@
 import { ArrowLeft, Check, MessageSquare, Plus, Search } from "lucide-react";
 import { useEffect, useState } from "react";
 import Markdown from "react-markdown";
+import { nativeMentions } from "../src/codec.ts";
 import type { Form as Template } from "../src/forms.ts";
 import { Status } from "./boards.tsx";
 import { Editor, Media } from "./files.tsx";
@@ -58,7 +59,10 @@ type Thread = Post & {
   issueType?: Term;
   state?: string;
   isAnswered?: boolean;
-  poll?: { question: string };
+  poll?: {
+    question: string;
+    options: { nodes: { id: string; option: string; totalVoteCount: number }[] };
+  };
   assignees: Person[];
   url: string;
 };
@@ -246,7 +250,11 @@ function New({
         </p>
       )}
       {issue && options.forms.length > 0 && (
-        <select value={index} onChange={(e) => select(Number(e.target.value))}>
+        <select
+          aria-label={t("Template")}
+          value={index}
+          onChange={(e) => select(Number(e.target.value))}
+        >
           {options.forms.map((f, i) => (
             <option value={i} key={f.name}>
               {f.name}
@@ -263,17 +271,19 @@ function New({
             assigned: data.getAll("assigned"),
             labels: data.getAll("labels"),
             form: form ? index : undefined,
+            reference: first === -1 && ref ? ref : undefined,
             values: form?.fields.map((_, i) => data.getAll(`field${i}`)),
           };
           const result = await api<{ number: number }>(`/${kind}`, body);
           go(`${kind}/${result.number}`);
         }}
       >
+        {first === -1 && ref && <a href={ref}>{ref}</a>}
         <Field label="Title" name="title" value={source ? original?.title : form?.title} required />
         {issue ? (
           <label>
             {t("Type")}
-            <select name="type" defaultValue="Task">
+            <select name="type" defaultValue={form?.type ?? "Task"}>
               {options.issueTypes.nodes.map((type) => (
                 <option key={type.id} value={type.name}>
                   {term(type.name)}
@@ -375,17 +385,16 @@ function New({
   );
 }
 function Body({ post, path, people }: { post: Post; path: string; people: Directory }) {
-  let attachment = 0;
+  const attachments = new Map<string, number>();
   const media = (src: string, name: string) => {
     if (src.startsWith(`${location.origin}/assets/`)) return <Media src={src} name={name} />;
-    if (src.startsWith("https://github.com/user-attachments/"))
-      return <Media src={`/attachments${path}/${post.id}/${attachment++}`} name={name} />;
+    if (src.startsWith("https://github.com/user-attachments/")) {
+      if (!attachments.has(src)) attachments.set(src, attachments.size);
+      return <Media src={`/attachments${path}/${post.id}/${attachments.get(src)}`} name={name} />;
+    }
     return null;
   };
-  const body = post.body.replace(/@([\w-]+)/g, (match, login) => {
-    const who = people.members.find((p) => p.login === login);
-    return who ? `@${who.name.replace(/[^\p{L}\p{N} ._-]/gu, "")}` : match;
-  });
+  const { body } = nativeMentions(post.body, people.members);
   return (
     <div className="prose">
       <Markdown
@@ -479,7 +488,7 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
                 {t("Reply")}
               </button>
             )}
-            {item?.canEdit && item.category?.isAnswerable && level === 1 && (
+            {item?.canEdit && item.category?.isAnswerable && level > 0 && (
               <button type="button" onClick={() => act("answer", { remove: post.isAnswer })}>
                 {t(post.isAnswer ? "Unmark answer" : "Mark answer")}
               </button>
@@ -547,7 +556,16 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
         {t(issue ? "Issues" : "Discussions")}
       </a>
       <h1>{item.title}</h1>
-      {item.poll && <p>{item.poll.question}</p>}
+      {item.poll && (
+        <section>
+          <p>{item.poll.question}</p>
+          {item.poll.options.nodes.map((o) => (
+            <div key={o.id}>
+              {o.option} · {o.totalVoteCount}
+            </div>
+          ))}
+        </section>
+      )}
       {!issue && !item.poll && <a href={`#issues/new/${detail}`}>{t("Convert to issue")}</a>}
       {issue && (
         <>

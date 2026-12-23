@@ -125,8 +125,8 @@ export function DirectoryPage({ me }: { me: Person }) {
   const [group, pick] = useState("");
   if (!data) return <Loading />;
   const admin = me.role === "admin";
-  const rank = (member: string, team: string) =>
-    data.roster.find((r) => r.member === member && r.team === team)?.rank;
+  const rank = (member: string, group_id: string) =>
+    data.roster.find((r) => r.member === member && r.group_id === group_id)?.rank;
   const managed = data.groups.filter((g) => admin || rank(me.id, g.id) === "lead");
   return (
     <>

@@ -15,12 +15,7 @@ import { queue } from "./refresh.ts";
 
 const app = new Hono<Portal>();
 app.onError((err, c) => {
-  const status =
-    err instanceof HTTPException
-      ? err.status
-      : err instanceof ZodError || err instanceof SyntaxError
-        ? 400
-        : 500;
+  const status = err instanceof HTTPException ? err.status : err instanceof ZodError ? 400 : 500;
   if (status === 500) console.error({ event: "request_failed", error: err.name });
   return c.json({ error: status }, status);
 });
@@ -29,6 +24,14 @@ app.use("*", async (c, next) => {
   c.header("X-Content-Type-Options", "nosniff");
   if (c.req.path === "/webhook" && c.req.method === "POST") return webhook(c);
   if (c.req.method !== "GET" && c.req.header("origin") !== c.env.ORIGIN) deny();
+  if (c.req.method === "POST" && c.req.raw.body) {
+    if (!c.req.header("content-type")?.startsWith("application/json")) deny(400);
+    try {
+      await c.req.json();
+    } catch {
+      deny(400);
+    }
+  }
   await next();
 });
 app.get("/locale", (c) => c.json({ ui: messages(c.env).ui, lang: messages(c.env).lang }));

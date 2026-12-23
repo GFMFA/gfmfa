@@ -49,8 +49,8 @@ it("limits Group Leads to their own roster and never lets them grant leadership"
   ).json<{ token: string }>();
   const cookie = await login("lead@example.test", token);
   const me = await (await request("/me", undefined, cookie)).json<{ id: string }>();
-  const roster = (team: string, rank: string, session: string) =>
-    request(`/groups/${team}/roster`, { member: me.id, rank }, session);
+  const roster = (group_id: string, rank: string, session: string) =>
+    request(`/groups/${group_id}/roster`, { member: me.id, rank }, session);
   expect((await roster(one.id, "lead", owner)).ok).toBe(true);
   expect((await roster(two.id, "member", cookie)).status).toBe(403);
   expect((await roster(one.id, "lead", cookie)).status).toBe(403);
@@ -75,4 +75,20 @@ it("injects non-ASCII email and UI strings without disclosing private taxonomy",
   const cookie = await login();
   expect(mail[0].subject).toMatch(/^[0-9]{6} Ω$/);
   expect(await (await request("/taxonomy", undefined, cookie)).json()).toEqual({ Design: "Δ" });
+});
+it("rejects revoked invites during verification and reports invalid server configuration", async () => {
+  const { request, login, challenge, bindings } = await api();
+  const cookie = await login();
+  const { id, token } = await (
+    await request(
+      "/invites",
+      { email: "first@example.test", role: "admin", days: 1, uses: 1 },
+      cookie,
+    )
+  ).json<{ id: string; token: string }>();
+  const data = await challenge("first@example.test", token);
+  await request(`/invites/${id}`, {}, cookie);
+  expect((await request("/auth/verify", data)).status).toBe(403);
+  Object.assign(bindings, { LOCALE: '{"ui":{"Sign in":5}}' });
+  expect((await request("/locale")).status).toBe(500);
 });

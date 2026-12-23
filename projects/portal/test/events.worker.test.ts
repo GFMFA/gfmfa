@@ -54,3 +54,29 @@ it("coalesces assignments until the recipient reads the root", async () => {
   await consume();
   expect(mail.filter((m) => m.subject.startsWith("Re:"))).toHaveLength(2);
 });
+
+import { root } from "./network.ts";
+
+it("does not send a proxied author mail for their own webhook reply", async () => {
+  const { request, member, mail, handler, bindings } = await network();
+  await request("/issues", { title: "Walk", body: "Intro" }, member);
+  handler.write = () => ({ addComment: { commentEdge: { node: { id: "C" } } } });
+  expect((await request("/issues/1", { action: "comment", body: "Update" }, member)).ok).toBe(true);
+  handler.read = () => ({
+    repository: {
+      issue: {
+        ...root,
+        comments: { pageInfo: {}, nodes: [{ id: "C", body: "Update", author: { login: "bot" } }] },
+      },
+    },
+  });
+  await worker.queue(
+    {
+      messages: [
+        { body: { kind: "issues", number: 1, node: "C", sender: "APP", reason: "created" } },
+      ],
+    },
+    bindings,
+  );
+  expect(mail.filter((m) => m.subject.startsWith("Re:"))).toHaveLength(0);
+});

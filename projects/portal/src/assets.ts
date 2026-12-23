@@ -16,7 +16,7 @@ type Asset = {
   mime: string;
 };
 async function folder(c: C, key: string | null) {
-  if (!key) return c.env.DRIVE_ROOT;
+  if (!key || key === "root") return c.env.DRIVE_ROOT;
   const row = await sql(c, "SELECT drive FROM folders WHERE id=?", key).first<{ drive: string }>();
   if (!row) deny(404);
   return row.drive;
@@ -28,7 +28,10 @@ library.post("/uploads", async (c) => {
       name: title,
       size: z.int().positive(),
       mime: z.string().regex(/^[\w.+-]+\/[\w.+-]+$/),
-      folder_id: z.uuid().nullable().default(null),
+      folder_id: z
+        .union([z.uuid(), z.literal("root")])
+        .nullable()
+        .default(null),
     })
     .parse(await c.req.json());
   if (size > Number(c.env.MAX_BYTES)) deny(413);
@@ -115,7 +118,7 @@ library.get("/assets/:id", async (c) => {
 });
 library.get("/files", async (c) => {
   const [folders, assets] = await c.env.DB.batch([
-    sql(c, "SELECT id,name,parent,owner_group_id FROM folders ORDER BY name"),
+    sql(c, "SELECT id,name,parent,owner_group_id FROM folders WHERE id!='root' ORDER BY name"),
     sql(
       c,
       "SELECT id,name,folder_id,size,mime,status,uploader FROM assets WHERE status='active' AND (folder_id IS NOT NULL OR uploader=? OR ?) OR (status='trashed' AND ?) ORDER BY name",
@@ -156,17 +159,20 @@ library.post("/folders", async (c) => {
   ).run();
   return c.json({ id: key });
 });
-async function lead(c: C, team: string) {
+async function lead(c: C, group_id: string) {
   return sql(
     c,
-    "SELECT 1 FROM roster WHERE team=? AND member=? AND rank='lead'",
-    team,
+    "SELECT 1 FROM roster WHERE group_id=? AND member=? AND rank='lead'",
+    group_id,
     c.var.member.id,
   ).first();
 }
 library.post("/assets/:id", async (c) => {
   const data = z
-    .object({ folder: z.uuid().nullable(), purge: z.boolean().optional() })
+    .object({
+      folder: z.union([z.uuid(), z.literal("root")]).nullable(),
+      purge: z.boolean().optional(),
+    })
     .parse(await c.req.json());
   const file = await sql(
     c,
@@ -192,14 +198,15 @@ library.post("/assets/:id", async (c) => {
     deny();
   const from = await folder(c, file.folder_id);
   const to = await folder(c, data.folder);
-  if (from !== to || restore) {
+  if (file.folder_id !== data.folder || restore) {
     const params =
       from === to ? "" : `?${new URLSearchParams({ addParents: to, removeParents: from })}`;
-    await drive(c.env, `${files}/${file.drive}${params}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(restore ? { trashed: false } : {}),
-    });
+    if (from !== to || restore)
+      await drive(c.env, `${files}/${file.drive}${params}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(restore ? { trashed: false } : {}),
+      });
     await sql(
       c,
       "UPDATE assets SET status='active',folder_id=?,orphan=? WHERE id=?",

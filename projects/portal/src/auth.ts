@@ -78,7 +78,7 @@ auth.post("/auth/start", async (c) => {
     c.env,
     input.email,
     `${code} ${m.code}`,
-    `${m.signIn} ${c.env.ORIGIN}/#${new URLSearchParams({ email: input.email, link })}`,
+    `${m.signIn} ${c.env.ORIGIN}/#${new URLSearchParams({ email: input.email, link, ...(member ? { mode: "login" } : {}) })}`,
   );
   return c.json({});
 });

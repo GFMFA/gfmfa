@@ -21,13 +21,29 @@ test("admission, responsive navigation and discussion handoff", async ({ page })
       await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/${width}.png` });
   }
   await page.getByText("Planning our winter exhibition").click();
+  await expect(page.locator('a[href^="/attachments/"]')).toHaveCount(3);
+  expect(
+    await page
+      .locator('a[href^="/attachments/"]')
+      .evaluateAll((nodes) => nodes.map((n) => n.getAttribute("href"))),
+  ).toEqual([
+    "/attachments/discussions/12/D/0?download",
+    "/attachments/discussions/12/D/0?download",
+    "/attachments/discussions/12/D/1?download",
+  ]);
   await page.getByRole("link", { name: "Convert to issue" }).click();
+  await expect(page.locator('select[name="type"]')).toHaveValue("Bug");
+  await page.getByLabel("Template").selectOption({ label: "Feature" });
+  await expect(page.locator('select[name="type"]')).toHaveValue("Feature");
+  await page.getByLabel("Template").selectOption({ label: "Bug" });
   await expect(page.getByLabel("Title")).toHaveValue("Planning our winter exhibition");
   await expect(page.getByLabel("Body")).toHaveValue(/discussions\/12/);
   await page
     .locator("input[type=file]")
     .setInputFiles({ name: "scene.mp4", mimeType: "video/mp4", buffer: Buffer.alloc(8388609) });
   await expect(page.getByLabel("Body")).toHaveValue(/scene.mp4.*8388609 B/);
+  await page.getByRole("button", { name: "Publish" }).click();
+  await expect(page).toHaveURL(/#issues\/13$/);
   await page.getByRole("navigation").getByText("Files").click();
   await expect(page.locator("video")).toHaveCount(1);
   await page.getByRole("navigation").getByText("Members").click();

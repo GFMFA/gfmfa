@@ -45,7 +45,7 @@ people.post("/invites", async (c) => {
       data.email ? 1 : data.uses,
       now() + data.days * 86400,
     ),
-    ...data.groups.map((team) => sql(c, "INSERT INTO defaults VALUES(?,?)", team, key)),
+    ...data.groups.map((group_id) => sql(c, "INSERT INTO defaults VALUES(?,?)", group_id, key)),
   ]);
   const url = `${c.env.ORIGIN}/#invite=${token}`;
   if (data.email) await send(c.env, data.email, messages(c.env).invite, url);
@@ -91,13 +91,13 @@ people.post("/members/:id", async (c) => {
   return c.json({});
 });
 people.get("/members", async (c) => {
-  const team = c.req.query("group") || null;
+  const group_id = c.req.query("group") || null;
   const [members, groups, roster] = await c.env.DB.batch([
     sql(
       c,
-      "SELECT id,email,real,name,role,summary,phone,contact,avatar,sync_avatar,(SELECT login FROM identities WHERE member=members.id) AS login,(SELECT avatar FROM identities WHERE member=members.id) AS github_avatar FROM members WHERE status='active' AND (? IS NULL OR id IN (SELECT member FROM roster WHERE team=?)) ORDER BY name",
-      team,
-      team,
+      "SELECT id,email,real,name,role,summary,phone,contact,avatar,sync_avatar,(SELECT login FROM identities WHERE member=members.id) AS login,(SELECT avatar FROM identities WHERE member=members.id) AS github_avatar FROM members WHERE status='active' AND (? IS NULL OR id IN (SELECT member FROM roster WHERE group_id=?)) ORDER BY name",
+      group_id,
+      group_id,
     ),
     sql(c, "SELECT * FROM groups ORDER BY name"),
     sql(c, "SELECT * FROM roster"),
@@ -150,7 +150,7 @@ people.post("/groups/:id/delete", async (c) => {
   return c.json({});
 });
 people.post("/groups/:id/roster", async (c) => {
-  const team = c.req.param("id");
+  const group_id = c.req.param("id");
   const { member, rank } = z
     .object({ member: z.uuid(), rank: z.enum(["member", "lead", "remove"]) })
     .parse(await c.req.json());
@@ -159,22 +159,22 @@ people.post("/groups/:id/roster", async (c) => {
       rank === "lead" ||
       !(await sql(
         c,
-        "SELECT 1 FROM roster WHERE team=? AND rank='lead' AND member=? AND NOT EXISTS(SELECT 1 FROM roster WHERE team=? AND member=? AND rank='lead')",
-        team,
+        "SELECT 1 FROM roster WHERE group_id=? AND rank='lead' AND member=? AND NOT EXISTS(SELECT 1 FROM roster WHERE group_id=? AND member=? AND rank='lead')",
+        group_id,
         c.var.member.id,
-        team,
+        group_id,
         member,
       ).first())
     )
       deny();
   }
   if (rank === "remove")
-    await sql(c, "DELETE FROM roster WHERE team=? AND member=?", team, member).run();
+    await sql(c, "DELETE FROM roster WHERE group_id=? AND member=?", group_id, member).run();
   else
     await sql(
       c,
       "INSERT OR REPLACE INTO roster SELECT ?,id,? FROM members WHERE id=? AND status='active'",
-      team,
+      group_id,
       rank,
       member,
     ).run();
