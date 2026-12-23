@@ -10,6 +10,8 @@ const bytes = (str: string) => Uint8Array.from(atob(str), (c) => c.charCodeAt(0)
 const base = (buf: Uint8Array) => btoa(String.fromCharCode(...buf));
 const baseurl = (buf: Uint8Array) =>
   base(buf).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+const installationShape = z.object({ token: z.string().min(1), expires_at: z.string().optional() });
+const cachedInstallation = z.object({ token: z.string().min(1), expires: z.int() });
 const tokenShape = z.object({
   access_token: z.string(),
   refresh_token: z.string(),
@@ -24,7 +26,11 @@ type Identity = {
   secrets: string;
   expires: number;
 };
-async function cipher(e: Bindings, member: string, token: Token | string): Promise<string> {
+async function cipher(
+  e: Pick<Bindings, "KEY">,
+  context: string,
+  token: Token | z.infer<typeof cachedInstallation> | string,
+): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",
     await crypto.subtle.digest("SHA-256", encoder.encode(e.KEY)),
@@ -34,7 +40,7 @@ async function cipher(e: Bindings, member: string, token: Token | string): Promi
   );
   const data = typeof token === "string" ? bytes(token) : null;
   const iv = data ? data.slice(0, 12) : crypto.getRandomValues(new Uint8Array(12));
-  const params = { name: "AES-GCM", iv, additionalData: encoder.encode(member) };
+  const params = { name: "AES-GCM", iv, additionalData: encoder.encode(context) };
   if (data)
     return new TextDecoder().decode(await crypto.subtle.decrypt(params, key, data.slice(12)));
   const sealed = await crypto.subtle.encrypt(params, key, encoder.encode(JSON.stringify(token)));
@@ -194,7 +200,8 @@ export async function direct(c: C) {
     await sql(c, "UPDATE identities SET access=? WHERE member=?", permission, row.member).run();
   return permission === "write" ? token.access_token : null;
 }
-export async function installation(e: Bindings) {
+type App = Pick<Bindings, "CLIENT" | "APP_KEY" | "INSTALLATION">;
+async function mint(e: App) {
   const encode = (value: unknown) => baseurl(encoder.encode(JSON.stringify(value)));
   const unsigned = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({ iat: now() - 60, exp: now() + 540, iss: e.CLIENT })}`;
   const key = await crypto.subtle.importKey(
@@ -211,7 +218,37 @@ export async function installation(e: Bindings) {
     { method: "POST" },
   );
   if (!response.ok) deny(502);
-  return (await response.json<{ token: string }>()).token;
+  const result = installationShape.safeParse(await response.json());
+  if (!result.success) deny(502);
+  const { token, expires_at } = result.data;
+  const issued = now();
+  const limit = issued + 3600;
+  const expiry = expires_at === undefined ? limit : Math.floor(Date.parse(expires_at) / 1000);
+  if (!Number.isFinite(expiry) || expiry <= issued) deny(502);
+  return { token, expires: Math.min(limit, expiry) - 300 };
+}
+export async function installation(e: App & Pick<Bindings, "KEY"> & { DB?: D1Database }) {
+  if (!e.DB) return (await mint(e)).token;
+  const context = `installation:${e.CLIENT}:${e.INSTALLATION}`;
+  const cached = await e.DB.prepare(
+    "SELECT value FROM cache WHERE key='installation' AND expires>?",
+  )
+    .bind(now())
+    .first<string>("value");
+  if (cached) {
+    try {
+      const entry = cachedInstallation.parse(JSON.parse(await cipher(e, context, cached)));
+      if (entry.expires > now()) return entry.token;
+    } catch {
+      // A rotated key or damaged cache entry must not prevent a fresh mint.
+    }
+  }
+  const entry = await mint(e);
+  if (entry.expires > now())
+    await e.DB.prepare("INSERT OR REPLACE INTO cache VALUES('installation',?,?)")
+      .bind(entry.expires, await cipher(e, context, entry))
+      .run();
+  return entry.token;
 }
 export class MutationRejected extends HTTPException {
   constructor() {

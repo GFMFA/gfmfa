@@ -33,7 +33,7 @@ export async function webhook(c: C) {
   if (!saved.meta.changes) return c.json({});
   try {
     await c.env.DB.batch([
-      sql(c, "DELETE FROM cache"),
+      sql(c, "DELETE FROM cache WHERE key='templates'"),
       sql(c, "UPDATE revisions SET version=version+1"),
     ]);
     const root = data.issue ?? data.discussion;

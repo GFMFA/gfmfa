@@ -12,7 +12,7 @@ export type Term = {
 };
 export type Page<T> = {
   nodes: T[];
-  pageInfo: { hasNextPage: boolean; endCursor: string };
+  pageInfo: { hasNextPage: boolean; endCursor: string | null };
   totalCount: number;
 };
 export type Post = {
@@ -168,4 +168,83 @@ export async function list(e: Bindings, token: string, kind: Kind, cursor: strin
   return (
     await repository<Record<string, Page<Root>>>(e, token, query, ",$cursor:String", { cursor })
   )[kind];
+}
+
+type ScanPost = Pick<Post, "id" | "body">;
+type ScanComment = ScanPost & { replies?: Page<ScanPost> };
+type ScanRoot = ScanPost & { number: number; comments: Page<ScanComment> };
+
+type Parent = "Issue" | "Discussion" | "DiscussionComment";
+
+function children(type: Parent, after = "") {
+  const replies = (cursor: string) => `replies(first:100${cursor}){${page} nodes{id body}}`;
+  if (type === "DiscussionComment") return replies(after);
+  const comment = type === "Discussion" ? `id body ${replies("")}` : "id body";
+  return `comments(first:50${after}){${page} nodes{${comment}}}`;
+}
+
+async function complete<T>(token: string, type: Parent, id: string, first: Page<T>) {
+  const field = type === "DiscussionComment" ? "replies" : "comments";
+  const { nodes, totalCount } = first;
+  let { pageInfo } = first;
+  while (pageInfo.hasNextPage) {
+    if (!pageInfo.endCursor || nodes.length >= totalCount) deny(502);
+    const selection = children(type, ",after:$after");
+    const query = `query($id:ID!,$after:String!){node(id:$id){... on ${type}{${selection}}}}`;
+    const { node } = await graph<{ node: Record<string, Page<T>> }>(token, query, {
+      id,
+      after: pageInfo.endCursor,
+    });
+    const more = node?.[field];
+    if (!more?.nodes.length || more.totalCount !== totalCount) deny(502);
+    nodes.push(...more.nodes);
+    pageInfo = more.pageInfo;
+  }
+  if (nodes.length !== totalCount) deny(502);
+  return nodes;
+}
+
+async function scanPosts(token: string, type: "Issue" | "Discussion", item: ScanRoot) {
+  const posts: ScanPost[] = [item];
+  const entries = await complete(token, type, item.id, item.comments);
+  for (const entry of entries) {
+    posts.push(entry);
+    if (type === "Issue") continue;
+    if (!entry.replies) deny(502);
+    const replies = await complete(token, "DiscussionComment", entry.id, entry.replies);
+    for (const reply of replies) posts.push(reply);
+  }
+  return posts;
+}
+
+export async function* scanThreads(e: Bindings, token: string, kind: Kind) {
+  const type = kind === "issues" ? "Issue" : "Discussion";
+  const query = `${kind}(first:50,after:$cursor){${page} nodes{id number body ${children(type)}}}`;
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  let count: number | undefined;
+  for (;;) {
+    const data: Record<string, Page<ScanRoot>> = await repository(
+      e,
+      token,
+      query,
+      ",$cursor:String",
+      { cursor },
+    );
+    const roots = data[kind];
+    count ??= roots.totalCount;
+    if (roots.totalCount !== count) throw Error("Changed during reconciliation");
+    for (const item of roots.nodes) {
+      if (seen.has(item.id)) throw Error("Changed during reconciliation");
+      seen.add(item.id);
+      const posts = await scanPosts(token, type, item);
+      yield { id: item.id, number: item.number, posts };
+    }
+    if (!roots.pageInfo.hasNextPage) {
+      if (seen.size !== count) throw Error("Incomplete thread list");
+      return;
+    }
+    cursor = roots.pageInfo.endCursor;
+    if (!cursor || !roots.nodes.length || seen.size >= count) deny(502);
+  }
 }

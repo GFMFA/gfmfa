@@ -2,23 +2,16 @@ import { assets } from "./codec.ts";
 import { type Bindings, id, now } from "./core.ts";
 import { recoverDrive, stable, transition, unheld } from "./drive-recovery.ts";
 import { installation } from "./github.ts";
-import { posts } from "./refresh.ts";
 import { releaseChanges, retrySubmissions } from "./submissions.ts";
-import { type Kind, list, thread } from "./upstream.ts";
+import { type Kind, scanThreads } from "./upstream.ts";
 
 async function scan(e: Bindings, token: string, run: string, kind: Kind) {
-  let cursor: string | null = null;
-  const seen = new Set<string>();
-  for (;;) {
-    const page = await list(e, token, kind, cursor);
-    for (const row of page.nodes) {
-      const item = await thread(e, token, kind, row.number);
-      if (!item || item.id !== row.id || seen.has(item.id))
-        throw Error("Changed during reconciliation");
-      seen.add(item.id);
-      const records = posts(item).map((post) => {
-        if (post.replies?.pageInfo.hasNextPage) throw Error("Incomplete replies");
-        return e.DB.prepare("INSERT INTO scans VALUES(?,?,?,?,?,?,?)").bind(
+  const insert = e.DB.prepare("INSERT INTO scans VALUES(?,?,?,?,?,?,?)");
+  const records: D1PreparedStatement[] = [];
+  for await (const item of scanThreads(e, token, kind)) {
+    for (const post of item.posts) {
+      records.push(
+        insert.bind(
           run,
           post.id,
           item.id,
@@ -26,16 +19,12 @@ async function scan(e: Bindings, token: string, run: string, kind: Kind) {
           item.number,
           JSON.stringify(assets(post.body, e.ORIGIN)),
           now(),
-        );
-      });
-      await e.DB.batch(records);
+        ),
+      );
+      if (records.length === 250) await e.DB.batch(records.splice(0));
     }
-    if (!page.pageInfo.hasNextPage) {
-      if (seen.size !== page.totalCount) throw Error("Incomplete thread list");
-      return;
-    }
-    cursor = page.pageInfo.endCursor;
   }
+  if (records.length) await e.DB.batch(records);
 }
 async function collect(e: Bindings, version: number) {
   const cutoff = now() - Number(e.GRACE);
