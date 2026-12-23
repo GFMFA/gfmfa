@@ -1,71 +1,75 @@
 # Portal
 
-Internal collaboration workspace that presents an organization's upstream discussions, issues, and project boards alongside unified **Member** identity, **Group** directory, and managed **Asset** storage.
+**Portal** lets **Members** collaborate and share files whether or not they have GitHub accounts.
 
 ## Language
 
-### Identity and Organization
+### Identity and organization
 
 **Portal**:
-The focused internal workspace where each **Member** collaborates on discussions, issues, project boards, shared **Folder** hierarchies, and the **Member** directory without repository-oriented developer chrome.
+The organization's private workspace for discussions, issues, project boards, shared files and the **Member** directory.
 _Avoid_: Hub, site, mirror
 
 **Member**:
-A person admitted to the **Portal** with an immutable identity, a real name, a nickname, a sign-in email address, and optional additional contact fields.
+A person admitted to **Portal** with a verified email address, a real name and a nickname. The person's identity survives changes to their profile or **External Identity**.
 _Avoid_: User, account, subscriber
 
 **Portal Role**:
-A **Member**'s workspace-wide authority level within the **Portal**, either `admin` or `member`, independent of any upstream organization role.
+A **Member**'s workspace-wide authority in **Portal**, either `admin` or `member`. It is independent of GitHub permissions and **Group** leadership.
 _Avoid_: Organization role, permission tier, access level
 
 **Group**:
-A named functional unit within the **Portal** to which a **Member** can belong, optionally linked to an upstream organization team.
+A named unit of **Portal** membership that can own **Folders** and correspond to a GitHub team. A **Member** can belong to any number of **Groups**.
 _Avoid_: Team, department, squad, user group, circle
 
 **Group Lead**:
-A **Member** of a **Group** authorized to manage membership in that **Group** and every **Folder** owned by it.
+A **Member** with authority over ordinary membership in one **Group** and the **Assets** in its **Folders**. This authority belongs to that membership and leaves the **Portal Role** unchanged.
 _Avoid_: Team maintainer, group admin, moderator
 
 **Invite**:
-A revocable shared link or single-recipient email invitation that authorizes activating a **Member** profile after email verification.
+A revocable invitation to become a **Member** after email verification. A shared link can admit several people, while an email invitation is reserved for one recipient.
 _Avoid_: Registration code, signup link, allowlist entry
 
 **External Identity**:
-An optional upstream account bound to a **Member** for sign-in and **Direct Authorship**.
+A GitHub account that a **Member** has linked to **Portal** for sign-in and attribution. The link alone gives no repository permissions.
 _Avoid_: Social login, linked profile
 
 **Tombstone**:
-The deactivated state of a former **Member** whose access and notifications are revoked while preserving all historical authorship and audit references.
+The retained identity of a deactivated **Member**. Historical authorship and upload attribution remain intact after access and notifications end.
 _Avoid_: Deleted user, archived account
 
 ### Collaboration
 
 **Direct Authorship**:
-Upstream content creation recorded directly under a **Member**'s bound **External Identity** when that identity holds write access to the upstream repository.
+Authorship under the **Member**'s own **External Identity** with write access to the GitHub repository.
 _Avoid_: Native post, personal write
 
 **Proxied Authorship**:
-Upstream content creation recorded by the **Portal** on behalf of a **Member** without upstream write access, attributed back to that **Member** through a **Node Sidecar**.
+Authorship credited to a **Member** in **Portal** when **Portal** publishes on that person's behalf through its GitHub App.
 _Avoid_: Bot post, ghost write, anonymous proxy
 
+**Local Assignment**:
+Responsibility for a GitHub issue assigned in **Portal** to a **Member** who lacks access to the repository. It is independent of whether the issue has **Direct Authorship** or **Proxied Authorship**.
+_Avoid_: Local ownership, proxy assignment
+
 **Node Sidecar**:
-Supplementary **Portal** record associated with an upstream discussion, issue, or comment, holding **Proxied Authorship**, local assignments, each **Asset Reference**, and unread notification state.
+The supplementary **Portal** record for one GitHub discussion, issue or comment. It is the authority for **Proxied Authorship** and **Local Assignment** on that contribution.
 _Avoid_: Shadow record, local copy
 
 ### Files
 
 **Asset**:
-A managed binary file behind the **Portal** with a permanent identifier, whether placed in a **Folder** or referenced inline within a discussion, issue, or comment.
+A file managed by **Portal** with a permanent identity independent of its storage location. The same file can appear in a **Folder**, in contributions and as a **Member**'s avatar.
 _Avoid_: Attachment, upload, blob, drive file
 
 **Folder**:
-A named container in the **Portal**'s shared file hierarchy, optionally owned by a **Group**, in which an **Asset** can be placed for browsing and organization.
+A named container in the shared file hierarchy that can belong to a **Group**. The top level of the library is itself a **Folder**.
 _Avoid_: Directory, bucket, partition
 
 **Asset Reference**:
-A live link from an upstream discussion, issue, or comment to an **Asset**, acting alongside **Folder** placement and active **Member** avatar assignment as a reachability root that keeps the **Asset** alive.
+A live link to an **Asset** in a GitHub discussion, issue or comment.
 _Avoid_: Attachment binding, file association
 
 **Orphan Asset**:
-An **Asset** that is not placed in a **Folder**, not held by any live **Asset Reference**, and not assigned as an active **Member** avatar, making it eligible for automatic trashing once its grace period expires.
+An **Asset** with no **Folder** placement, no **Asset Reference** and no use as an active **Member**'s avatar.
 _Avoid_: Dangling upload, dead attachment
