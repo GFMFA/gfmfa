@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as wait } from "node:timers/promises";
+import { build } from "esbuild";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { z } from "zod";
+import { runtime } from "./runtime.ts";
 import { compose } from "./src/codec.ts";
 import type { Bindings } from "./src/core.ts";
 import { drive, files, start } from "./src/drive.ts";
@@ -34,28 +38,54 @@ const denied = await response.json<{
 assert.equal(denied.data?.repository, null);
 assert.ok(denied.errors?.some((error) => ["NOT_FOUND", "FORBIDDEN"].includes(error.type)));
 const { body } = compose("@[local]", [{ id: "local", name: "local" }]);
-const rendered = await github("/markdown", token, {
-  method: "POST",
-  body: JSON.stringify({ text: body, mode: "gfm", context: env.REPO }),
+const outsiderRepo = await github(`/repos/${env.REPO}`, outsider);
+assert.equal(outsiderRepo.status, 404);
+const sample = await thread(env, token, "issues", number);
+if (
+  !sample?.body.includes(body) ||
+  !sample.bodyHTML.includes(body) ||
+  sample.bodyHTML.includes("user-mention")
+)
+  throw Error(
+    "Include the non-pinging local marker in the dedicated sandbox issue with no other mentions",
+  );
+const bundle = await build({
+  stdin: {
+    contents:
+      'import {signed} from "./src/attachments.ts";export default {async fetch(r){return Response.json(await signed(await r.text()))}}',
+    resolveDir: process.cwd(),
+  },
+  bundle: true,
+  format: "esm",
+  platform: "browser",
+  conditions: ["workerd"],
+  write: false,
 });
-assert.ok(rendered.ok);
-const html = await rendered.text();
-assert.match(html, /local/);
-assert.doesNotMatch(html, /user-mention/);
-async function signed() {
-  const item = await thread(env, await installation(env), "issues", number);
-  const url = item?.bodyHTML.match(
-    /https:\/\/private-user-images\.githubusercontent\.com\/[^"<> ]+/,
-  )?.[0];
-  if (!url) throw Error("Paste a private image on the sandbox issue");
-  return url.replaceAll("&amp;", "&");
+async function signed(html: string) {
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      ...runtime,
+      host: "127.0.0.1",
+      port: 0,
+      modules: true,
+      script: bundle.outputFiles[0].text,
+    }),
+  );
+  try {
+    const response = await mf.dispatchFetch("https://probe.test/", { method: "POST", body: html });
+    const links = z.array(z.string()).parse(await response.json());
+    if (!links[0]) throw Error("Paste a private image on the sandbox issue");
+    return links[0];
+  } finally {
+    await mf.dispose();
+  }
 }
 async function status(url: string) {
   const r = await fetch(url, { headers: { Range: "bytes=0-0" }, redirect: "error" });
   await r.body?.cancel();
   return r.status;
 }
-const first = await signed();
+const first = await signed(sample.bodyHTML);
 assert.ok([200, 206].includes(await status(first)));
 const uri = await start(
   env,
@@ -86,6 +116,7 @@ await drive(env, `${files}/${result.id}`, {
 });
 const email = await fetch(`${env.ORIGIN}/auth/start`, {
   method: "POST",
+  redirect: "error",
   headers: { Origin: env.ORIGIN, "Content-Type": "application/json" },
   body: JSON.stringify({ email: env.OWNER }),
 });
@@ -104,12 +135,19 @@ try {
 console.log("Waiting for attachment expiry (up to 20 minutes)");
 for (let i = 0; i < 40 && [200, 206].includes(await status(first)); i++) await wait(30000);
 assert.ok([401, 403, 404].includes(await status(first)));
-assert.ok([200, 206].includes(await status(await signed())));
+const refreshed = await thread(env, await installation(env), "issues", number);
+assert.ok(refreshed);
+assert.ok([200, 206].includes(await status(await signed(refreshed.bodyHTML))));
 writeFileSync(
   output,
   JSON.stringify({
     denied,
-    html,
+    outsiderStatus: outsiderRepo.status,
+    issue: {
+      ...sample,
+      bodyHTML: sample.bodyHTML.replace(/https:\/\/[^"<> ]+/g, "[redacted]"),
+      comments: undefined,
+    },
     upload: { status: chunk.status, range: chunk.headers.get("range") },
     completion: final.status,
     email: email.status,
