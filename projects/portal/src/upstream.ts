@@ -1,0 +1,154 @@
+import { parse } from "yaml";
+import { type Bindings, deny, now } from "./core.ts";
+import { type Form, template } from "./forms.ts";
+import { github, graph } from "./github.ts";
+export type Kind = "issues" | "discussions";
+export type Term = {
+  id: string;
+  name: string;
+  description?: string;
+  slug?: string;
+  isAnswerable?: boolean;
+};
+export type Page<T> = {
+  nodes: T[];
+  pageInfo: { hasNextPage: boolean; endCursor: string };
+  totalCount: number;
+};
+export type Post = {
+  id: string;
+  body: string;
+  author: { id?: string; login: string } | null;
+  url: string;
+  updatedAt: string;
+  bodyHTML: string;
+  replies?: Page<Post>;
+  isAnswer?: boolean;
+  reactionGroups?: unknown;
+  upvoteCount?: number;
+};
+export type Root = Post & {
+  title: string;
+  number: number;
+  comments: Page<Post>;
+  poll?: { question: string };
+  category?: Term;
+  issueType?: Term;
+  assignees?: Page<{ id: string; login: string }>;
+  labels: Page<Term>;
+  state?: string;
+};
+type Repo = {
+  id: string;
+  issueTypes: Page<Term>;
+  labels: Page<Term>;
+  discussionCategories: Page<Term>;
+};
+export async function repository<T>(
+  e: Bindings,
+  token: string,
+  fields: string,
+  args = "",
+  variables: object = {},
+) {
+  const [owner, name] = e.REPO.split("/");
+  const { repository } = await graph<{ repository: T }>(
+    token,
+    `query($owner:String!,$name:String!${args}){repository(owner:$owner,name:$name){${fields}}}`,
+    { owner, name, ...variables },
+  );
+  if (!repository) deny(502);
+  return repository;
+}
+export function taxonomy(e: Bindings, token: string) {
+  return repository<Repo>(
+    e,
+    token,
+    "id issueTypes(first:100){nodes{id name description}} labels(first:100){nodes{id name description}} discussionCategories(first:100){nodes{id name slug description isAnswerable}}",
+  );
+}
+const directory = "/contents/.github/ISSUE_TEMPLATE";
+async function files(e: Bindings, token: string) {
+  const base = `/repos/${e.REPO}${directory}`;
+  const index = await github(base, token);
+  if (index.status === 404) return [];
+  if (!index.ok) deny(502);
+  const entries = await index.json<{ name: string; type: string }[]>();
+  return Promise.all(
+    entries
+      .filter((f) => f.type === "file" && /^[\w.-]+\.ya?ml$/i.test(f.name))
+      .map(async (f) => {
+        const r = await github(`${base}/${f.name}`, token, {
+          headers: { Accept: "application/vnd.github.raw+json" },
+        });
+        if (!r.ok) deny(502);
+        return { name: f.name, source: await r.text() };
+      }),
+  );
+}
+export async function templates(
+  e: Bindings,
+  token: string,
+): Promise<{ forms: Form[]; blank: boolean }> {
+  const cached = await e.DB.prepare("SELECT value FROM cache WHERE key='templates' AND expires>?")
+    .bind(now())
+    .first<string>("value");
+  if (cached) return JSON.parse(cached);
+  const forms: Form[] = [];
+  let blank = true;
+  for (const file of await files(e, token)) {
+    if (/^config\.ya?ml$/.test(file.name)) {
+      try {
+        blank = parse(file.source, { maxAliasCount: 0 })?.blank_issues_enabled !== false;
+      } catch {
+        return { forms: [], blank: true };
+      }
+    } else {
+      const form = template(file.source);
+      if (!form) return { forms: [], blank: true };
+      forms.push(form);
+    }
+  }
+  const result = { forms, blank: blank || !forms.length };
+  await e.DB.prepare("INSERT OR REPLACE INTO cache VALUES('templates',?,?)")
+    .bind(now() + 300, JSON.stringify(result))
+    .run();
+  return result;
+}
+const common = "id body updatedAt url author{login ... on User{id}}";
+const page = "pageInfo{hasNextPage endCursor} totalCount";
+function summary(kind: Kind) {
+  return `${common} title number labels(first:100){nodes{id name}} ${kind === "issues" ? "issueType{id name} state assignees(first:100){nodes{id login}}" : "category{id name slug isAnswerable} poll{question} isAnswered upvoteCount"}`;
+}
+export async function thread(e: Bindings, token: string, kind: Kind, number: number) {
+  const field = kind === "issues" ? "issue" : "discussion";
+  const post = `${common} bodyHTML reactionGroups{content users{totalCount}}`;
+  const comment =
+    kind === "issues"
+      ? post
+      : `${post} isAnswer upvoteCount replies(first:100){${page} nodes{${post} upvoteCount}}`;
+  const query = `${field}(number:$number){${summary(kind)} bodyHTML reactionGroups{content users{totalCount}} comments(first:50,after:$cursor){${page} nodes{${comment}}}}`;
+  let cursor: string | null = null;
+  const comments: Post[] = [];
+  for (;;) {
+    const data: Record<string, Root> = await repository(
+      e,
+      token,
+      query,
+      ",$number:Int!,$cursor:String",
+      { number, cursor },
+    );
+    const item: Root = data[field];
+    if (!item) return null;
+    comments.push(...item.comments.nodes);
+    if (!item.comments.pageInfo.hasNextPage)
+      return { ...item, comments: { ...item.comments, nodes: comments } };
+    cursor = item.comments.pageInfo.endCursor;
+  }
+}
+export async function list(e: Bindings, token: string, kind: Kind, cursor: string | null) {
+  const query = `${kind}(first:30,after:$cursor,orderBy:{field:UPDATED_AT,direction:DESC}){${page} nodes{${summary(kind)} comments{totalCount}}}`;
+  return (
+    await repository<Record<string, Page<Root>>>(e, token, query, ",$cursor:String", { cursor })
+  )[kind];
+}

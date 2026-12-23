@@ -2,7 +2,10 @@ import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { ZodError } from "zod";
 import { auth, identify, protectedAuth } from "./auth.ts";
+import { projects } from "./boards.ts";
+import { collaboration } from "./collaboration.ts";
 import { deny, messages, type Portal } from "./core.ts";
+import { identity, oauth } from "./github.ts";
 import { people } from "./governance.ts";
 
 const app = new Hono<Portal>();
@@ -24,6 +27,7 @@ app.use("*", async (c, next) => {
 });
 app.get("/locale", (c) => c.json(messages(c.env)));
 app.route("/", auth);
+app.route("/", oauth);
 app.use("*", async (c, next) => {
   await identify(c);
   await next();
@@ -31,4 +35,7 @@ app.use("*", async (c, next) => {
 app.route("/", protectedAuth);
 
 app.route("/", people);
+app.route("/", identity);
+app.route("/", collaboration);
+app.route("/", projects);
 export default app;
