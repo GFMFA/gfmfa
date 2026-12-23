@@ -15,7 +15,7 @@
 
 ### Continuous integration
 
-- **Repository gates** — Both required checks run when you open a PR, reopen it or push to its branch. [`pull-request`](.github/workflows/pull-request.yml) validates [PR metadata](#issues-and-pull-requests) and [`verify`](.github/workflows/verify.yml) runs `pnpm run verify:all`. Editing PR metadata or marking a PR ready for review reruns only `pull-request`. Every push to `main` runs `verify`.
+- **Repository gates** — Both required checks run when you open a PR, reopen it or push to its branch. [`pull-request`](.github/workflows/pull-request.yml) validates [PR metadata](#issues-and-pull-requests) and [`verify`](.github/workflows/verify.yml) runs `pnpm run verify:all`. Changing a PR's title, body or base branch, or marking it ready for review, reruns only `pull-request`. Every push to `main` runs `verify`.
 - **Project workflows** — Scope specialized checks and deployments to changes in the project, its shared inputs or its workflow file. Gate deployment on checks in the same workflow. The [Portal workflow](.github/workflows/portal.yml) runs browser tests and builds the production bundle. See the [Portal operator guide](projects/portal/docs/operations.md) for live checks and release conditions.
 
 ## Issues and pull requests
