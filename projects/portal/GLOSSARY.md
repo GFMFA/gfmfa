@@ -56,6 +56,10 @@ _Avoid_: Local ownership, proxy assignment
 The supplementary **Portal** record for one GitHub discussion, issue or comment. It is the authority for **Proxied Authorship** and **Local Assignment** on that contribution.
 _Avoid_: Shadow record, local copy
 
+**Root Thread**:
+A discussion or issue together with all its comments and replies. It is the unit of unread notification state for each **Member**.
+_Avoid_: Conversation, notification group
+
 ### Files
 
 **Asset**:

@@ -12,6 +12,9 @@ export type Member = {
 export type Bindings = {
   DB: D1Database;
   KEY: string;
+  WEBHOOK: string;
+  GRACE: string;
+  EVENTS: { send(job: import("./events.ts").Job): Promise<void> };
   DRIVE_CLIENT: string;
   DRIVE_SECRET: string;
   DRIVE_REFRESH: string;

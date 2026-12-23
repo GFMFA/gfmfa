@@ -15,7 +15,15 @@ export async function api() {
   await reset();
   await applyD1Migrations(env.DB, env.MIGRATIONS);
   const mail: { to: string; subject: string; text: string }[] = [];
+  const jobs: import("../src/events.ts").Job[] = [];
   const bindings = {
+    WEBHOOK: "hook",
+    GRACE: "86400",
+    EVENTS: {
+      async send(job: (typeof jobs)[number]) {
+        jobs.push(job);
+      },
+    },
     DB: env.DB,
     ORIGIN: "https://portal.test",
     OWNER: admin,
@@ -63,5 +71,5 @@ export async function api() {
     if (!r.ok) throw Error(await r.text());
     return r.headers.get("set-cookie")?.split(";")[0] ?? "";
   }
-  return { request, mail, challenge, login, bindings };
+  return { jobs, request, mail, challenge, login, bindings };
 }

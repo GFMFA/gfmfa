@@ -1,10 +1,10 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { attribute, compose, strip } from "./codec.ts";
+import { assets, attribute, compose, strip } from "./codec.ts";
 import { type C, deny, type Portal, sql, title } from "./core.ts";
 import { renderForm } from "./forms.ts";
 import { direct, installation, mutate, recipient } from "./github.ts";
-
+import { links } from "./refresh.ts";
 import { type Kind, list, type Post, type Root, taxonomy, templates, thread } from "./upstream.ts";
 
 type Actor = {
@@ -91,7 +91,7 @@ async function load(c: C, token: string) {
 }
 collaboration.get(`${route}/:number`, async (c) => {
   const item = await load(c, await installation(c.env));
-
+  await sql(c, "DELETE FROM unread WHERE root=? AND member=?", item.id, c.var.member.id).run();
   return c.json((await project(c, [item]))[0]);
 });
 const assignments = z.array(z.uuid()).max(10).default([]);
@@ -127,6 +127,17 @@ function assign(people: Actor[], ids: string[]) {
     assigneeIds: selected.filter((p) => p.login).map((p) => p.github),
   };
 }
+async function protect(c: C, body: string) {
+  const ids = assets(body, c.env.ORIGIN);
+  if (!ids.length) return;
+  // Restart grace before publication. A concurrent collector can no longer claim these files.
+  const result = await sql(
+    c,
+    "UPDATE assets SET orphan=NULL WHERE status='active' AND id IN (SELECT value FROM json_each(?)) RETURNING id",
+    JSON.stringify(ids),
+  ).all();
+  if (result.results.length !== ids.length) deny(409);
+}
 async function save(
   c: C,
   kind: Kind,
@@ -135,6 +146,9 @@ async function save(
   proxy: boolean,
   local: Actor[],
   targets: string[],
+  body: string,
+  reason: string,
+  assigned: string[] = [],
 ) {
   await sql(
     c,
@@ -147,6 +161,18 @@ async function save(
     JSON.stringify(local.map((a) => a.id)),
     JSON.stringify(targets),
   ).run();
+  await c.env.DB.batch([
+    links(c.env, node, body),
+    sql(c, "UPDATE revisions SET version=version+1"),
+  ]);
+  await c.env.EVENTS.send({
+    kind,
+    number: item.number,
+    actor: c.var.member.id,
+    node,
+    reason,
+    targets: [...targets, ...assigned],
+  });
 }
 async function issueInput(c: C, app: string, input: z.infer<typeof create>) {
   const { forms, blank } = await templates(c.env, app);
@@ -181,6 +207,7 @@ collaboration.post(route, async (c) => {
     people.filter((p) => p.status === "active"),
   );
   const body = attribute(content.body, token ? null : c.var.member, local);
+  await protect(c, body);
   const base = { repositoryId: repo.id, title: input.title, body };
   const labelIds = repo.labels.nodes.filter((l) => input.labels.includes(l.name)).map((l) => l.id);
   type Created = { id: string; number: number };
@@ -208,7 +235,18 @@ collaboration.post(route, async (c) => {
       )
     ).discussion;
   }
-  await save(c, kind, item, item.id, !token, local, content.targets);
+  await save(
+    c,
+    kind,
+    item,
+    item.id,
+    !token,
+    local,
+    content.targets,
+    body,
+    "create",
+    kind === "issues" ? input.assigned : [],
+  );
   if (kind === "discussions" && labelIds.length)
     await mutate(token ?? app, "addLabelsToLabelable", { labelableId: item.id, labelIds });
   return c.json(item);
@@ -257,6 +295,7 @@ async function comment(
   if (replyToId && (kind === "issues" || !item.comments.nodes.includes(target))) deny(400);
   const content = compose(data.body, people);
   const body = attribute(content.body, token ? null : c.var.member, []);
+  await protect(c, body);
   const node =
     kind === "issues"
       ? (
@@ -275,7 +314,7 @@ async function comment(
             "comment{id}",
           )
         ).comment.id;
-  await save(c, kind, item, node, !token, [], content.targets);
+  await save(c, kind, item, node, !token, [], content.targets, body, "comment");
 }
 async function update(
   c: C,
@@ -297,16 +336,18 @@ async function update(
           data.assigned,
         )
       : null;
-
+  const previous = new Set(localIds);
   for (const native of item.assignees?.nodes ?? []) {
     const known = people.find((p) => p.github === native.id && p.status === "active");
-    if (!known) assigned?.assigneeIds.push(native.id);
+    if (known) previous.add(known.id);
+    else assigned?.assigneeIds.push(native.id);
   }
-
+  const added = assigned ? data.assigned.filter((key) => !previous.has(key)) : [];
   const local = assigned?.local ?? people.filter((p) => localIds.includes(p.id));
   if (!assigned && !data.body) deny(400);
   const content = compose(assigned ? strip(target.body).body : (data.body ?? ""), people);
   const body = attribute(content.body, record?.author && person ? person : null, local);
+  await protect(c, body);
   const id = target.id;
   if (root && issue)
     await mutate(credential, "updateIssue", {
@@ -319,7 +360,7 @@ async function update(
     await mutate(credential, "updateDiscussion", { discussionId: id, body, title: data.title });
   else if (issue) await mutate(credential, "updateIssueComment", { id, body });
   else await mutate(credential, "updateDiscussionComment", { commentId: id, body });
-  await save(c, kind, item, id, false, local, content.targets);
+  await save(c, kind, item, id, false, local, content.targets, body, data.action, added);
 }
 async function remove(credential: string, kind: Kind, item: Root, target: Post) {
   const id = target.id;
@@ -360,7 +401,13 @@ collaboration.post(`${route}/:number`, async (c) => {
     case "state":
       if (!data.state) deny(400);
       await mutate(credential, "updateIssue", { id, state: data.state });
-
+      await c.env.EVENTS.send({
+        kind,
+        number: item.number,
+        node: id,
+        reason: "state",
+        actor: c.var.member.id,
+      });
       break;
     case "comment":
       await comment(c, kind, token, app, item, target, data, people);

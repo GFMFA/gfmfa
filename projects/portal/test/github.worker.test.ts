@@ -47,10 +47,15 @@ it("binds an External Identity only to the initiating session and signs back int
   expect((await request(next.path, undefined, next.header)).status).toBe(403);
 });
 
+import worker from "../src/worker.ts";
 import { network } from "./network.ts";
 
 it("uses native Task and restores proxied authorship despite an external edit", async () => {
-  const { request, member, writes } = await network();
+  const { request, member, writes, bindings } = await network();
+  await worker.queue(
+    { messages: [{ body: { reason: "opened", kind: "issues", node: "I_1", number: 1 } }] },
+    bindings,
+  );
   const created = await request("/issues", { title: "Walk", body: "Intro" }, member);
   expect(created.status).toBe(200);
   expect(writes[0].auth).toBe("Bearer ghs_app");
@@ -195,8 +200,8 @@ it("loads subsequent reply pages for the same discussion comment", async () => {
 
 import { repo, root } from "./network.ts";
 
-it("retains GitHub-only assignees when adding local assignments", async () => {
-  const { request, member, owner, handler, writes } = await network();
+it("retains GitHub-only assignees and sends only new local assignments", async () => {
+  const { request, member, owner, handler, writes, jobs } = await network();
   const { id } = await (await request("/me", undefined, member)).json<{ id: string }>();
   handler.read = () => ({
     repository: {
@@ -208,6 +213,8 @@ it("retains GitHub-only assignees when adding local assignments", async () => {
   for (let i = 0; i < 2; i++)
     expect((await request("/issues/1", { action: "assign", assigned: [id] }, owner)).ok).toBe(true);
   expect(writes[0].variables.input.assigneeIds).toEqual(["U_Other"]);
+  expect(jobs[0].targets).toEqual([id]);
+  expect(jobs[1].targets).toEqual([]);
 });
 it("allows a discussion owner to mark and unmark a threaded answer", async () => {
   const { request, owner, handler, writes } = await network();
