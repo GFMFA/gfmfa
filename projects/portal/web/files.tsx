@@ -112,6 +112,7 @@ export function Editor({
     const area = ref.current;
     if (!area) return;
     area.setRangeText(value, area.selectionStart, area.selectionEnd, "end");
+    area.dispatchEvent(new Event("input", { bubbles: true }));
     area.focus();
   }
   function attach(id: string, file: File) {
@@ -232,8 +233,9 @@ export function Files({ folder }: { folder?: string }) {
       <details>
         <summary>{t("New folder")}</summary>
         <Form
-          submit={async (f) => {
+          submit={async (f, requestId) => {
             const result = await api<{ id: string }>("/folders", {
+              requestId,
               name: f.get("name"),
               parent: here?.id,
               group: f.get("group") || null,

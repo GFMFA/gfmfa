@@ -69,9 +69,12 @@ it("uses native Task and restores proxied authorship despite an external edit", 
 });
 it("rejects edits by unrelated Members and preserves proxied ownership on moderation", async () => {
   const { request, handler, member, owner, writes } = await network();
+  const read = handler.read;
+  handler.read = () => ({ repository: repo });
   const edit = { action: "edit", body: "Changed" };
   expect((await request("/issues/1", edit, member)).status).toBe(403);
   expect(writes).toHaveLength(0);
+  handler.read = read;
   await request("/issues", { title: "Walk", body: "Intro" }, member);
   handler.write = () => ({ updateIssue: { clientMutationId: null } });
   expect((await request("/issues/1", edit, owner)).status).toBe(200);

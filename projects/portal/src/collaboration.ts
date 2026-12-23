@@ -1,10 +1,10 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { assets, attribute, compose, strip } from "./codec.ts";
-import { type C, deny, hash, type Portal, sql, title } from "./core.ts";
+import { type C, deny, type Portal, sql, title } from "./core.ts";
 import { renderForm } from "./forms.ts";
 import { direct, installation, mutate, recipient } from "./github.ts";
-import { createIssue, links, replay } from "./issue-creation.ts";
+import { change, type Key, submission, submit } from "./submissions.ts";
 import { type Kind, list, type Post, type Root, taxonomy, templates, thread } from "./upstream.ts";
 
 type Actor = {
@@ -14,7 +14,7 @@ type Actor = {
   github: string | null;
   status: string;
 };
-type RecordData = { node: string; author: string | null; local: string };
+type RecordData = { node: string; author: string | null; revised: number; local: string };
 export async function actors(c: C) {
   return (
     await sql(
@@ -139,42 +139,6 @@ async function protect(c: C, body: string) {
   ).all();
   if (result.results.length !== ids.length) deny(409);
 }
-async function save(
-  c: C,
-  kind: Kind,
-  item: { id: string; number: number },
-  node: string,
-  proxy: boolean,
-  local: Actor[],
-  targets: string[],
-  body: string,
-  reason: string,
-  assigned: string[] = [],
-) {
-  await sql(
-    c,
-    "INSERT INTO sidecars(node,root,kind,number,author,local,targets,revised) VALUES(?,?,?,?,?,?,?,1) ON CONFLICT(node) DO UPDATE SET author=coalesce(sidecars.author,excluded.author),local=excluded.local,targets=excluded.targets,revised=1",
-    node,
-    item.id,
-    kind,
-    item.number,
-    proxy ? c.var.member.id : null,
-    JSON.stringify(local.map((a) => a.id)),
-    JSON.stringify(targets),
-  ).run();
-  await c.env.DB.batch([
-    links(c.env, node, body),
-    sql(c, "UPDATE revisions SET version=version+1"),
-  ]);
-  await c.env.EVENTS.send({
-    kind,
-    number: item.number,
-    actor: c.var.member.id,
-    node,
-    reason,
-    targets: [...targets, ...assigned],
-  });
-}
 async function issueInput(c: C, app: string, input: z.infer<typeof create>) {
   const { forms, blank } = await templates(c.env, app);
   if (input.form === undefined) {
@@ -195,11 +159,8 @@ async function issueInput(c: C, app: string, input: z.infer<typeof create>) {
 collaboration.post(route, async (c) => {
   const kind = kindOf(c);
   const input = create.parse(await c.req.json());
-  const fingerprint = kind === "issues" ? await hash(c.env, JSON.stringify(input)) : "";
-  if (kind === "issues" && input.requestId) {
-    const previous = await replay(c, input.requestId, fingerprint);
-    if (previous) return c.json(previous);
-  }
+  const { key, previous } = await submission(c, input);
+  if (previous) return c.json(previous);
   const app = await installation(c.env);
   const repo = await taxonomy(c.env, app);
   if (kind === "issues") await issueInput(c, app, input);
@@ -217,43 +178,55 @@ collaboration.post(route, async (c) => {
   const base = { repositoryId: repo.id, title: input.title, body };
   const labelIds = repo.labels.nodes.filter((l) => input.labels.includes(l.name)).map((l) => l.id);
   type Created = { id: string; number: number };
-  let item: Created;
+  const intent = {
+    kind,
+    proxy: !token,
+    body,
+    local: local.map((p) => p.id),
+    mentions: content.targets,
+    assigned: kind === "issues" ? input.assigned : [],
+  };
+  const credential = token ?? app;
   if (kind === "issues") {
     const type = repo.issueTypes.nodes.find((t) => t.name === (input.type ?? "Task"));
     if (!type) deny(400);
     return c.json(
-      await createIssue(
+      await submit(
         c,
-        token ?? app,
-        { ...base, issueTypeId: type.id, labelIds, assigneeIds },
-        {
-          requestId: input.requestId,
-          fingerprint,
-          proxy: !token,
-          local: local.map((p) => p.id),
-          mentions: content.targets,
-          assigned: input.assigned,
-        },
+        key,
+        intent,
+        async () =>
+          (
+            await mutate<{ issue: Created }>(
+              credential,
+              "createIssue",
+              { ...base, issueTypeId: type.id, labelIds, assigneeIds },
+              "issue{id number}",
+            )
+          ).issue,
       ),
     );
-  } else {
-    const category = repo.discussionCategories.nodes.find((t) => t.id === input.category);
-    if (!category || category.slug === "polls") deny(400);
-    item = (
-      await mutate<{ discussion: Created }>(
-        token ?? app,
-        "createDiscussion",
-        { ...base, categoryId: category.id },
-        "discussion{id number}",
-      )
-    ).discussion;
   }
-  await save(c, kind, item, item.id, !token, local, content.targets, body, "create", []);
-  if (kind === "discussions" && labelIds.length)
-    await mutate(token ?? app, "addLabelsToLabelable", { labelableId: item.id, labelIds });
+  const category = repo.discussionCategories.nodes.find((t) => t.id === input.category);
+  if (!category || category.slug === "polls") deny(400);
+  const item = await submit(
+    c,
+    key,
+    { ...intent, labels: { token: credential, ids: labelIds } },
+    async () =>
+      (
+        await mutate<{ discussion: Created }>(
+          credential,
+          "createDiscussion",
+          { ...base, categoryId: category.id },
+          "discussion{id number}",
+        )
+      ).discussion,
+  );
   return c.json(item);
 });
 const actionSchema = z.object({
+  requestId: z.uuid().optional(),
   action: z.enum(["edit", "delete", "comment", "state", "assign", "answer", "reaction", "vote"]),
   node: title.optional(),
   body: z.string().trim().min(1).max(60000).optional(),
@@ -284,6 +257,7 @@ function targetOf(item: Root, data: Action) {
 }
 async function comment(
   c: C,
+  key: Key,
   kind: Kind,
   token: string | null,
   app: string,
@@ -298,25 +272,40 @@ async function comment(
   const content = compose(data.body, people);
   const body = attribute(content.body, token ? null : c.var.member, []);
   await protect(c, body);
-  const node =
-    kind === "issues"
-      ? (
-          await mutate<{ commentEdge: { node: { id: string } } }>(
-            token ?? app,
-            "addComment",
-            { subjectId: item.id, body },
-            "commentEdge{node{id}}",
-          )
-        ).commentEdge.node.id
-      : (
-          await mutate<{ comment: { id: string } }>(
-            token ?? app,
-            "addDiscussionComment",
-            { discussionId: item.id, replyToId, body },
-            "comment{id}",
-          )
-        ).comment.id;
-  await save(c, kind, item, node, !token, [], content.targets, body, "comment");
+  return submit(
+    c,
+    key,
+    {
+      kind,
+      root: item.id,
+      proxy: !token,
+      body,
+      local: [],
+      mentions: content.targets,
+      assigned: [],
+    },
+    async () => {
+      const node =
+        kind === "issues"
+          ? (
+              await mutate<{ commentEdge: { node: { id: string } } }>(
+                token ?? app,
+                "addComment",
+                { subjectId: item.id, body },
+                "commentEdge{node{id}}",
+              )
+            ).commentEdge.node.id
+          : (
+              await mutate<{ comment: { id: string } }>(
+                token ?? app,
+                "addDiscussionComment",
+                { discussionId: item.id, replyToId, body },
+                "comment{id}",
+              )
+            ).comment.id;
+      return { id: node, number: item.number };
+    },
+  );
 }
 async function update(
   c: C,
@@ -351,18 +340,38 @@ async function update(
   const body = attribute(content.body, record?.author && person ? person : null, local);
   await protect(c, body);
   const id = target.id;
-  if (root && issue)
-    await mutate(credential, "updateIssue", {
-      id,
+  return change(
+    c,
+    {
+      kind,
+      number: item.number,
+      root: item.id,
+      node: id,
+      reason: assigned ? "assign" : "edit",
       body,
-      title: data.title,
-      assigneeIds: assigned?.assigneeIds,
-    });
-  else if (root)
-    await mutate(credential, "updateDiscussion", { discussionId: id, body, title: data.title });
-  else if (issue) await mutate(credential, "updateIssueComment", { id, body });
-  else await mutate(credential, "updateDiscussionComment", { commentId: id, body });
-  await save(c, kind, item, id, false, local, content.targets, body, data.action, added);
+      revised: record?.revised ?? 0,
+      local: local.map((p) => p.id),
+      mentions: content.targets,
+      assigned: added,
+    },
+    () => {
+      if (root && issue)
+        return mutate(credential, "updateIssue", {
+          id,
+          body,
+          title: data.title,
+          assigneeIds: assigned?.assigneeIds,
+        });
+      if (root)
+        return mutate(credential, "updateDiscussion", {
+          discussionId: id,
+          body,
+          title: data.title,
+        });
+      if (issue) return mutate(credential, "updateIssueComment", { id, body });
+      return mutate(credential, "updateDiscussionComment", { commentId: id, body });
+    },
+  );
 }
 async function remove(credential: string, kind: Kind, item: Root, target: Post) {
   const id = target.id;
@@ -379,18 +388,30 @@ async function remove(credential: string, kind: Kind, item: Root, target: Post) 
       { id },
     );
 }
+async function authorizeAction(
+  c: C,
+  kind: Kind,
+  action: Action["action"],
+  item: Root,
+  target: Post,
+  people: Actor[],
+) {
+  if (action === "answer") await authorize(c, item, people);
+  if (["edit", "delete", "state", "assign"].includes(action)) await authorize(c, target, people);
+  if (["state", "assign"].includes(action) && (target !== item || kind !== "issues")) deny(400);
+}
 collaboration.post(`${route}/:number`, async (c) => {
   const kind = kindOf(c);
   const data = actionSchema.parse(await c.req.json());
+  const creation = data.action === "comment" ? await submission(c, data) : null;
+  if (creation?.previous) return c.json(creation.previous);
   const app = await installation(c.env);
   const item = await load(c, app);
   if (item.poll) deny();
   const target = targetOf(item, data);
   const people = await actors(c);
   const action = data.action;
-  if (action === "answer") await authorize(c, item, people);
-  if (["edit", "delete", "state", "assign"].includes(action)) await authorize(c, target, people);
-  if (["state", "assign"].includes(action) && (target !== item || kind !== "issues")) deny(400);
+  await authorizeAction(c, kind, action, item, target, people);
   await resolveTargets(c, app, people, data.body, data.assigned);
   const token = await direct(c);
   const credential = token ?? app;
@@ -398,22 +419,19 @@ collaboration.post(`${route}/:number`, async (c) => {
   switch (action) {
     case "edit":
     case "assign":
-      await update(c, kind, credential, item, target, data, people);
-      break;
+      return c.json(await update(c, kind, credential, item, target, data, people));
     case "state":
       if (!data.state) deny(400);
-      await mutate(credential, "updateIssue", { id, state: data.state });
-      await c.env.EVENTS.send({
-        kind,
-        number: item.number,
-        node: id,
-        reason: "state",
-        actor: c.var.member.id,
-      });
-      break;
+      return c.json(
+        await change(
+          c,
+          { kind, number: item.number, node: id, root: item.id, reason: "state" },
+          () => mutate(credential, "updateIssue", { id, state: data.state }),
+        ),
+      );
     case "comment":
-      await comment(c, kind, token, app, item, target, data, people);
-      break;
+      if (!creation) deny(400);
+      return c.json(await comment(c, creation.key, kind, token, app, item, target, data, people));
     case "delete":
       await remove(credential, kind, item, target);
       break;

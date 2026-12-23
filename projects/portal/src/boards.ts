@@ -3,6 +3,7 @@ import { z } from "zod";
 import { actors, authorize } from "./collaboration.ts";
 import { type Bindings, deny, type Portal, title } from "./core.ts";
 import { direct, graph, installation, mutate } from "./github.ts";
+import { change } from "./submissions.ts";
 import { type Page, thread } from "./upstream.ts";
 
 type Card = {
@@ -95,18 +96,18 @@ projects.post("/status/:number", async (c) => {
     !view.field.options.some((o) => o.id === data.option)
   )
     deny();
-  await mutate((await direct(c)) ?? token, "updateProjectV2ItemFieldValue", {
-    projectId: view.id,
-    itemId: data.item,
-    fieldId: view.field.id,
-    value: { singleSelectOptionId: data.option },
-  });
-  await c.env.EVENTS.send({
-    kind: "issues",
-    number: issue.number,
-    node: issue.id,
-    reason: "state",
-    actor: c.var.member.id,
-  });
-  return c.json({});
+  const credential = (await direct(c)) ?? token;
+  return c.json(
+    await change(
+      c,
+      { kind: "issues", number: issue.number, node: issue.id, root: issue.id, reason: "state" },
+      () =>
+        mutate(credential, "updateProjectV2ItemFieldValue", {
+          projectId: view.id,
+          itemId: data.item,
+          fieldId: view.field.id,
+          value: { singleSelectOptionId: data.option },
+        }),
+    ),
+  );
 });

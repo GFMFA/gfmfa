@@ -9,23 +9,7 @@ afterEach(() => {
 
 async function issueCreation() {
   const f = await network();
-  const issues: (Omit<typeof root, "author"> & { author: { login: string } })[] = [];
-  f.handler.write = (query) => {
-    if (query.includes("updateIssue")) return { updateIssue: { clientMutationId: null } };
-    const input = f.writes.at(-1)?.variables.input;
-    const number = issues.length + 1;
-    const issue = {
-      ...root,
-      id: `I_${number}`,
-      number,
-      author: { login: "portal[bot]" },
-      title: String(input?.title),
-      body: String(input?.body),
-    };
-    issues.push(issue);
-    return { createIssue: { issue: { id: issue.id, number } } };
-  };
-  f.handler.read = () => ({ repository: { ...repo, issue: issues[0] } });
+  const { issues } = f;
   const me = await (await f.request("/me", undefined, f.member)).json<{ id: string }>();
   const requestId = crypto.randomUUID();
   const submit = () => f.request("/issues", { title: "Walk", body: "Intro", requestId }, f.member);
@@ -41,16 +25,13 @@ async function issueCreation() {
 
 it("returns the confirmed GitHub issue and recovers its proxy author after a failed Sidecar insert", async () => {
   const f = await issueCreation();
-  await f.bindings.DB.prepare(
-    "CREATE TRIGGER fail_author BEFORE INSERT ON sidecars WHEN NEW.node='I_1' BEGIN SELECT RAISE(ABORT,'simulated outage'); END",
-  ).run();
+  f.faults.afterCommit = 2;
   const result = await f.submit();
   expect(result.status).toBe(200);
   expect(await result.json()).toMatchObject({ id: "I_1", number: 1 });
   expect(f.issues).toHaveLength(1);
   expect(f.issues[0].body).toContain(f.me.id);
   expect(f.jobs).toHaveLength(1);
-  await f.bindings.DB.prepare("DROP TRIGGER fail_author").run();
   await f.refresh();
   expect(await f.read()).toMatchObject({ author: { id: f.me.id }, canEdit: true });
   await worker.queue({ messages: [{ body: f.jobs[0] }] }, f.bindings);
@@ -133,11 +114,8 @@ it("does not replay an ambiguous upstream mutation", async () => {
 });
 it("preserves a newer assignment when a delayed job repairs missing authorship", async () => {
   const f = await issueCreation();
-  await f.bindings.DB.prepare(
-    "CREATE TRIGGER fail_author BEFORE INSERT ON sidecars BEGIN SELECT RAISE(ABORT,'simulated outage'); END",
-  ).run();
+  f.faults.afterCommit = 2;
   expect((await f.submit()).status).toBe(200);
-  await f.bindings.DB.prepare("DROP TRIGGER fail_author").run();
   expect(
     (await f.request("/issues/1", { action: "assign", assigned: [f.me.id] }, f.owner)).status,
   ).toBe(200);
@@ -152,6 +130,8 @@ it("cannot grant edit rights with a copied attribution header on an unrelated up
   const f = await issueCreation();
   f.issues.push({
     ...root,
+    updatedAt: new Date().toISOString(),
+    url: "https://example.test/",
     author: { login: "outsider" },
     body: `<!-- portal:meta {"author":"${f.me.id}"} -->\n<sub>By: Example</sub>\n\nHello`,
   });
@@ -162,11 +142,8 @@ it("cannot grant edit rights with a copied attribution header on an unrelated up
 });
 it("stops resending repair messages once the canonical issue is gone", async () => {
   const f = await issueCreation();
-  await f.bindings.DB.prepare(
-    "CREATE TRIGGER fail_author BEFORE INSERT ON sidecars BEGIN SELECT RAISE(ABORT,'simulated outage'); END",
-  ).run();
+  f.faults.afterCommit = 2;
   await f.submit();
-  await f.bindings.DB.prepare("DROP TRIGGER fail_author").run();
   const empty = { nodes: [], totalCount: 0, pageInfo: { hasNextPage: false } };
   f.handler.read = () => ({
     repository: { ...repo, issue: null, issues: empty, discussions: empty },
@@ -177,13 +154,10 @@ it("stops resending repair messages once the canonical issue is gone", async () 
 });
 it("preserves a confirmed issue through an outage of the receipt write", async () => {
   const f = await issueCreation();
-  await f.bindings.DB.prepare(
-    "CREATE TRIGGER fail_receipt BEFORE UPDATE OF node ON issue_creations BEGIN SELECT RAISE(ABORT,'lost connection'); END",
-  ).run();
+  f.faults.afterCommit = 1;
   const result = await f.submit();
   expect(await result.json()).toMatchObject({ number: 1 });
   expect((await f.submit()).status).toBe(409);
-  await f.bindings.DB.prepare("DROP TRIGGER fail_receipt").run();
   await worker.queue({ messages: [{ body: f.jobs[0] }] }, f.bindings);
   expect((await f.edit()).status).toBe(200);
   expect(await (await f.submit()).json()).toMatchObject({ number: 1 });
@@ -198,9 +172,7 @@ it("allows at most one GitHub write for concurrent submits of the same form", as
 });
 it("warns when neither D1 nor Queue can retain the confirmed mapping", async () => {
   const f = await issueCreation();
-  await f.bindings.DB.prepare(
-    "CREATE TRIGGER fail_receipt BEFORE UPDATE OF node ON issue_creations BEGIN SELECT RAISE(ABORT,'outage'); END",
-  ).run();
+  f.faults.afterCommit = 1;
   vi.spyOn(f.bindings.EVENTS, "send").mockRejectedValueOnce(new Error("queue unavailable"));
   const result = await f.submit();
   expect(result.status).toBe(200);

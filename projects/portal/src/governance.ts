@@ -48,7 +48,14 @@ people.post("/invites", async (c) => {
     ...data.groups.map((group_id) => sql(c, "INSERT INTO defaults VALUES(?,?)", group_id, key)),
   ]);
   const url = `${c.env.ORIGIN}/#invite=${token}`;
-  if (data.email) await send(c.env, data.email, messages(c.env).invite, url);
+  if (data.email) {
+    try {
+      await send(c.env, data.email, messages(c.env).invite, url);
+    } catch (error) {
+      await sql(c, "DELETE FROM invites WHERE id=?", key).run();
+      throw error;
+    }
+  }
   return c.json({ id: key, token, url });
 });
 people.get("/invites", async (c) => {

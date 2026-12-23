@@ -1,65 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import worker from "../src/worker.ts";
-import { network } from "./network.ts";
+import { storage } from "./storage.ts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
-async function storage() {
-  const f = await network();
-  const writes: string[] = [];
-  const uri = "https://www.googleapis.com/upload/drive/v3/files?upload_id=private";
-  f.handler.extra = (url, init) => {
-    const headers = new Headers(init.headers);
-    if (url === "https://oauth2.googleapis.com/token")
-      return Response.json({ access_token: "drive" });
-    if (url.includes("uploadType=resumable"))
-      return new Response(null, { headers: { Location: uri } });
-    if (url === uri) {
-      const range = headers.get("content-range") ?? "";
-      writes.push(range);
-      if (range.includes("0-262143/"))
-        return new Response(null, { status: 308, headers: { Range: "bytes=0-262143" } });
-      return Response.json({ id: "file" });
-    }
-    if (url.includes("alt=media")) {
-      expect(headers.get("range")).toBe("bytes=1-2");
-      return new Response("bc", { status: 206, headers: { "Content-Range": "bytes 1-2/262145" } });
-    }
-    writes.push(String(init.body));
-    return Response.json({ id: "folder" });
-  };
-  const raw = (path: string, headers: Record<string, string>, body?: Uint8Array<ArrayBuffer>) =>
-    worker.fetch(
-      new Request(f.bindings.ORIGIN + path, {
-        headers: {
-          cookie: f.member,
-          origin: f.bindings.ORIGIN,
-          "content-length": String(body?.length ?? 0),
-          ...headers,
-        },
-        body,
-        method: body ? "PUT" : "GET",
-      }),
-      f.bindings,
-    );
-  const upload = async (folder_id?: string, file = { name: "clip.mp4", mime: "video/mp4" }) => {
-    const result = await f.request("/uploads", { folder_id, ...file, size: 262145 }, f.member);
-    expect(result.status).toBe(200);
-    const { id } = await result.json<{ id: string }>();
-    const part = (start: number, end: number) =>
-      raw(
-        `/uploads/${id}`,
-        { "content-range": `bytes ${start}-${end}/262145` },
-        new Uint8Array(end - start + 1),
-      );
-    const progress = await part(0, 262143);
-    expect(await progress.json()).toMatchObject({ offset: 262144 });
-    expect((await part(262144, 262144)).ok).toBe(true);
-    return id;
-  };
-  return { ...f, upload, writes, raw };
-}
 it("keeps the Drive session private and serves only the requested bytes to Members", async () => {
   const { upload, writes, request, raw } = await storage();
   const path = `/assets/${await upload()}`;
@@ -205,27 +150,18 @@ import { repo } from "./network.ts";
 it("blocks publishing during a Drive trash claim and recovers ambiguous provider outcomes", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
-    const { upload, request, handler, bindings, member } = await storage();
+    const { upload, request, handler, bindings, member, drive } = await storage();
     const id = await upload();
     const tick = () => vi.setSystemTime(Date.now() + 90000000);
     const entry = () => worker.scheduled({}, bindings);
     const empty = { totalCount: 0, nodes: [], pageInfo: {} };
     handler.read = () => ({ repository: { ...repo, issues: empty, discussions: empty } });
-    const previous = handler.extra;
     let status = 0;
-    handler.extra = async (url, init) => {
-      if (url.endsWith("?fields=trashed")) return Response.json({ trashed: true });
-      if (init.method === "PATCH") {
-        status = (
-          await request(
-            "/issues",
-            { title: "File", body: `${bindings.ORIGIN}/assets/${id}` },
-            member,
-          )
-        ).status;
-        throw Error("Dropped response");
-      }
-      return previous(url, init);
+    drive.controls.drop = true;
+    drive.controls.before = async () => {
+      status = (
+        await request("/issues", { title: "File", body: bindings.ORIGIN + "/assets/" + id }, member)
+      ).status;
     };
     tick();
     await expect(entry()).rejects.toThrow();

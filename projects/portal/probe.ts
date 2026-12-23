@@ -8,7 +8,7 @@ import { z } from "zod";
 import { runtime } from "./runtime.ts";
 import { compose } from "./src/codec.ts";
 import type { Bindings } from "./src/core.ts";
-import { drive, files, start } from "./src/drive.ts";
+import { drive, files, locate, start } from "./src/drive.ts";
 import { github, installation } from "./src/github.ts";
 import { thread } from "./src/upstream.ts";
 
@@ -87,33 +87,127 @@ async function status(url: string) {
 }
 const first = await signed(sample.bodyHTML);
 assert.ok([200, 206].includes(await status(first)));
-const uri = await start(
-  env,
-  "portal-probe.bin",
-  "application/octet-stream",
-  262145,
-  env.DRIVE_ROOT,
-);
-const chunk = await drive(env, uri, {
-  method: "PUT",
-  body: new Uint8Array(262144),
-  headers: { "Content-Range": "bytes 0-262143/262145" },
-});
-assert.equal(chunk.status, 308);
-assert.equal(chunk.headers.get("range"), "bytes=0-262143");
-const final = await drive(env, uri, {
-  method: "PUT",
-  body: new Uint8Array(1),
-  headers: { "Content-Range": "bytes 262144-262144/262145" },
-});
-assert.ok(final.ok);
-const result = await final.json<{ id: string }>();
-assert.ok(result.id);
-await drive(env, `${files}/${result.id}`, {
-  method: "PATCH",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ trashed: true }),
-});
+async function scope() {
+  const response = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    redirect: "error",
+    body: new URLSearchParams({
+      client_id: env.DRIVE_CLIENT,
+      client_secret: env.DRIVE_SECRET,
+      refresh_token: env.DRIVE_REFRESH,
+      grant_type: "refresh_token",
+    }),
+  });
+  assert.ok(response.ok);
+  const { scope } = await response.json<{ scope?: string }>();
+  assert.equal(
+    scope,
+    "https://www.googleapis.com/auth/drive.file",
+    "Use a dedicated drive.file grant",
+  );
+  return scope;
+}
+
+async function lookup(portalId: string, id: string) {
+  for (let n = 0; n < 6; n++) {
+    const found = await locate(env, portalId);
+    if (found) {
+      assert.equal(found, id);
+      return true;
+    }
+    await wait(1000);
+  }
+  throw Error("Drive did not index the private Portal identifier");
+}
+
+async function metadata(id: string, parent: string, expected: boolean) {
+  const response = await drive(env, `${files}/${id}?fields=trashed,parents`);
+  const { trashed, parents } = await response.json<{ trashed: boolean; parents: string[] }>();
+  assert.equal(trashed, expected);
+  assert.deepEqual(parents, [parent]);
+  return { trashed, parentMatched: true };
+}
+
+async function purge(id: string) {
+  const url = files + "/" + id;
+  const removed = await drive(env, url, { method: "DELETE" });
+  const missing = await drive(env, url + "?fields=trashed,parents", {}, undefined, true);
+  assert.equal(missing.status, 404);
+  return { deleteStatus: removed.status, getStatus: missing.status };
+}
+
+async function inspect<T>(id: string, check: () => Promise<T>) {
+  let cleanup: Awaited<ReturnType<typeof purge>>;
+  let info: T;
+  try {
+    info = await check();
+  } finally {
+    cleanup = await purge(id);
+  }
+  return { ...info, ...cleanup };
+}
+
+async function checkDrive() {
+  const grant = await scope();
+  const key = crypto.randomUUID();
+  const response = await drive(env, files, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "portal-probe-" + key,
+      mimeType: "application/vnd.google-apps.folder",
+      parents: [env.DRIVE_ROOT],
+      appProperties: { portalId: key },
+    }),
+  });
+  const folder = await response.json<{ id: string }>();
+  assert.ok(folder.id);
+  const folderInfo = await inspect(folder.id, async () => ({
+    created: response.status,
+    lookup: await lookup(key, folder.id),
+    ...(await metadata(folder.id, env.DRIVE_ROOT, false)),
+    file: await checkAsset(folder.id),
+  }));
+  const { file, ...details } = folderInfo;
+  return { ...file, grant, folder: details };
+}
+
+async function checkAsset(parent: string) {
+  const key = crypto.randomUUID();
+  const uri = await start(env, key, "portal-probe.bin", "application/octet-stream", 262145, parent);
+  const chunk = await drive(env, uri, {
+    method: "PUT",
+    body: new Uint8Array(262144),
+    headers: { "Content-Range": "bytes 0-262143/262145" },
+  });
+  assert.equal(chunk.status, 308);
+  assert.equal(chunk.headers.get("range"), "bytes=0-262143");
+  const final = await drive(env, uri, {
+    method: "PUT",
+    body: new Uint8Array(1),
+    headers: { "Content-Range": "bytes 262144-262144/262145" },
+  });
+  assert.ok(final.ok);
+  const result = await final.json<{ id: string }>();
+  assert.ok(result.id);
+
+  const asset = await inspect(result.id, async () => {
+    const matched = await lookup(key, result.id);
+    const active = await metadata(result.id, parent, false);
+    await drive(env, `${files}/${result.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ trashed: true }),
+    });
+    return { lookup: matched, active, trash: await metadata(result.id, parent, true) };
+  });
+  return {
+    upload: { status: chunk.status, range: chunk.headers.get("range") },
+    completion: final.status,
+    asset,
+  };
+}
+const storage = await checkDrive();
 const requestedAt = new Date().toISOString();
 const email = await fetch(`${env.ORIGIN}/auth/start`, {
   method: "POST",
@@ -149,8 +243,7 @@ writeFileSync(
       bodyHTML: sample.bodyHTML.replace(/https:\/\/[^"<> ]+/g, "[redacted]"),
       comments: undefined,
     },
-    upload: { status: chunk.status, range: chunk.headers.get("range") },
-    completion: final.status,
+    ...storage,
     email: email.status,
     refreshed: true,
   }),

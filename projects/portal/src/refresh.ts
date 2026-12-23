@@ -2,7 +2,7 @@ import { nativeMentions, strip } from "./codec.ts";
 import { type Bindings, send } from "./core.ts";
 import type { Job } from "./events.ts";
 import { installation } from "./github.ts";
-import { links, repair } from "./issue-creation.ts";
+import { links, repair, retain } from "./submissions.ts";
 import { type Kind, type Post, type Root, thread } from "./upstream.ts";
 export function posts(item: Root) {
   return [item, ...item.comments.nodes.flatMap((p) => [p, ...(p.replies?.nodes ?? [])])];
@@ -72,6 +72,8 @@ async function notify(e: Bindings, item: Root, job: Job, post: Post) {
   }
 }
 export async function queue(batch: { messages: readonly { body: Job }[] }, e: Bindings) {
+  // Queue may hold the only confirmed mapping. Save the whole batch before any upstream reads.
+  for (const { body } of batch.messages) await retain(e, body);
   const token = await installation(e);
   for (const { body: job } of batch.messages) {
     const item = await thread(e, token, job.kind, job.number);
@@ -86,16 +88,8 @@ export async function queue(batch: { messages: readonly { body: Job }[] }, e: Bi
         .bind(job.node, job.node)
         .run();
     }
-    if (!item) {
-      if (job.receipt && job.node && job.actor)
-        await e.DB.prepare(
-          "UPDATE issue_creations SET pending=NULL WHERE actor=? AND request=? AND node=?",
-        )
-          .bind(job.actor, job.receipt.request, job.node)
-          .run();
-      continue;
-    }
-    await repair(e, job, item);
+    await repair(e, job, token, item?.id);
+    if (!item) continue;
     await refresh(e, job.kind, item);
     const post = posts(item).find((p) => p.id === job.node);
     if (post) await notify(e, item, job, post);

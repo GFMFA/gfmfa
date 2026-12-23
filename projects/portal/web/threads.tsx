@@ -1,5 +1,5 @@
 import { ArrowLeft, Check, MessageSquare, Plus, Search } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import Markdown from "react-markdown";
 import { nativeMentions } from "../src/codec.ts";
 import type { Form as Template } from "../src/forms.ts";
@@ -235,7 +235,6 @@ function New({
   options: Options;
 }) {
   const issue = kind === "issues";
-  const submission = useRef<{ payload: string; id: string } | null>(null);
   const [index, select] = useState(() =>
     issue ? options.forms.findIndex((form) => form.type === "Task") : -1,
   );
@@ -279,7 +278,7 @@ function New({
       {header}
       <Form
         key={index}
-        submit={async (data) => {
+        submit={async (data, requestId) => {
           const body = {
             ...Object.fromEntries(data),
             assigned: data.getAll("assigned"),
@@ -288,20 +287,8 @@ function New({
             reference: first === -1 && ref ? ref : undefined,
             values: form?.fields.map((_, i) => data.getAll(`field${i}`)),
           };
-          const payload = JSON.stringify(body);
-          if (issue && submission.current?.payload !== payload)
-            submission.current = { payload, id: crypto.randomUUID() };
-          const result = await api<{ number: number; recoveryRequired?: boolean }>(
-            `/${kind}`,
-            issue ? { ...body, requestId: submission.current?.id } : body,
-          );
+          const result = await api<{ number: number }>(`/${kind}`, { ...body, requestId });
           go(`${kind}/${result.number}`);
-          if (result.recoveryRequired)
-            warn(
-              new Error(
-                `#${result.number} · ${t("Issue created. Ask an admin to verify authorship and assignments.")}`,
-              ),
-            );
         }}
       >
         {first === -1 && ref && <a href={ref}>{ref}</a>}
@@ -561,7 +548,9 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
         )}
         {replying === post.id && (
           <Form
-            submit={async (f) => change({ action: "comment", node: post.id, body: f.get("body") })}
+            submit={async (f, requestId) =>
+              change({ action: "comment", requestId, node: post.id, body: f.get("body") })
+            }
           >
             <Editor people={people} />
             <button type="submit">{t("Reply")}</button>
@@ -628,7 +617,11 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
       {render(item, 0)}
       {item.comments.map((p) => render(p, 1))}
       {!item.poll && (
-        <Form submit={async (f) => change({ action: "comment", body: f.get("body") })}>
+        <Form
+          submit={async (f, requestId) =>
+            change({ action: "comment", requestId, body: f.get("body") })
+          }
+        >
           <Editor people={people} />
           <button className="primary" type="submit">
             {t("Comment")}
