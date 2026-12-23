@@ -8,6 +8,7 @@ export const english = [
   "Body",
   "Category",
   "Check the required fields",
+  "Choose a template",
   "Close issue",
   "Closed",
   "Comment",

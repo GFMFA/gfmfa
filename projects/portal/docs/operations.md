@@ -65,7 +65,7 @@ Accept a run only after the command exits successfully and creates the output fi
 
 | Output | Evidence and test destination |
 | --- | --- |
-| `denied` | Use the sanitized GraphQL response as the source for a repository access denial when adding a query fixture to the [GitHub adapter](../test/network.ts). |
+| `denied` | Remove private identifiers from the recorded GraphQL response before using it for a repository access denial in the [GitHub adapter](../test/network.ts). |
 | `outsiderStatus` | Compare the REST status with the [non-collaborator case](../test/github.worker.test.ts). |
 | `issue` | Check the rendered local mention against the [codec assertions](../test/codec.test.ts). The sample omits comments and redacts HTTPS URLs in rendered HTML. |
 | `upload`, `completion` | Compare the first chunk’s status and range and the final status with the [Drive relay tests](../test/assets.worker.test.ts) and [browser upload fixture](../browser/local.ts). |
@@ -83,4 +83,6 @@ Keep raw evidence private. Share only sanitized results with the tested commit a
 
 ## Roll back a release
 
-If release checks fail, disable `PORTAL_DEPLOY` and compare the deployed Worker version and applied migrations. Restore only a Worker compatible with the live D1 schema. Evaluate writes since the recovery point before any database restore. Verify sign-in and directory access on the restored version.
+If release checks fail, disable `PORTAL_DEPLOY` and compare the deployed Worker version and applied migrations. Restore only a Worker compatible with the live D1 schema. Once the new issue handler has accepted a submission, a rollback must also preserve [request replay](../src/issue-creation.ts) and [receipt processing](../src/refresh.ts). An older Worker can write the migrated table yet consume the only copy of a receipt without restoring authorship. If no previous version supports both, retain the handler and fix the failure in place.
+
+Evaluate writes since the recovery point before any database restore. Verify sign-in and directory access on the restored version. If the affected version accepted issue submissions, verify that retries return the original issue numbers and that Members retain their editing rights.
