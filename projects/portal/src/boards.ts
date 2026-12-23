@@ -101,5 +101,12 @@ projects.post("/status/:number", async (c) => {
     fieldId: view.field.id,
     value: { singleSelectOptionId: data.option },
   });
+  await c.env.EVENTS.send({
+    kind: "issues",
+    number: issue.number,
+    node: issue.id,
+    reason: "state",
+    actor: c.var.member.id,
+  });
   return c.json({});
 });

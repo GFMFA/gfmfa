@@ -41,3 +41,24 @@ test("issue forms enforce required inputs, skip blanks and fail open to free tex
   assert.equal(renderForm(form, [" build ", " "]), "### Goal\n\nbuild");
   assert.throws(() => renderForm({ ...form, fields: [] }, []));
 });
+
+import { nativeMentions } from "../src/codec.ts";
+
+test("mentions respect Markdown code, links, quotes and email addresses", () => {
+  const markdown =
+    "@native, [email](https://example.test/@native) name@native.test `@native`\n> ~~~\n> @native @[u]\n> ~~~";
+  expectMentions();
+  function expectMentions() {
+    const result = nativeMentions(markdown, [{ id: "u", login: "native", name: "Octo" }]);
+    assert.equal(result.body, markdown.replace("@native,", "@Octo,"));
+    assert.deepEqual(result.targets, ["u"]);
+    assert.equal(compose(markdown, [{ id: "u", name: "Octo", login: "native" }]).body, markdown);
+  }
+});
+test("multiline code spans and indented code never send mentions", () => {
+  const code = "`code\n@[u]\ncode`\n\n    @[u]";
+  assert.deepEqual(compose(code, [{ id: "u", name: "Example", login: "writer" }]), {
+    body: code,
+    targets: [],
+  });
+});

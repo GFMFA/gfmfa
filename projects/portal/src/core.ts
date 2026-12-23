@@ -81,10 +81,12 @@ export const catalog = z
   })
   .partial();
 export function messages(e: Bindings) {
+  const parsed = catalog.safeParse(JSON.parse(e.LOCALE || "{}"));
+  if (!parsed.success) throw Error("Invalid locale");
   return {
     signIn: "Sign in",
     invite: "Join Portal",
     code: "Verification code",
-    ...catalog.parse(JSON.parse(e.LOCALE || "{}")),
+    ...parsed.data,
   };
 }

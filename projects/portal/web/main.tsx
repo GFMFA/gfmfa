@@ -42,6 +42,15 @@ function Login() {
   const invite = params.get("invite") ?? "";
   const [email, set] = useState(params.get("email") ?? "");
   const link = params.get("link");
+  const mode = params.get("mode");
+  useEffect(() => {
+    if (!link || !email || mode !== "login") return;
+    history.replaceState(null, "", "/");
+    run(async () => {
+      await api("/auth/verify", { link, email });
+      location.reload();
+    });
+  }, [link, email, mode]);
   return (
     <main className="login">
       <Form

@@ -218,7 +218,7 @@ export function Files({ folder }: { folder?: string }) {
   return (
     <>
       <Heading label="Files">
-        <Upload folder={here?.id} done={refresh} />
+        <Upload folder={here?.id ?? "root"} done={refresh} />
       </Heading>
       <div className="row">
         <a href="#files">{t("Files")}</a>
@@ -262,7 +262,7 @@ export function Files({ folder }: { folder?: string }) {
           </a>
         ))}
       {lib.assets
-        .filter((a) => a.folder_id === (here?.id ?? null))
+        .filter((a) => (here ? a.folder_id === here.id : !a.folder_id || a.folder_id === "root"))
         .map((a) => (
           <article key={a.id}>
             {a.status === "active" ? (
@@ -288,6 +288,7 @@ export function Files({ folder }: { folder?: string }) {
                 <option value="">
                   {t(a.status === "active" ? "No folder" : "Restore to folder")}
                 </option>
+                <option value="root">{t("Files")}</option>
                 {lib.folders.map((f) => (
                   <option key={f.id} value={f.id}>
                     {f.name}

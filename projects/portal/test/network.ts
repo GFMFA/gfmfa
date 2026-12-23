@@ -48,7 +48,7 @@ export async function network() {
   const handler = {
     read: (_query: string): unknown => ({ repository: repo }),
     write: (_query: string): unknown => ({ createIssue: { issue: root } }),
-    extra: (url: string, _init: RequestInit): Response => {
+    extra: (url: string, _init: RequestInit): Response | Promise<Response> => {
       throw Error(url);
     },
   };

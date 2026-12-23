@@ -149,7 +149,7 @@ export type Person = {
 export type Directory = {
   members: Person[];
   groups: { id: string; name: string; slug: string }[];
-  roster: { team: string; member: string; rank: string }[];
+  roster: { group_id: string; member: string; rank: string }[];
 };
 export function Avatar({ person }: { person: Partial<Person> }) {
   const url = person.sync_avatar

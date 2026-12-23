@@ -1,4 +1,4 @@
-import { assets, strip } from "./codec.ts";
+import { assets, nativeMentions, strip } from "./codec.ts";
 import { type Bindings, send } from "./core.ts";
 import type { Job } from "./events.ts";
 import { installation } from "./github.ts";
@@ -26,11 +26,11 @@ export async function refresh(e: Bindings, kind: Kind, item: Root) {
   }
   await e.DB.batch(statements);
 }
-type Recipient = { id: string; email: string; github: string; login: string };
+type Recipient = { name: string; id: string; email: string; github: string; login: string };
 async function notify(e: Bindings, item: Root, job: Job, post: Post) {
   const members = (
     await e.DB.prepare(
-      "SELECT id,email,github,login FROM members LEFT JOIN identities ON member=id WHERE status='active' AND coalesce(notify,coalesce(access,'none')='none')=1",
+      "SELECT id,name,email,github,login FROM members LEFT JOIN identities ON member=id WHERE status='active' AND coalesce(notify,coalesce(access,'none')='none')=1",
     ).all<Recipient>()
   ).results;
   const authors = (
@@ -47,13 +47,14 @@ async function notify(e: Bindings, item: Root, job: Job, post: Post) {
     targets.add(owner(parent ?? item) ?? "");
   if (["closed", "reopened", "state"].includes(job.reason)) targets.add(owner(item) ?? "");
   const body = strip(post.body).body;
-  const mentions = new Set(Array.from(body.matchAll(/(?:^|\s)@([\w-]+)/g), (m) => m[1]));
+  const mentions = new Set(nativeMentions(body, members).targets);
   for (const m of members) {
+    if (job.reason === "created" && m.id === owner(post)) continue;
     if (m.id === job.actor || (job.sender && m.github === job.sender)) continue;
     if (
       !targets.has(m.id) &&
-      !(job.assignee && job.assignee === m.github) &&
-      !(["created", "opened", "edited"].includes(job.reason) && mentions.has(m.login))
+      !(job.reason === "assigned" && job.assignee && job.assignee === m.github) &&
+      !(["created", "opened", "edited"].includes(job.reason) && mentions.has(m.id))
     )
       continue;
     const locked = await e.DB.prepare("INSERT OR IGNORE INTO unread VALUES(?,?)")
@@ -80,7 +81,7 @@ export async function queue(batch: { messages: readonly { body: Job }[] }, e: Bi
     if (
       job.reason === "deleted" &&
       job.node &&
-      !item?.comments.nodes.some((p) => p.id === job.node)
+      (!item || !posts(item).some((p) => p.id === job.node))
     ) {
       await e.DB.prepare(
         "DELETE FROM refs WHERE node=? OR node IN (SELECT node FROM sidecars WHERE root=?)",
