@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { gitText, runPnpmAsync } from "../lib/git.ts";
 import { runPrePush } from "../lib/pre-push.ts";
@@ -107,4 +108,36 @@ describe("verify project discovery and pre-push", () => {
     const res = await runPnpmAsync(["--version", "&", "echo", "injected-command"]);
     assert.equal(res.stdout.includes("injected-command"), false);
   });
+});
+it("scopes local verification to staged and untracked projects but checks all on shared edits", () => {
+  const dir = initTempRepo("guard-");
+  try {
+    for (const name of ["one", "two", "three"]) {
+      const path = join(dir, "projects", name);
+      mkdirSync(path, { recursive: true });
+      writeFileSync(
+        join(path, "verify.json"),
+        JSON.stringify({ command: [process.execPath, "-e", "process.exit(1)"] }),
+      );
+    }
+    gitText(["add", "."], { cwd: dir });
+    gitText(["commit", "-m", "test: fixtures"], { cwd: dir });
+    writeFileSync(join(dir, "projects/one/file"), "a");
+    gitText(["add", "."], { cwd: dir });
+    writeFileSync(join(dir, "projects/two/file"), "b");
+    const verify = (...args: string[]) =>
+      spawnSync(process.execPath, [resolve("tools/repo.ts"), "verify", ...args], {
+        cwd: dir,
+        encoding: "utf8",
+      }).stderr;
+    const output = verify();
+    assert.match(output, /projects\/one failed/);
+    assert.match(output, /projects\/two failed/);
+    assert.doesNotMatch(output, /projects\/three failed/);
+    assert.match(verify("--all"), /projects\/three failed/);
+    writeFileSync(join(dir, "shared"), "x");
+    assert.match(verify(), /projects\/three failed/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

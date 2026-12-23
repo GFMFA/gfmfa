@@ -65,7 +65,7 @@ export function checkUpdatesMatchHead(repoRoot: string, updates: readonly PushUp
 export async function runPrePush(
   repoRoot: string,
   stdinRaw?: string,
-  verifyFn: (root: string) => Promise<void> = runVerify,
+  verifyFn: typeof runVerify = runVerify,
 ): Promise<number> {
   const input = stdinRaw ?? readFileSync(0, "utf8");
   const updates = parsePrePushStdin(input);
@@ -73,6 +73,10 @@ export async function runPrePush(
     return 0;
   }
   checkCleanWorkingTree(repoRoot);
-  await verifyFn(repoRoot);
+  const bases = updates.filter((u) => u.localSha !== ZERO_SHA).map((u) => u.remoteSha);
+  await verifyFn(
+    repoRoot,
+    bases.every((base) => /^[0-9a-f]{40}$/.test(base) && base !== ZERO_SHA) ? bases : "all",
+  );
   return 0;
 }

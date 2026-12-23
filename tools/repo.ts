@@ -9,7 +9,8 @@ async function main(argv: readonly string[]): Promise<number> {
   const [command, ...rest] = argv;
   switch (command) {
     case "verify":
-      await runVerify(findRepoRoot());
+      if (rest.length && rest.join(" ") !== "--all") throw new RepoError("usage: verify [--all]");
+      await runVerify(findRepoRoot(), rest.length ? "all" : "local");
       return 0;
     case "test":
       await runTests(findRepoRoot());

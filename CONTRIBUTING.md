@@ -9,8 +9,8 @@
 
 ## Verification
 
-- **Local check**: run `pnpm run verify` to run repository static checks and tests. The `pre-push` hook enforces a clean working tree matching `HEAD` and runs `pnpm run verify`.
-- **CI**: GitHub Actions runs `pnpm run verify` on pull requests and pushes to `main`, and runs PR validation on pull requests.
+- **Local check**: run `pnpm run verify` to check structure and formatting globally and typecheck and test projects changed since HEAD (including untracked files). Shared changes, workspace dependencies, unknown baselines and clean trees run everything. Use `pnpm run verify:all` to force full verification. The `pre-push` hook enforces a clean working tree matching `HEAD` and checks changes from each remote tip to HEAD.
+- **CI**: GitHub Actions runs `pnpm run verify:all` on pull requests and pushes to `main`, and runs PR validation on pull requests.
 
 ## Issues and pull requests
 

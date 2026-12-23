@@ -9,6 +9,7 @@
   },
   "scripts": {
     "prepare": "git config core.hooksPath .githooks",
+    "verify:all": "node tools/repo.ts verify --all",
     "verify": "node tools/repo.ts verify",
     "test": "node tools/repo.ts test",
     "repo": "node tools/repo.ts"
