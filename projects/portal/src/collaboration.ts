@@ -152,7 +152,7 @@ async function save(
 ) {
   await sql(
     c,
-    "INSERT INTO sidecars VALUES(?,?,?,?,?,?,?) ON CONFLICT(node) DO UPDATE SET author=coalesce(sidecars.author,excluded.author),local=excluded.local,targets=excluded.targets",
+    "INSERT INTO sidecars(node,root,kind,number,author,local,targets) VALUES(?,?,?,?,?,?,?) ON CONFLICT(node) DO UPDATE SET author=coalesce(sidecars.author,excluded.author),local=excluded.local,targets=excluded.targets",
     node,
     item.id,
     kind,
