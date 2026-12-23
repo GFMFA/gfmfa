@@ -59,7 +59,7 @@ if (mode === "ci") {
       "Configure the Worker domain. Verify a dedicated sending subdomain with Cloudflare Email Sending. Set FROM, SENDER, ORIGIN and the initial admin OWNER.",
       "Install a GitHub App on the private repository only. Grant read-only metadata and contents, read/write discussions, issues and organization projects. Enable expiring user tokens. Use ORIGIN/callback and ORIGIN/webhook. Subscribe to discussion, discussion comment, issues and issue comment events.",
       "Configure Google OAuth in Production. Use offline drive.file access and create the dedicated root with that client. Keep the refresh token private.",
-      `Prepare a private JSON file outside the checkout. See docs/operations.md under Private configuration for required and optional values. Supported string fields are ${Object.keys(shape.shape).join(", ")}. Use separate random KEY and WEBHOOK values. APP_KEY accepts the downloaded RSA PEM. LOCALE is a JSON string.`,
+      `Prepare a private JSON file outside the checkout. See docs/operations.md under Private configuration for required and optional values. Supported string fields are ${Object.keys(shape.shape).join(", ")}.`,
     ];
     for (const step of steps) await terminal.question(`${step}\nPress Enter when ready. `);
     const path = await terminal.question(
