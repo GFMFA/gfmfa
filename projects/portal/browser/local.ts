@@ -64,9 +64,11 @@ globalThis.fetch = async (input, init) => {
   if (url.startsWith("https://private-user-images.githubusercontent.com/"))
     return new Response("ok");
   if (url.endsWith("ISSUE_TEMPLATE"))
-    return Response.json(["Bug", "Feature"].map((name) => ({ type: "file", name: `${name}.yml` })));
+    return Response.json(
+      ["Bug", "Feature", "Task"].map((name) => ({ type: "file", name: `${name}.yml` })),
+    );
   if (url.endsWith(".yml")) {
-    const type = url.includes("Bug") ? "Bug" : "Feature";
+    const type = url.split("/").at(-1)?.slice(0, -4);
     return new Response(
       `name: ${type}\ntype: ${type}\nbody:\n  - type: textarea\n    attributes: {label: Body}\n    validations: {required: true}`,
     );
