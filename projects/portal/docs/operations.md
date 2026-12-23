@@ -29,11 +29,16 @@ Use string values throughout. The [validator](../operator.ts) owns the field con
 
 ## Deploy the sandbox
 
-Set `SANDBOX_CONFIG` to the absolute path of the validated sandbox file. Confirm the account, Worker, database and file all refer to the sandbox. Run each command only after its predecessor succeeds. Stop after the dry run and confirm the preview lists the sandbox D1, Queue, email and secret bindings before applying migrations.
+Set `SANDBOX_CONFIG` to the absolute path of the validated sandbox file. Confirm the account, Worker, database and file all refer to the sandbox. Build the sandbox and preview the deployment. Continue only if both commands succeed.
 
 ```powershell
 pnpm exec cf build
 pnpm exec cf deploy --prebuilt --dry-run --secrets-file "$env:SANDBOX_CONFIG"
+```
+
+Check the preview against the sandbox D1, Queue, email and secret bindings. Apply migrations to that database. Deploy only after all migrations succeed.
+
+```powershell
 pnpm exec cf d1 migrations apply "$env:PORTAL_DB"
 pnpm exec cf deploy --prebuilt --secrets-file "$env:SANDBOX_CONFIG"
 ```
@@ -73,3 +78,18 @@ Keep raw evidence private. Share only sanitized results with the tested commit a
 2. Review [pending migrations](../migrations) against the live schema. Record a D1 recovery point and verify both the live Worker and its replacement can use the migrated schema. For a first deployment, check the candidate against a fresh database. For upgrades, compare [migration 0007](../migrations/0007_issue_creations.sql) with the live Node Sidecar inserts. Adding a column breaks positional inserts that omit a column list. Deploy a compatible writer before applying this migration to an older installation.
 3. Set the Actions variable `PORTAL_DEPLOY` to `true` when the candidate is ready. While enabled, every push to `main` that passes the `verify` and `browser` jobs can deploy. The workflow does not check the sandbox commit. For a single release, isolate the candidate push and disable the variable once its [deployment job](../../../.github/workflows/verify.yml) starts. Check the deployed commit against the accepted candidate and confirm the build, migrations and deployment each succeed. Open the production origin and check sign-in and authenticated directory access. Remove temporary copies of secrets after verifying secure storage.
 4. If release checks fail, disable `PORTAL_DEPLOY` and compare the deployed Worker version and applied migrations. Restore only a Worker compatible with the live D1 schema. Evaluate writes since the recovery point before any database restore.
+
+## Investigate an issue submission
+
+Start with the Member and the original submission. Check the issue number in GitHub if Portal returned one. The [creation handler](../src/issue-creation.ts) records the result separately from the Node Sidecar. Use the [fault tests](../test/issue-create.worker.test.ts) to reproduce failures without creating live issues.
+
+| Observation | Next check |
+| --- | --- |
+| The browser lost the response | Resubmit unchanged input in the same open form. If D1 holds the result, Portal returns the original number. Editing the input between submissions or opening a new form generates a new request ID. |
+| Portal returns HTTP 409 for a repeated request | Check whether the same Member reused the ID with different input or the reservation still lacks a confirmed node. Check GitHub before starting a new submission. |
+| GitHub rejects the write | Check the [gateway’s rejection classification](../src/github.ts). A definite rejection releases the reservation. An ambiguous outcome keeps it reserved. |
+| GitHub has the issue but the Member cannot edit it | Check the [Queue consumer](../src/refresh.ts) for recovery from the creation message or stored receipt. Verify the original Member can edit and later assignments remain intact. |
+| Queue delivery fails after D1 saves the receipt | Check the next [scheduled retry](../src/reconcile.ts) and verify delivery for the original issue number. |
+| Portal requests an admin check | Neither D1 nor Queue confirmed retention of the mapping. Establish the author and assignments independently of the editable issue body. Preserve the existing issue while investigating. |
+
+Clients outside the browser must reuse the same request ID and input to replay a submission. Each request that omits the ID starts a separate operation.
