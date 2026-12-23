@@ -1,0 +1,89 @@
+name: Portal
+
+on:
+  push:
+    branches: [main]
+    paths: &portal-paths
+      - projects/portal/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - tsconfig.json
+      - .github/workflows/portal.yml
+  pull_request:
+    types: [opened, reopened, synchronize]
+    paths: *portal-paths
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  portal-verify:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec tsc --noEmit -p projects/portal/tsconfig.json
+      - run: pnpm --dir projects/portal test
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir projects/portal exec playwright install --with-deps chromium --only-shell
+      - run: pnpm --dir projects/portal run browser
+      - run: pnpm --dir projects/portal exec cf build
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PORTAL_DEPLOY == 'true'
+    needs: [portal-verify, browser]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency: portal-production
+    defaults:
+      run:
+        working-directory: projects/portal
+    env:
+      PORTAL_WORKER: ${{ vars.PORTAL_WORKER }}
+      PORTAL_DB: ${{ secrets.PORTAL_DB }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+        working-directory: .
+      - run: |
+          test -n "$PORTAL_DB"
+          test -n "$PORTAL_WORKER"
+          node operator.ts ci "$RUNNER_TEMP/portal.json"
+        env:
+          PORTAL_CONFIG: ${{ secrets.PORTAL_CONFIG }}
+      - run: pnpm exec cf build
+      - run: |
+          pnpm exec cf d1 migrations apply "$PORTAL_DB"
+          pnpm exec cf deploy --prebuilt --secrets-file "$RUNNER_TEMP/portal.json"
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      - if: always()
+        run: rm -f "$RUNNER_TEMP/portal.json"
