@@ -12,7 +12,7 @@
 - **Local edits** — Run `pnpm run verify`. Text budgets, import boundaries, Markdown links and Biome checks cover the repository. Typechecks and tests cover projects with staged, unstaged or untracked changes relative to `HEAD`.
 - **Full verification** — Run `pnpm run verify:all` to include repository tooling and every project. Local verification takes this path when any change falls outside a project, the baseline is unavailable, the diff is empty or a project declares a workspace dependency.
 - **Push** — For each ref update that publishes a commit, the [pre-push hook](tools/lib/pre-push.ts) requires a clean tree and the checked-out `HEAD` as the new tip. It checks the union of changes from the previous remote tips to `HEAD`. A new branch triggers full verification. Deletion-only pushes skip verification.
-- **CI** — The [verification workflow](.github/workflows/verify.yml) runs full verification, the Portal browser suite and a Cloudflare build on pull requests and pushes to `main`. Pull requests also run title, body and issue checks. For live provider acceptance and production release conditions, follow the [Portal operator guide](projects/portal/docs/operations.md).
+- **CI** — The [verification workflow](.github/workflows/verify.yml) runs full verification, the Portal browser suite and a Cloudflare build on pull requests and pushes to `main`. For pull request validation and the draft exemption, see [Issues and pull requests](#issues-and-pull-requests). For live provider acceptance and production release conditions, follow the [Portal operator guide](projects/portal/docs/operations.md).
 
 ## Issues and pull requests
 

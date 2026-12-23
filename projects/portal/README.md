@@ -4,7 +4,8 @@ Portal lets Members collaborate on GitHub discussions, issues and project boards
 
 - **Domain language** — Read the [glossary](GLOSSARY.md) before changing identity, collaboration or file behavior.
 - **Issue creation** — Read the [authorship and retry decision](docs/adr/0001-issue-creation.md) before changing how Portal confirms a GitHub write or restores editing rights.
-- **Operations** — Follow the [operator guide](docs/operations.md) to provision an environment, collect live acceptance evidence, deploy or roll back.
+- **Operations** — Follow the [operator guide](docs/operations.md) to provision, deploy or roll back an environment.
+- **Acceptance** — Collect [live evidence](docs/operations.md#acceptance-evidence) for initial setup, the first integrated deployment and provider fixture updates.
 
 ## Local verification
 

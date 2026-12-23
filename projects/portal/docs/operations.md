@@ -16,9 +16,9 @@ Use string values throughout. The [validator](../operator.ts) owns the field con
 | --- | --- |
 | `ORIGIN`, `OWNER` | The exact HTTPS origin without a trailing slash and the email address of the first admin. |
 | `FROM`, `SENDER` | An address on the verified sending subdomain and its display name. |
-| `REPO`, `INSTALLATION` | The private repository in `owner/name` form and its GitHub App installation ID. |
+| `REPO`, `INSTALLATION` | The organization’s private repository and its GitHub App installation ID. Copy GitHub’s `full_name` exactly, including case. [Boards](../src/boards.ts) query the organization and [webhooks](../src/events.ts) compare the full name. |
 | `CLIENT`, `CLIENT_SECRET`, `APP_KEY` | The GitHub App client ID, client secret and RSA private key in PEM format. |
-| `KEY`, `WEBHOOK` | Two independently generated random secrets. Use `WEBHOOK` for GitHub delivery verification. Back up `KEY` before onboarding Members. Replacing it invalidates sessions and prevents decryption of existing External Identity tokens. |
+| `KEY`, `WEBHOOK` | Two independently generated random secrets. Set the GitHub App webhook secret to the exact `WEBHOOK` value. Back up `KEY` and keep it stable across deployments. Changing it invalidates existing sessions, unused Invites, pending email and GitHub verifications and stored Issue request fingerprints. Existing External Identity tokens also require the original key for decryption. |
 | `DRIVE_CLIENT`, `DRIVE_SECRET`, `DRIVE_REFRESH`, `DRIVE_ROOT` | The Google OAuth client ID and secret, offline refresh token and ID of the dedicated root Folder created through the same application. |
 
 | Optional field | Meaning |
@@ -38,11 +38,11 @@ pnpm exec cf d1 migrations apply "$env:PORTAL_DB"
 pnpm exec cf deploy --prebuilt --secrets-file "$env:SANDBOX_CONFIG"
 ```
 
-After deployment, open `ORIGIN` and verify that the sign-in form appears. Activate the first admin with `OWNER`, a verification code, a nickname and a real name. Confirm that the Member directory opens.
+After deployment, open `ORIGIN` and verify that the sign-in form appears. Activate the first admin with `OWNER`, a verification code, a nickname and a real name. Select **Members** and verify the new admin’s real name and nickname.
 
 ## Acceptance evidence
 
-Use the [live probe](../probe.ts) for initial provisioning, the first integrated deployment and fixture refreshes. Keep the sandbox configuration from the deployment step. Set these additional environment variables for the probe.
+Keep `SANDBOX_CONFIG` set to the file used for deployment. Set these additional environment variables before running the [live probe](../probe.ts).
 
 | Variable | Required value |
 | --- | --- |
@@ -51,13 +51,25 @@ Use the [live probe](../probe.ts) for initial provisioning, the first integrated
 | `ATTACHMENT_ISSUE` | The number of a dedicated sandbox issue. Paste a private image into its body and include the literal text `＠local` with a fullwidth at sign. Keep the body free of GitHub user mentions. |
 | `PROBE_OUTPUT` | An unused path in a private directory outside the checkout. |
 
-Run `pnpm run probe`. Confirm receipt only after checking the six-digit subject code and the sign-in link in the sandbox inbox. The probe writes a test file to Drive and moves it to trash. It polls the first attachment URL for expiry for up to 20 minutes.
+Wait at least 60 seconds after the last sign-in request for `OWNER` before running `pnpm run probe`. The [sign-in handler](../src/auth.ts) can return HTTP 200 without sending mail during this interval.
 
-Accept the run only if it exits successfully and creates the output file. Check the recorded access denial, rendered mention, resumable upload response, completed upload, email request and refreshed attachment. Compare the relevant payloads with the [Worker network fixture](../test/network.ts), [Drive fixture](../test/assets.worker.test.ts), [mail fixture](../test/fixture.ts) and [browser provider responses](../browser/local.ts) before updating tests. Keep raw evidence private. Share only sanitized results with the tested commit and run date.
+The probe writes a test file to Drive and moves it to trash. When it requests email verification, use only a new message delivered to `OWNER` for this run. Check its six-digit subject code and sign-in link before typing `received`. If no new message arrives, end the probe and investigate delivery. The probe then polls the original attachment URL for expiry for up to 20 minutes.
+
+Accept a run only after the command exits successfully and creates the output file. For fixture updates, match each field to the behavior it establishes.
+
+| Output | Evidence and test destination |
+| --- | --- |
+| `denied`, `outsiderStatus` | Compare the GraphQL error response with the [GitHub adapter](../test/network.ts) and the REST status with the [non-collaborator case](../test/github.worker.test.ts). |
+| `issue` | Check the rendered local mention against the [codec assertions](../test/codec.test.ts). The sample omits comments and redacts HTTPS URLs in rendered HTML. |
+| `upload`, `completion` | Compare the first chunk’s status and range and the final status with the [Drive relay tests](../test/assets.worker.test.ts) and [browser upload fixture](../browser/local.ts). |
+| `email` | This is the request status. The inbox check establishes delivery. Compare subject and link expectations with the [sign-in tests](../test/auth.worker.test.ts). |
+| `refreshed` | The probe verifies access, expiry and renewed access. The file stores the pass flag. Check the [attachment proxy tests](../test/assets.worker.test.ts) when changing this behavior. |
+
+Keep raw evidence private. Share only sanitized results with the tested commit and run date.
 
 ## Release to production
 
-1. Keep `PORTAL_DEPLOY` disabled until sandbox acceptance passes for the release candidate. Repeat provisioning with production resources. Set the Actions secrets `PORTAL_CONFIG`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `PORTAL_DB`. Use the contents of the validated production file for `PORTAL_CONFIG`. Set the Actions variable `PORTAL_WORKER` to the production Worker name.
-2. Review [pending migrations](../migrations) against the live schema. Record a D1 recovery point and verify the current and replacement Workers can both use the migrated schema. If either cannot, arrange a compatible rollout before enabling deployment.
-3. Set the Actions variable `PORTAL_DEPLOY` to `true`. On the next push to `main`, inspect the [deployment job](../../../.github/workflows/verify.yml). Confirm the build, migrations and deployment each succeed. Open the production origin and check sign-in and authenticated directory access. Remove temporary copies of secrets after verifying secure storage.
+1. Keep `PORTAL_DEPLOY` disabled until the first release candidate passes sandbox acceptance. Repeat provisioning with production resources. Set the Actions secrets `PORTAL_CONFIG`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `PORTAL_DB`. Use the contents of the validated production file for `PORTAL_CONFIG`. Set the Actions variable `PORTAL_WORKER` to the production Worker name.
+2. Review [pending migrations](../migrations) against the live schema. Record a D1 recovery point and verify both the live Worker and its replacement can use the migrated schema. For a first deployment, check the candidate against a fresh database. For upgrades, compare [migration 0007](../migrations/0007_issue_creations.sql) with the live Node Sidecar inserts. Adding a column breaks positional inserts that omit a column list. Deploy a compatible writer before applying this migration to an older installation.
+3. Set the Actions variable `PORTAL_DEPLOY` to `true` when the candidate is ready. While enabled, every push to `main` that passes the `verify` and `browser` jobs can deploy. The workflow does not check the sandbox commit. For a single release, isolate the candidate push and disable the variable once its [deployment job](../../../.github/workflows/verify.yml) starts. Check the deployed commit against the accepted candidate and confirm the build, migrations and deployment each succeed. Open the production origin and check sign-in and authenticated directory access. Remove temporary copies of secrets after verifying secure storage.
 4. If release checks fail, disable `PORTAL_DEPLOY` and compare the deployed Worker version and applied migrations. Restore only a Worker compatible with the live D1 schema. Evaluate writes since the recovery point before any database restore.

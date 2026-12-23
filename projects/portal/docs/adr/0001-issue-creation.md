@@ -16,11 +16,12 @@ The [creation handler](../../src/issue-creation.ts) reserves a request ID for on
 
 | Observed outcome | Portal behavior |
 | --- | --- |
-| The same Member repeats a confirmed request with unchanged input | Portal returns the recorded Issue without calling GitHub again. |
-| The request is still pending or the same key carries different input | Portal returns HTTP 409. Check GitHub before starting a new submission. |
-| GitHub explicitly rejects the mutation | Portal releases the reservation for a retry. An interrupted response leaves the outcome unknown and the reservation in place. |
+| D1 holds the Issue number and the same Member repeats the request ID with unchanged input | Portal returns the recorded Issue without calling GitHub again. |
+| D1 holds a reservation without a node ID, or the same Member reuses the ID with different input | Portal returns HTTP 409. Check GitHub before starting a new submission. |
+| The [GitHub gateway](../../src/github.ts) reports a definite mutation rejection | Portal releases the reservation for a retry. An interrupted response leaves the outcome unknown and the reservation in place. |
+| GitHub confirms creation but the D1 receipt write fails | The Member receives the Issue number. Until the trusted Queue message restores the receipt, replay returns HTTP 409. |
 | The initial Node Sidecar write fails | The [Queue consumer](../../src/refresh.ts) can repair the mapping from a trusted creation message or a stored receipt. Later edits and assignments take precedence over the original metadata. |
 | Queue delivery fails after the receipt is stored | The [scheduled handler](../../src/reconcile.ts) retries pending deliveries. |
 | Neither D1 nor Queue retains the confirmed mapping | Portal shows the Issue number and requests an admin check. Verify authorship and assignments independently before granting access. |
 
-A new form, a changed submission or a caller that omits the request ID starts a separate operation. A Worker interruption between the upstream commit and durable confirmation can require manual investigation. Use the [fault tests](../../test/issue-create.worker.test.ts) when changing the recovery boundary.
+The browser generates a fresh ID when a Member opens a new form or changes the input between submissions. Portal assigns an independent ID to every request that omits one. A Worker interruption between the upstream commit and durable confirmation can require manual investigation. Use the [fault tests](../../test/issue-create.worker.test.ts) when changing the recovery boundary.
