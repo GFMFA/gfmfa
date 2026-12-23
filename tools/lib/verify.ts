@@ -16,6 +16,7 @@ import { checkMarkdownLinks } from "./markdown-links.ts";
 import { checkTextBudgets } from "./text-budget.ts";
 
 export interface VerifyTask {
+  project?: string;
   label: string;
   run: () => Promise<CommandResult>;
 }
@@ -135,6 +136,7 @@ export function discoverTestTasks(repoRoot: string): VerifyTask[] {
     if (existsSync(verifyManifest)) {
       const command = readVerifyManifestCommand(name, verifyManifest);
       tasks.push({
+        project: name,
         label: `projects/${name}`,
         run: () => runProjectCommand(command, projectDir),
       });
@@ -144,6 +146,7 @@ export function discoverTestTasks(repoRoot: string): VerifyTask[] {
     const pkgPath = join(projectDir, "package.json");
     if (existsSync(pkgPath) && hasPackageTestScript(name, pkgPath)) {
       tasks.push({
+        project: name,
         label: `projects/${name}`,
         run: () =>
           runPnpmAsync(["--dir", projectDir, "test"], { cwd: repoRoot, env: stripGitEnv() }),
@@ -241,7 +244,9 @@ export async function runVerify(repoRoot: string, baseline: Baseline = "local"):
 
   const allFailures = await runTasksConcurrently([
     ...staticTasks,
-    ...discoverTestTasks(repoRoot).filter((task) => !scope || scope.has(task.label.split("/")[1])),
+    ...discoverTestTasks(repoRoot).filter(
+      (task) => !scope || (task.project && scope.has(task.project)),
+    ),
   ]);
   if (allFailures.length > 0) {
     throw new RepoError(allFailures.join("\n\n"));
