@@ -5,14 +5,18 @@
 - **Repo tooling**: `tools/` owns repository-wide verification, Git hooks, and GitHub workflow scripts, independent of every project under `projects/`.
 - **Projects**: each project lives self-contained under `projects/<name>/`.
   - **TypeScript and JavaScript projects**: add `package.json` declaring every direct dependency explicitly, use `workspace:*` for sibling packages, add `tsconfig.json` for typecheck coverage and `scripts.test` or `verify.json` for tests, run `pnpm install` to update `pnpm-lock.yaml`, and verify with `pnpm run verify`.
-  - **Non-Node projects**: omit `package.json`, manage project-local tooling inside the project directory, add `verify.json` defining a `command` argv array executed inside `projects/<name>/`, and wire any required CI setup into `.github/workflows/verify.yml`.
+  - **Non-Node projects**: omit `package.json` and manage tooling inside the project. Define a `command` argument array in `verify.json` that runs from `projects/<name>/` on the standard CI runner. Put checks that need extra setup in the project workflow.
 
 ## Verification
 
 - **Local edits** — Run `pnpm run verify`. Text budgets, import boundaries, Markdown links and Biome checks cover the repository. Typechecks and tests cover projects with staged, unstaged or untracked changes relative to `HEAD`.
 - **Full verification** — Run `pnpm run verify:all` to include repository tooling and every project. Local verification takes this path when a change falls outside a project, the baseline is unavailable, the diff is empty or a project declares a workspace dependency.
 - **Push** — The [pre-push hook](tools/lib/pre-push.ts) requires a clean tree and the checked-out `HEAD` as the new tip of every ref that publishes a commit. It checks the union of changes from the previous remote tips to `HEAD`. New branches trigger full verification. Deletion-only pushes skip verification.
-- **CI** — The [verification workflow](.github/workflows/verify.yml) runs full verification, the Portal browser suite and a Cloudflare build on pull requests and pushes to `main`. For pull request validation and the draft exemption, see [Issues and pull requests](#issues-and-pull-requests). For live provider checks and production release conditions, follow the [Portal operator guide](projects/portal/docs/operations.md).
+
+### Continuous integration
+
+- **Repository gates** — Both required checks run when you open a PR, reopen it or push to its branch. [`pull-request`](.github/workflows/pull-request.yml) validates [PR metadata](#issues-and-pull-requests) and [`verify`](.github/workflows/verify.yml) runs `pnpm run verify:all`. Editing PR metadata or marking a PR ready for review reruns only `pull-request`. Every push to `main` runs `verify`.
+- **Project workflows** — Scope specialized checks and deployments to changes in the project, its shared inputs or its workflow file. Gate deployment on checks in the same workflow. The [Portal workflow](.github/workflows/portal.yml) runs browser tests and builds the production bundle. See the [Portal operator guide](projects/portal/docs/operations.md) for live checks and release conditions.
 
 ## Issues and pull requests
 
