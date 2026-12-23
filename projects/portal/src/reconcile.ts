@@ -2,6 +2,7 @@ import { assets } from "./codec.ts";
 import { type Bindings, id, now } from "./core.ts";
 import { drive, files } from "./drive.ts";
 import { installation } from "./github.ts";
+import { retryIssues } from "./issue-creation.ts";
 import { posts } from "./refresh.ts";
 import { type Kind, list, thread } from "./upstream.ts";
 
@@ -81,6 +82,7 @@ async function recover(e: Bindings) {
   }
 }
 export async function scheduled(_controller: unknown, e: Bindings) {
+  await retryIssues(e);
   const run = id();
   const token = await installation(e);
   const version = await e.DB.prepare("SELECT version FROM revisions WHERE id=1").first<number>(

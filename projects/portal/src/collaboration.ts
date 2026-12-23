@@ -1,10 +1,10 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { assets, attribute, compose, strip } from "./codec.ts";
-import { type C, deny, type Portal, sql, title } from "./core.ts";
+import { type C, deny, hash, type Portal, sql, title } from "./core.ts";
 import { renderForm } from "./forms.ts";
 import { direct, installation, mutate, recipient } from "./github.ts";
-import { links } from "./refresh.ts";
+import { createIssue, links, replay } from "./issue-creation.ts";
 import { type Kind, list, type Post, type Root, taxonomy, templates, thread } from "./upstream.ts";
 
 type Actor = {
@@ -96,6 +96,7 @@ collaboration.get(`${route}/:number`, async (c) => {
 });
 const assignments = z.array(z.uuid()).max(10).default([]);
 const create = z.object({
+  requestId: z.uuid().optional(),
   title,
   body: z.string().trim().max(60000).default(""),
   type: title.optional(),
@@ -194,6 +195,11 @@ async function issueInput(c: C, app: string, input: z.infer<typeof create>) {
 collaboration.post(route, async (c) => {
   const kind = kindOf(c);
   const input = create.parse(await c.req.json());
+  const fingerprint = kind === "issues" ? await hash(c.env, JSON.stringify(input)) : "";
+  if (kind === "issues" && input.requestId) {
+    const previous = await replay(c, input.requestId, fingerprint);
+    if (previous) return c.json(previous);
+  }
   const app = await installation(c.env);
   const repo = await taxonomy(c.env, app);
   if (kind === "issues") await issueInput(c, app, input);
@@ -215,14 +221,21 @@ collaboration.post(route, async (c) => {
   if (kind === "issues") {
     const type = repo.issueTypes.nodes.find((t) => t.name === (input.type ?? "Task"));
     if (!type) deny(400);
-    item = (
-      await mutate<{ issue: Created }>(
+    return c.json(
+      await createIssue(
+        c,
         token ?? app,
-        "createIssue",
         { ...base, issueTypeId: type.id, labelIds, assigneeIds },
-        "issue{id number}",
-      )
-    ).issue;
+        {
+          requestId: input.requestId,
+          fingerprint,
+          proxy: !token,
+          local: local.map((p) => p.id),
+          mentions: content.targets,
+          assigned: input.assigned,
+        },
+      ),
+    );
   } else {
     const category = repo.discussionCategories.nodes.find((t) => t.id === input.category);
     if (!category || category.slug === "polls") deny(400);
@@ -235,18 +248,7 @@ collaboration.post(route, async (c) => {
       )
     ).discussion;
   }
-  await save(
-    c,
-    kind,
-    item,
-    item.id,
-    !token,
-    local,
-    content.targets,
-    body,
-    "create",
-    kind === "issues" ? input.assigned : [],
-  );
+  await save(c, kind, item, item.id, !token, local, content.targets, body, "create", []);
   if (kind === "discussions" && labelIds.length)
     await mutate(token ?? app, "addLabelsToLabelable", { labelableId: item.id, labelIds });
   return c.json(item);

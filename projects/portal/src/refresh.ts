@@ -1,16 +1,13 @@
-import { assets, nativeMentions, strip } from "./codec.ts";
+import { nativeMentions, strip } from "./codec.ts";
 import { type Bindings, send } from "./core.ts";
 import type { Job } from "./events.ts";
 import { installation } from "./github.ts";
+import { links, repair } from "./issue-creation.ts";
 import { type Kind, type Post, type Root, thread } from "./upstream.ts";
 export function posts(item: Root) {
   return [item, ...item.comments.nodes.flatMap((p) => [p, ...(p.replies?.nodes ?? [])])];
 }
-export function links(e: Bindings, node: string, body: string) {
-  return e.DB.prepare(
-    "INSERT OR IGNORE INTO refs SELECT ?,id FROM assets WHERE id IN (SELECT value FROM json_each(?)) AND status='active'",
-  ).bind(node, JSON.stringify(assets(body, e.ORIGIN)));
-}
+
 export async function refresh(e: Bindings, kind: Kind, item: Root) {
   const statements = [];
   for (const post of posts(item)) {
@@ -90,6 +87,7 @@ export async function queue(batch: { messages: readonly { body: Job }[] }, e: Bi
         .run();
     }
     if (!item) continue;
+    await repair(e, job, item);
     await refresh(e, job.kind, item);
     const post = posts(item).find((p) => p.id === job.node);
     if (post) await notify(e, item, job, post);

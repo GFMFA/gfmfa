@@ -7,7 +7,7 @@ export type Job = {
   reason: string;
   actor?: string;
   targets?: string[];
-  parent?: string;
+  receipt?: import("./issue-creation.ts").Receipt;
   assignee?: string;
   sender?: string;
 };

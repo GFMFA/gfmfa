@@ -42,7 +42,22 @@ test("admission, responsive navigation and discussion handoff", async ({ page })
     .locator("input[type=file]")
     .setInputFiles({ name: "scene.mp4", mimeType: "video/mp4", buffer: Buffer.alloc(8388609) });
   await expect(page.getByLabel("Body")).toHaveValue(/scene.mp4.*8388609 B/);
-  await page.getByRole("button", { name: "Publish" }).click();
+  // Lose the first HTTP response only after the Worker has confirmed the creation.
+  await page.route(
+    "**/issues",
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      expect(await response.json()).toMatchObject({ number: 13 });
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  const publish = page.getByRole("button", { name: "Publish" });
+  await publish.click();
+  await expect(page.locator(".error")).toBeVisible();
+  await page.locator(".error").click();
+  await publish.click();
   await expect(page).toHaveURL(/#issues\/13$/);
   await page.getByRole("navigation").getByText("Files").click();
   await expect(page.locator("video")).toHaveCount(1);
