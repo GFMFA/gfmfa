@@ -10,6 +10,7 @@ const bytes = (str: string) => Uint8Array.from(atob(str), (c) => c.charCodeAt(0)
 const base = (buf: Uint8Array) => btoa(String.fromCharCode(...buf));
 const baseurl = (buf: Uint8Array) =>
   base(buf).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+const installationShape = z.object({ token: z.string().min(1), expires_at: z.string().optional() });
 const tokenShape = z.object({
   access_token: z.string(),
   refresh_token: z.string(),
@@ -24,7 +25,11 @@ type Identity = {
   secrets: string;
   expires: number;
 };
-async function cipher(e: Bindings, member: string, token: Token | string): Promise<string> {
+async function cipher(
+  e: Bindings,
+  member: string,
+  token: Token | { token: string } | string,
+): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",
     await crypto.subtle.digest("SHA-256", encoder.encode(e.KEY)),
@@ -194,7 +199,7 @@ export async function direct(c: C) {
     await sql(c, "UPDATE identities SET access=? WHERE member=?", permission, row.member).run();
   return permission === "write" ? token.access_token : null;
 }
-export async function installation(e: Bindings) {
+async function mint(e: Bindings) {
   const encode = (value: unknown) => baseurl(encoder.encode(JSON.stringify(value)));
   const unsigned = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({ iat: now() - 60, exp: now() + 540, iss: e.CLIENT })}`;
   const key = await crypto.subtle.importKey(
@@ -211,7 +216,34 @@ export async function installation(e: Bindings) {
     { method: "POST" },
   );
   if (!response.ok) deny(502);
-  return (await response.json<{ token: string }>()).token;
+  const result = installationShape.safeParse(await response.json());
+  if (!result.success) deny(502);
+  return result.data;
+}
+export async function installation(e: Bindings) {
+  const cached = await e.DB.prepare(
+    "SELECT value FROM cache WHERE key='installation' AND expires>?",
+  )
+    .bind(now())
+    .first<string>("value");
+  if (cached) {
+    try {
+      return installationShape.parse(JSON.parse(await cipher(e, "installation", cached))).token;
+    } catch {
+      // A rotated key or damaged cache entry must not prevent a fresh mint.
+    }
+  }
+  const { token, expires_at } = await mint(e);
+  const cutoff = now() + 3300;
+  const expires =
+    expires_at === undefined
+      ? cutoff
+      : Math.min(cutoff, Math.floor(Date.parse(expires_at) / 1000) - 300);
+  if (expires > now())
+    await e.DB.prepare("INSERT OR REPLACE INTO cache VALUES('installation',?,?)")
+      .bind(expires, await cipher(e, "installation", { token }))
+      .run();
+  return token;
 }
 export class MutationRejected extends HTTPException {
   constructor() {

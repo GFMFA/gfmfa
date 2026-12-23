@@ -26,10 +26,10 @@ export const repo = {
   discussionCategories: { nodes: [category] },
   issue: root,
 };
-function page<T>(nodes: T[]) {
+export function page<T>(nodes: T[]) {
   return { nodes, totalCount: nodes.length, pageInfo: { hasNextPage: false } };
 }
-type Comment = {
+export type Comment = {
   id: string;
   body: string;
   author: { id?: string; login: string };
@@ -75,6 +75,39 @@ export function githubFake() {
     status.set(item, option);
   }
   function read(query: string, variables: Record<string, unknown>): unknown {
+    function connection<T>(field: string, source: ReturnType<typeof page<T>>) {
+      const args = query.match(new RegExp(field + "\\(([^)]*)\\)"))?.[1] ?? "";
+      const first = Number(args.match(/first:\s*(\d+)/)?.[1]);
+      if (!(first > 0 && first <= 100)) throw Error("Invalid page size for " + field);
+      const after = args.match(/after:\s*\$(\w+)/)?.[1];
+      const cursor = after && variables[after];
+      const start = cursor == null ? 0 : Number(atob(String(cursor)));
+      if (!Number.isInteger(start) || start < 0) throw Error("Invalid cursor");
+      const nodes = source.nodes.slice(start, start + first);
+      const end = start + nodes.length;
+      return {
+        totalCount: source.totalCount,
+        nodes,
+        pageInfo: {
+          endCursor: nodes.length ? btoa(String(end)) : null,
+          hasNextPage: end < source.nodes.length,
+        },
+      };
+    }
+    const post = (entry: Comment) =>
+      query.includes("bodyHTML") ? entry : { id: entry.id, body: entry.body };
+    function replies(entry: Comment) {
+      if (!entry.replies) throw Error("Not a discussion comment");
+      const result = connection("replies", entry.replies);
+      return { ...result, nodes: result.nodes.map(post) };
+    }
+    function comments(thread: Thread) {
+      const result = connection("comments", thread.comments);
+      const nodes = result.nodes.map((entry) =>
+        query.includes("replies(") ? { ...post(entry), replies: replies(entry) } : post(entry),
+      );
+      return { ...result, nodes };
+    }
     if (query.includes("organization(")) {
       const project = {
         ...board,
@@ -92,16 +125,38 @@ export function githubFake() {
       return { organization: { projectV2: project, projectsV2: page([project]) } };
     }
     if (query.includes("... on User{login}")) return { node: { login: "writer" } };
-    const get = (items: Thread[]) => items.find((t) => t.number === variables.number) ?? null;
-    return {
-      repository: {
-        ...repo,
-        issues: page(issues),
-        discussions: page(discussions),
-        issue: get(issues),
-        discussion: get(discussions),
-      },
-    };
+    function node(id: unknown, type: string) {
+      if (type === "DiscussionComment") {
+        const entry = discussions.flatMap((t) => t.comments.nodes).find((c) => c.id === id);
+        return entry ? { replies: replies(entry) } : null;
+      }
+      if (type !== "Issue" && type !== "Discussion") throw Error("Unknown node type " + type);
+      const items = type === "Issue" ? issues : discussions;
+      const item = items.find((t) => t.id === id);
+      return item ? { comments: comments(item) } : null;
+    }
+    const lookup = query.match(/node\(id:\$(\w+)\)\{\.\.\. on (\w+)\{/);
+    if (lookup) return { node: node(variables[lookup[1]], lookup[2]) };
+    for (const [kind, items, type] of [
+      ["issues", issues, "Issue"],
+      ["discussions", discussions, "Discussion"],
+    ] as const) {
+      if (query.includes(kind + "(")) {
+        const result = connection(kind, page(items));
+        const nodes = result.nodes.map((item) =>
+          query.includes("comments(")
+            ? { id: item.id, number: item.number, body: item.body, comments: comments(item) }
+            : { ...item, comments: { totalCount: item.comments.totalCount } },
+        );
+        return { repository: { [kind]: { ...result, nodes } } };
+      }
+      const field = type.toLowerCase();
+      if (query.includes(field + "(number:")) {
+        const item = items.find((t) => t.number === variables.number);
+        return { repository: { [field]: item ? { ...item, comments: comments(item) } : null } };
+      }
+    }
+    return { repository: repo };
   }
   function write(query: string): unknown {
     const op = query.match(/\{(\w+)\(input:/)?.[1];
@@ -250,10 +305,18 @@ export function githubFake() {
     write,
     extra: rest,
     templates: false,
+    mints: 0,
+    lifetime: 3600 as number | undefined,
   };
   async function fetch(url: string, init: RequestInit = {}) {
-    if (url.endsWith("/app/installations/1/access_tokens"))
-      return Response.json({ token: "ghs_app" });
+    if (url.endsWith("/app/installations/1/access_tokens")) {
+      const token = ++handler.mints === 1 ? "ghs_app" : "ghs_app_" + handler.mints;
+      const expires_at =
+        handler.lifetime === undefined
+          ? undefined
+          : new Date(Date.now() + handler.lifetime * 1000).toISOString();
+      return Response.json({ token, expires_at }, { status: 201 });
+    }
     if (url.endsWith("/graphql")) {
       const { query, variables } = JSON.parse(String(init.body));
       if (!query.startsWith("mutation"))

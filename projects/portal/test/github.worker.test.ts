@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { api } from "./fixture.ts";
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 it("binds an External Identity only to the initiating session and signs back into that Member", async () => {
@@ -49,6 +50,57 @@ it("binds an External Identity only to the initiating session and signs back int
 
 import worker from "../src/worker.ts";
 import { network } from "./network.ts";
+
+it("reuses an encrypted installation token until five minutes before GitHub expiry", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { handler, request, bindings, member, writes } = await network();
+  handler.lifetime = 1200;
+  async function publish() {
+    expect((await request("/issues", { title: "Walk", body: "Intro" }, member)).ok).toBe(true);
+    return writes.at(-1)?.auth;
+  }
+  const first = await publish();
+  vi.setSystemTime(Date.now() + 899000);
+  expect(await publish()).toBe(first);
+  expect(handler.mints).toBe(1);
+  const row = await bindings.DB.prepare(
+    "SELECT value FROM cache WHERE key='installation'",
+  ).first<string>("value");
+  expect(row).toBeTruthy();
+  expect(row).not.toContain("ghs_app");
+
+  vi.setSystemTime(Date.now() + 1000);
+  const second = await publish();
+  expect(second).not.toBe(first);
+  expect(handler.mints).toBe(2);
+  await bindings.DB.prepare("UPDATE cache SET value='corrupt' WHERE key='installation'").run();
+  const third = await publish();
+  expect(third).not.toBe(second);
+  expect(await publish()).toBe(third);
+  expect(handler.mints).toBe(3);
+
+  const rotated = { ...bindings, KEY: crypto.randomUUID() };
+  await worker.scheduled({}, rotated);
+  expect(handler.mints).toBe(4);
+  await worker.scheduled({}, rotated);
+  expect(handler.mints).toBe(4);
+});
+
+it("bounds installation caching when expiry is missing or imminent", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { handler, request, member } = await network();
+  const read = async () => expect((await request("/issues", undefined, member)).ok).toBe(true);
+  handler.lifetime = undefined;
+  await read();
+  vi.setSystemTime(Date.now() + 3299000);
+  await read();
+  expect(handler.mints).toBe(1);
+  handler.lifetime = 300;
+  vi.setSystemTime(Date.now() + 1000);
+  await read();
+  await read();
+  expect(handler.mints).toBe(3);
+});
 
 it("uses native Task and restores proxied authorship despite an external edit", async () => {
   const { request, member, writes, bindings, issues } = await network();
