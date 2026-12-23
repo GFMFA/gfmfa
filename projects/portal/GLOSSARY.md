@@ -23,7 +23,7 @@ A named unit of **Portal** membership that can own **Folders** and correspond to
 _Avoid_: Team, department, squad, user group, circle
 
 **Group Lead**:
-A **Member** with authority over ordinary membership in one **Group** and the **Assets** in its **Folders**. This authority belongs to that membership and leaves the **Portal Role** unchanged.
+A **Member** with authority over ordinary membership in one **Group** and **Asset** placement in its **Folders**. This authority belongs to that membership and leaves the **Portal Role** unchanged.
 _Avoid_: Team maintainer, group admin, moderator
 
 **Invite**:
