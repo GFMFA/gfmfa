@@ -82,7 +82,10 @@ async function apply(e: Bindings, job: Confirmed, body?: string) {
   if (body) statements.push(links(e, node, body));
   await e.DB.batch([
     ...statements,
-    e.DB.prepare("UPDATE revisions SET version=version+1"),
+    e.DB.prepare(`UPDATE revisions SET version=version+1
+      WHERE EXISTS(SELECT 1 FROM submissions WHERE actor=? AND request=? AND node=? AND applied=0)`).bind(
+      ...key,
+    ),
     e.DB.prepare(
       "UPDATE submissions SET applied=1,busy=NULL WHERE actor=? AND request=? AND node=?",
     ).bind(...key),

@@ -167,7 +167,7 @@ async function cleanFolders(e: Bindings, attempt: Attempt) {
         await e.DB.prepare("SELECT 1 FROM folders WHERE id=? OR drive=?").bind(key, item.id).first()
       )
         return;
-      const children = await search(e, `'${item.id}' in parents and trashed=false`, "id", 1);
+      const children = await search(e, `'${item.id}' in parents`, "id", 1);
       if (children.files.length || children.nextPageToken) return;
       await drive(e, files + "/" + item.id, { method: "DELETE" }, undefined, true);
     });

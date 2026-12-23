@@ -225,18 +225,19 @@ function rejected(error: GraphError, noData: boolean) {
     return (
       error.path.length === 1 && ["FORBIDDEN", "UNPROCESSABLE", "NOT_FOUND"].includes(type ?? "")
     );
-  // GraphQL request errors omit data and execution paths. Never unlock a partial execution.
+  // A data object can signal execution even if every mutation field is null.
   return (
-    (noData && !type) ||
-    [
-      "GRAPHQL_VALIDATION_FAILED",
-      "GRAPHQL_PARSE_FAILED",
-      "VALIDATION",
-      "VALIDATION_FAILED",
-      "BAD_USER_INPUT",
-      "RATE_LIMITED",
-      "MAX_NODE_LIMIT_EXCEEDED",
-    ].includes(type ?? "")
+    noData &&
+    (!type ||
+      [
+        "GRAPHQL_VALIDATION_FAILED",
+        "GRAPHQL_PARSE_FAILED",
+        "VALIDATION",
+        "VALIDATION_FAILED",
+        "BAD_USER_INPUT",
+        "RATE_LIMITED",
+        "MAX_NODE_LIMIT_EXCEEDED",
+      ].includes(type))
   );
 }
 export async function graph<T>(token: string, query: string, variables: Record<string, unknown>) {
@@ -251,7 +252,7 @@ export async function graph<T>(token: string, query: string, variables: Record<s
   if (
     query.startsWith("mutation") &&
     result.errors?.length &&
-    result.errors.every((err) => rejected(err, !("data" in result))) &&
+    result.errors.every((err) => rejected(err, !("data" in result) || result.data === null)) &&
     !Object.values(result.data ?? {}).some(Boolean)
   )
     throw new MutationRejected();

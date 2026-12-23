@@ -246,15 +246,47 @@ it.each(["trashed", "moved", "wrong type"])(
   },
 );
 
+it("keeps the GC scan revision stable during a label-only retry", async () => {
+  const f = await library();
+  const id = await f.upload();
+  const write = f.handler.write;
+  f.handler.write = (q) =>
+    q.includes("addLabelsToLabelable") ? { addLabelsToLabelable: null } : write(q);
+  await f.request(
+    "/discussions",
+    { title: "Art", body: "Sketch", category: "general", labels: ["Design"] },
+    f.owner,
+  );
+  f.handler.write = write;
+  const github = f.providers.github;
+  const fetch = github.fetch;
+  github.fetch = async (url, init) => {
+    if (String(init?.body).includes("issues(first:")) {
+      github.fetch = fetch;
+      await worker.queue({ messages: [{ body: f.jobs[0] }] }, f.bindings);
+    }
+    return fetch(url, init);
+  };
+  await f.reconcile(86401);
+  expect(f.discussions[0].labels.nodes).toMatchObject([{ name: "Design" }]);
+  expect(await f.list()).toMatchObject({ assets: [{ id, status: "trashed" }] });
+});
+
 it("removes only empty unlinked Portal Folders", async () => {
   const f = await library();
   const { id } = await (await f.request("/folders", { name: "Linked" }, f.owner)).json<{
     id: string;
   }>();
   const [linked] = f.drive.files.values();
-  const add = (name: string, properties: Record<string, string>, parent = "root") => {
+  const add = (
+    name: string,
+    properties: Record<string, string>,
+    parent = "root",
+    trashed = false,
+  ) => {
     f.drive.files.set(name, {
       ...linked,
+      trashed,
       id: name,
       name,
       parents: [parent],
@@ -265,10 +297,20 @@ it("removes only empty unlinked Portal Folders", async () => {
   add("empty", orphan());
   add("parent", orphan());
   add("child", {}, "parent");
+  add("with-trash", orphan());
+  add("trashed-child", {}, "with-trash", true);
   add("manual", {});
   add("duplicate", { ...orphan(), portalId: id });
   await f.reconcile();
-  expect([...f.drive.files.keys()]).toEqual([linked.id, "parent", "child", "manual", "duplicate"]);
+  expect([...f.drive.files.keys()]).toEqual([
+    linked.id,
+    "parent",
+    "child",
+    "with-trash",
+    "trashed-child",
+    "manual",
+    "duplicate",
+  ]);
   expect(linked.appProperties).toMatchObject({ portalKind: "folder" });
 });
 

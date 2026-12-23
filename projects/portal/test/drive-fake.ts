@@ -103,12 +103,13 @@ export function driveFake(committed: () => void) {
     const filter = q.get("q") ?? "";
     const matches = Array.from(files.values());
     const property = /appProperties has \{ key='portalId' and value='([^']+)' \}/.exec(filter);
-    const parent = /^'([^']+)' in parents and trashed=false$/.exec(filter);
+    const parent = /^'([^']+)' in parents( and trashed=false)?$/.exec(filter);
     let rows: FileData[];
     if (property) {
       lookups.push(property[1]);
       rows = matches.filter((f) => f.appProperties.portalId === property[1]);
-    } else if (parent) rows = matches.filter((f) => !f.trashed && f.parents.includes(parent[1]));
+    } else if (parent)
+      rows = matches.filter((f) => (!parent[2] || !f.trashed) && f.parents.includes(parent[1]));
     else if (
       filter ===
       "mimeType='application/vnd.google-apps.folder' and trashed=false and appProperties has { key='portalKind' and value='folder' }"

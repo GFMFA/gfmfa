@@ -190,7 +190,7 @@ it.each([
 ])("releases a request after pre-execution %s without arming a D1 failure", async (type) => {
   const f = await issueCreation();
   const write = f.handler.write;
-  f.handler.write = () => undefined;
+  f.handler.write = () => (type === "RATE_LIMITED" ? null : undefined);
   f.handler.errors = [{ type }];
   f.faults.afterCommit = 1;
   expect((await f.submit()).status).toBe(502);
@@ -206,4 +206,12 @@ it("retains an ambiguous execution with a nested error path", async () => {
   expect((await f.submit()).status).toBe(502);
   expect((await f.submit()).status).toBe(409);
   expect(f.issues).toHaveLength(1);
+});
+
+it("keeps the reservation when a pathless error accompanies a null mutation field", async () => {
+  const f = await issueCreation();
+  f.handler.write = () => ({ createIssue: null });
+  f.handler.errors = [{ type: "BAD_USER_INPUT" }];
+  expect((await f.submit()).status).toBe(502);
+  expect((await f.submit()).status).toBe(409);
 });
