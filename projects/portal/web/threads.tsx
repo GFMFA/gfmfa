@@ -236,17 +236,15 @@ function New({
 }) {
   const issue = kind === "issues";
   const submission = useRef<{ payload: string; id: string } | null>(null);
-  const [index, select] = useState(() => {
-    if (!issue) return -1;
-    const task = options.forms.findIndex((form) => form.type === "Task");
-    return task === -1 && !options.blank ? 0 : task;
-  });
+  const [index, select] = useState(() =>
+    issue ? options.forms.findIndex((form) => form.type === "Task") : -1,
+  );
   const original = useData<Thread>(source ? `/discussions/${source}` : "/me");
   if (source && !original) return <Loading />;
   const ref = source ? (original?.url ?? "") : "";
   const form = options.forms[index];
   const first = form?.fields.findIndex((f) => ["input", "textarea"].includes(f.kind));
-  return (
+  const header = (
     <>
       <Heading label={issue ? "New issue" : "New discussion"} />
       {issue && (
@@ -260,6 +258,11 @@ function New({
           value={index}
           onChange={(e) => select(Number(e.target.value))}
         >
+          {!options.blank && index === -1 && (
+            <option value="-1" disabled>
+              {t("Choose a template")}
+            </option>
+          )}
           {options.forms.map((f, i) => (
             <option value={i} key={f.name}>
               {f.name}
@@ -268,6 +271,12 @@ function New({
           {options.blank && <option value="-1">{t("Free form")}</option>}
         </select>
       )}
+    </>
+  );
+  if (issue && !form && !options.blank) return header;
+  return (
+    <>
+      {header}
       <Form
         key={index}
         submit={async (data) => {
