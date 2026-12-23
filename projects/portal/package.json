@@ -6,6 +6,7 @@
     "test": "node --test test/codec.test.ts"
   },
   "dependencies": {
+    "mdast-util-from-markdown": "^2.1.0",
     "yaml": "^2.9.1"
   }
 }
