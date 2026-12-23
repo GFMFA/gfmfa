@@ -59,15 +59,17 @@ if (mode === "ci") {
       "Configure the Worker domain. Verify a dedicated sending subdomain with Cloudflare Email Sending. Set FROM, SENDER, ORIGIN and the initial admin OWNER.",
       "Install a GitHub App on the private repository only. Grant read-only metadata and contents, read/write discussions, issues and organization projects. Enable expiring user tokens. Use ORIGIN/callback and ORIGIN/webhook. Subscribe to discussion, discussion comment, issues and issue comment events.",
       "Configure Google OAuth in Production. Use offline drive.file access and create the dedicated root with that client. Keep the refresh token private.",
-      `Prepare a private JSON file outside the checkout with string fields ${Object.keys(shape.shape).join(", ")}. Use separate random KEY and WEBHOOK values. APP_KEY accepts the downloaded RSA PEM. LOCALE is a JSON string.`,
+      `Prepare a private JSON file outside the checkout. See docs/operations.md under Private configuration for required and optional values. Supported string fields are ${Object.keys(shape.shape).join(", ")}. Use separate random KEY and WEBHOOK values. APP_KEY accepts the downloaded RSA PEM. LOCALE is a JSON string.`,
     ];
     for (const step of steps) await terminal.question(`${step}\nPress Enter when ready. `);
-    const path = await terminal.question("Private file path (never paste secrets here): ");
+    const path = await terminal.question(
+      "Enter the path to the private file. Keep secret values in the file. ",
+    );
     const data = validate(readFileSync(path, "utf8"));
     const output = `${path}.validated`;
     writeFileSync(output, JSON.stringify(data), { flag: "wx", mode: 0o600 });
     console.log(
-      "Saved a private .validated file with the PKCS#8 key. Upload its contents as PORTAL_CONFIG in GitHub Actions. Set CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN and PORTAL_DB secrets and the PORTAL_WORKER variable. Run sandbox probes before enabling PORTAL_DEPLOY.",
+      "Saved the validated configuration with a PKCS#8 key. For the sandbox, follow Deploy the sandbox and Acceptance evidence in docs/operations.md. For production, follow Release to production in the same guide to set Actions secrets and variables and check deployment gates.",
     );
   } finally {
     terminal.close();
