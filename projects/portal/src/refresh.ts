@@ -86,7 +86,15 @@ export async function queue(batch: { messages: readonly { body: Job }[] }, e: Bi
         .bind(job.node, job.node)
         .run();
     }
-    if (!item) continue;
+    if (!item) {
+      if (job.receipt && job.node && job.actor)
+        await e.DB.prepare(
+          "UPDATE issue_creations SET pending=NULL WHERE actor=? AND request=? AND node=?",
+        )
+          .bind(job.actor, job.receipt.request, job.node)
+          .run();
+      continue;
+    }
     await repair(e, job, item);
     await refresh(e, job.kind, item);
     const post = posts(item).find((p) => p.id === job.node);

@@ -278,11 +278,17 @@ function New({
           const payload = JSON.stringify(body);
           if (issue && submission.current?.payload !== payload)
             submission.current = { payload, id: crypto.randomUUID() };
-          const result = await api<{ number: number }>(
+          const result = await api<{ number: number; recoveryRequired?: boolean }>(
             `/${kind}`,
             issue ? { ...body, requestId: submission.current?.id } : body,
           );
           go(`${kind}/${result.number}`);
+          if (result.recoveryRequired)
+            warn(
+              new Error(
+                `#${result.number} · ${t("Issue created. Ask an admin to verify authorship and assignments.")}`,
+              ),
+            );
         }}
       >
         {first === -1 && ref && <a href={ref}>{ref}</a>}

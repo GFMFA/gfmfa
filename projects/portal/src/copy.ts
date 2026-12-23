@@ -37,6 +37,8 @@ export const english = [
   "Groups",
   "Invite members",
   "Issues",
+  "Issue created. Ask an admin to verify authorship and assignments.",
+  "Check Issues before submitting again. The original submission may still be in progress.",
   "Label",
   "Lead",
   "Leave email blank for a shared link. Admin invites require an email.",

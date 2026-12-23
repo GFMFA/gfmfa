@@ -27,6 +27,10 @@ export async function api<T>(path: string, data?: unknown): Promise<T> {
         },
   );
   if (response.status === 401 && path !== "/me") location.reload();
+  if (path === "/issues" && data !== undefined && response.status === 409)
+    throw new Error(
+      t("Check Issues before submitting again. The original submission may still be in progress."),
+    );
   if (!response.ok)
     throw new Error(
       response.status === 403

@@ -11,3 +11,4 @@ CREATE TABLE issue_creations(
 );
 CREATE INDEX pending_issues ON issue_creations(created) WHERE pending IS NOT NULL;
 CREATE INDEX issue_repair ON issue_creations(node) WHERE applied=0;
+ALTER TABLE sidecars ADD COLUMN revised INTEGER NOT NULL DEFAULT 0;

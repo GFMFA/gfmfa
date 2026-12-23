@@ -1,7 +1,7 @@
 import { assets } from "./codec.ts";
 import { type Bindings, type C, deny, id, now, sql } from "./core.ts";
 import type { Job } from "./events.ts";
-import { mutate } from "./github.ts";
+import { MutationRejected, mutate } from "./github.ts";
 
 type Issue = { id: string; number: number };
 export type Receipt = { request: string; proxy: boolean; local: string[]; mentions: string[] };
@@ -13,8 +13,8 @@ export function links(e: Bindings, node: string, body: string) {
   ).bind(node, JSON.stringify(assets(body, e.ORIGIN)));
 }
 
-// Only the authenticated create path (or its private queue message) can attest authorship.
-export async function applyCreation(e: Bindings, job: Creation, body: string) {
+// Trust only the authenticated submission and its private queue message for authorship.
+async function remember(e: Bindings, job: Creation) {
   const { actor, node, number, receipt } = job;
   const key = [actor, receipt.request];
   const db = e.DB;
@@ -25,12 +25,19 @@ export async function applyCreation(e: Bindings, job: Creation, body: string) {
     )
     .bind(node, number, JSON.stringify(job), ...key)
     .run();
+}
+async function applyCreation(e: Bindings, job: Creation, body: string) {
+  const { actor, node, receipt } = job;
+  const key = [actor, receipt.request];
+  const db = e.DB;
   await db.batch([
     db
       .prepare(`INSERT INTO sidecars(node,root,kind,number,author,local,targets)
  SELECT node,node,'issues',number,?,?,? FROM issue_creations
  WHERE actor=? AND request=? AND node=? AND applied=0
- ON CONFLICT(node) DO UPDATE SET author=coalesce(sidecars.author,excluded.author),local=excluded.local,targets=excluded.targets`)
+ ON CONFLICT(node) DO UPDATE SET author=coalesce(sidecars.author,excluded.author),
+ local=CASE WHEN sidecars.revised THEN sidecars.local ELSE excluded.local END,
+ targets=CASE WHEN sidecars.revised THEN sidecars.targets ELSE excluded.targets END`)
       .bind(
         receipt.proxy ? actor : null,
         JSON.stringify(receipt.local),
@@ -68,6 +75,7 @@ export async function repair(e: Bindings, job: Job, item: { id: string; body: st
       actor: job.actor,
       receipt: job.receipt,
     };
+    await remember(e, creation);
     await applyCreation(e, creation, item.body);
     await acknowledge(e, creation);
     return;
@@ -115,7 +123,22 @@ export async function createIssue(
     if (!previous) deny(409);
     return previous;
   }
-  const { issue } = await mutate<{ issue: Issue }>(token, "createIssue", input, "issue{id number}");
+  const { issue } = await mutate<{ issue: Issue }>(
+    token,
+    "createIssue",
+    input,
+    "issue{id number}",
+  ).catch(async (error) => {
+    // Keep an uncertain mutation reserved. A lost response may hide a committed Issue.
+    if (error instanceof MutationRejected)
+      await sql(
+        c,
+        "DELETE FROM issue_creations WHERE actor=? AND request=? AND node IS NULL",
+        actor,
+        request,
+      ).run();
+    throw error;
+  });
   const job: Creation = {
     kind: "issues",
     node: issue.id,
@@ -125,23 +148,44 @@ export async function createIssue(
     targets: [...intent.mentions, ...intent.assigned],
     receipt: { request, proxy: intent.proxy, local: intent.local, mentions: intent.mentions },
   };
+  let retained = false;
   try {
+    await remember(c.env, job);
+    retained = true;
     await applyCreation(c.env, job, input.body);
   } catch {
-    console.error({ event: "issue_sidecar_pending", number: issue.number });
+    console.error({
+      event: retained ? "issue_sidecar_pending" : "issue_receipt_failed",
+      number: issue.number,
+    });
   }
-  await deliver(c.env, job);
+  const sent = await deliver(c.env, job);
+  if (!retained && !sent) {
+    console.error({
+      event: "issue_recovery_required",
+      number: issue.number,
+      node: issue.id,
+      request,
+    });
+    return { ...issue, recoveryRequired: true };
+  }
   return issue;
 }
 async function deliver(e: Bindings, job: Creation) {
   try {
     await e.EVENTS.send(job);
+  } catch {
+    console.error({ event: "issue_enqueue_failed", number: job.number });
+    return false;
+  }
+  try {
     await acknowledge(e, job);
   } catch {
-    console.error({ event: "issue_delivery_pending", number: job.number });
+    console.error({ event: "issue_ack_failed", number: job.number });
   }
+  return true;
 }
-export async function acknowledge(e: Bindings, job: Creation) {
+async function acknowledge(e: Bindings, job: Creation) {
   await e.DB.prepare(
     "UPDATE issue_creations SET pending=NULL WHERE actor=? AND request=? AND node=? AND applied=1",
   )
