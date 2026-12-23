@@ -236,7 +236,11 @@ function New({
 }) {
   const issue = kind === "issues";
   const submission = useRef<{ payload: string; id: string } | null>(null);
-  const [index, select] = useState(issue && options.forms.length ? 0 : -1);
+  const [index, select] = useState(() => {
+    if (!issue) return -1;
+    const task = options.forms.findIndex((form) => form.type === "Task");
+    return task === -1 && !options.blank ? 0 : task;
+  });
   const original = useData<Thread>(source ? `/discussions/${source}` : "/me");
   if (source && !original) return <Loading />;
   const ref = source ? (original?.url ?? "") : "";

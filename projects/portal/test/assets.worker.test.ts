@@ -43,12 +43,8 @@ async function storage() {
       }),
       f.bindings,
     );
-  const upload = async (folder_id?: string) => {
-    const result = await f.request(
-      "/uploads",
-      { folder_id, name: "clip.mp4", size: 262145, mime: "video/mp4" },
-      f.member,
-    );
+  const upload = async (folder_id?: string, file = { name: "clip.mp4", mime: "video/mp4" }) => {
+    const result = await f.request("/uploads", { folder_id, ...file, size: 262145 }, f.member);
     expect(result.status).toBe(200);
     const { id } = await result.json<{ id: string }>();
     const part = (start: number, end: number) =>
@@ -148,6 +144,32 @@ it("trashes only after a complete pass and grace period, preserving inline links
     await run();
     expect(writes.join("")).toContain('"trashed":true');
     expect((await request(`/assets/${id}`, undefined, owner)).status).toBe(404);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("keeps a Member's avatar until deactivation and the end of the orphan grace period", async () => {
+  const { upload, request, raw, handler, member, owner, bindings } = await storage();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const empty = { nodes: [], totalCount: 0, pageInfo: {} };
+    handler.read = () => ({ repository: { issues: empty, discussions: empty } });
+    const id = await upload(undefined, { name: "avatar.png", mime: "image/png" });
+    const path = `/assets/${id}`;
+    const me = await (await request("/me", undefined, member)).json<{ id: string }>();
+    expect((await request("/avatar", { id }, member)).status).toBe(200);
+
+    vi.setSystemTime(Date.now() + 90000000);
+    await worker.scheduled({}, bindings);
+    expect((await raw(path, { range: "bytes=1-2" })).status).toBe(206);
+
+    expect((await request(`/members/${me.id}`, { disable: true }, owner)).status).toBe(200);
+    await worker.scheduled({}, bindings);
+    const headers = { range: "bytes=1-2", cookie: owner };
+    expect((await raw(path, headers)).status).toBe(206);
+    vi.setSystemTime(Date.now() + 90000000);
+    await worker.scheduled({}, bindings);
+    expect((await raw(path, headers)).status).toBe(404);
   } finally {
     vi.useRealTimers();
   }
