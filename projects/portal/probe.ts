@@ -114,6 +114,7 @@ await drive(env, `${files}/${result.id}`, {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ trashed: true }),
 });
+const requestedAt = new Date().toISOString();
 const email = await fetch(`${env.ORIGIN}/auth/start`, {
   method: "POST",
   redirect: "error",
@@ -125,7 +126,7 @@ const terminal = createInterface({ input: process.stdin, output: process.stdout 
 try {
   assert.equal(
     await terminal.question(
-      "Check the sandbox inbox. Type received if the subject has six digits and the link is present: ",
+      `Check the OWNER inbox for a new message requested at ${requestedAt}. Type received only if this message contains a six-digit subject code and a sign-in link. `,
     ),
     "received",
   );

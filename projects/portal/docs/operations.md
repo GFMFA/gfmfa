@@ -86,3 +86,20 @@ Keep raw evidence private. Share only sanitized results with the tested commit a
 If release checks fail, disable `PORTAL_DEPLOY` and compare the deployed Worker version and applied migrations. Restore only a Worker compatible with the live D1 schema. Once the new issue handler has accepted a submission, a rollback must also preserve [request replay](../src/issue-creation.ts) and [receipt processing](../src/refresh.ts). An older Worker can write the migrated table yet consume the only copy of a receipt without restoring authorship. If no previous version supports both, retain the handler and fix the failure in place.
 
 Evaluate writes since the recovery point before any database restore. Verify sign-in and directory access on the restored version. If the affected version accepted issue submissions, verify that retries return the original issue numbers and that Members retain their editing rights.
+
+## Investigate an issue submission
+
+Start with the Member and the original submission. If Portal returned a number, locate that issue in GitHub. The [creation handler](../src/issue-creation.ts) reserves each Member’s request ID before asking GitHub to create the issue. A receipt is the saved link between that submission and the confirmed issue. Portal stores it separately from the Node Sidecar. Use the [fault tests](../test/issue-create.worker.test.ts) to reproduce these cases without creating live issues.
+
+| Observation | Next check |
+| --- | --- |
+| The browser lost the response | Resubmit unchanged input in the same open form. The [form](../web/threads.tsx) reuses the request ID when the submitted content matches the preceding submission. Different submitted content or a fresh form starts a new request. |
+| Portal returns HTTP 409 on a retry | Check for different input under the same ID or a reservation that still lacks a receipt. Verify the GitHub outcome before starting another submission. |
+| GitHub returned a number but D1 failed to save the receipt | If Queue accepted the creation message, check that the [consumer](../src/refresh.ts) saved the receipt. Until then, a retry can return HTTP 409. Once D1 has the receipt, repeating the original request returns the same number. |
+| GitHub reports an error | Check the [gateway’s rejection classification](../src/github.ts). A definite rejection releases the reservation. An ambiguous outcome keeps it reserved. |
+| GitHub has the issue but its author cannot edit it | For Proxied Authorship, check [Queue processing](../src/refresh.ts) for a repair from the creation message or stored receipt. For Direct Authorship, check the [bound External Identity](../src/collaboration.ts). Verify the original Member can edit and later assignments remain intact. |
+| Queue rejects the send after D1 saves the receipt | Check [scheduled reconciliation](../src/reconcile.ts) and the [retry batch](../src/issue-creation.ts). Each run attempts the oldest pending submissions first. Verify delivery for the original issue once its submission reaches the batch. |
+| Queue accepted the message but the notification is missing | Check the [consumer](../src/refresh.ts) for recipient eligibility, unread Root Thread state and email errors. An accepted message can leave the scheduled retry batch before the consumer sends mail. Check Queue retries for a processing failure. |
+| Portal requests an admin check | Neither D1 nor Queue confirmed retention of the mapping. Establish the author and assignments independently of the editable issue body. Preserve the existing issue while investigating. |
+
+Clients outside the browser must reuse the same request ID and input for the same Member to replay a submission. Each request that omits the ID starts a separate operation.

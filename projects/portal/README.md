@@ -3,6 +3,9 @@
 Portal lets Members collaborate on GitHub discussions, issues and project boards. D1 holds Member identities and Node Sidecars. Google Drive stores Asset bytes.
 
 - **Domain language** — Read the [glossary](GLOSSARY.md) before changing identity, collaboration or file behavior.
+- **Authorship** — Read the [authority decision](docs/adr/0002-authorship.md) before changing attribution, permissions or credential routing.
+- **Asset lifetime** — Read the [storage decision](docs/adr/0003-asset-lifetime.md) before changing placement, references or garbage collection.
+- **Issue creation** — Read the [confirmation decision](docs/adr/0001-issue-creation.md) before changing when Portal reports success or how it handles retries and recovery. For a missing result, rejected retry, lost editing rights, failed delivery or admin warning, follow [submission recovery](docs/operations.md#investigate-an-issue-submission).
 - **Operations** — [Provision an environment](docs/operations.md#provision-one-environment) before its first use. Follow the [sandbox deployment](docs/operations.md#deploy-the-sandbox) for testing and the [production release](docs/operations.md#release-to-production) for rollout. If release checks fail, follow the [rollback procedure](docs/operations.md#roll-back-a-release).
 - **Acceptance** — Collect [live evidence](docs/operations.md#acceptance-evidence) for initial setup, the first integrated deployment and provider fixture updates.
 
