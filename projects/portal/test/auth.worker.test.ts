@@ -25,27 +25,34 @@ it.each(["code", "link"])(
     expect((await verify()).status).toBe(403);
   },
 );
-it.each(["new", "returning"])(
-  "charges invalid proofs before checking a %s Member's profile",
-  async (kind) => {
-    const { request, challenge, login, bindings } = await api();
-    if (kind === "returning") {
-      await login();
-      await bindings.DB.prepare("DELETE FROM limits").run();
+it("returns the same denial for unknown, pending and active emails and exhausts bad proofs", async () => {
+  const { request, login, challenge, bindings, mail } = await api();
+  const owner = await login();
+  await bindings.DB.prepare("DELETE FROM limits").run();
+  const active = await challenge();
+  const invite = await request("/invites", { uses: 1, days: 1 }, owner);
+  const { token } = await invite.json<{ token: string }>();
+  const pending = await challenge("pending@example.test", token);
+  expect(mail.map((message) => message.to)).toEqual([admin, active.email, pending.email]);
+  const wrong = ["000000", "000001", "000002"].find(
+    (code) => code !== pending.code && code !== active.code,
+  );
+  for (const invalid of [
+    { code: wrong },
+    { link: crypto.randomUUID() },
+    { code: "bad", name: "" },
+    { link: "bad" },
+    {},
+  ]) {
+    for (const email of ["unknown@example.test", pending.email, active.email]) {
+      const response = await request("/auth/verify", { email, ...invalid });
+      expect(response.status).toBe(403);
+      expect(await response.text()).toBe('{"error":403}');
     }
-    const { email, code } = await challenge();
-    for (const invalid of [
-      { code: "bad" },
-      { link: "bad" },
-      { link: crypto.randomUUID() },
-      {},
-      { code: "x", name: "" },
-    ])
-      expect((await request("/auth/verify", { email, ...invalid })).status).toBe(403);
-    expect((await request("/auth/verify", { email, code })).status).toBe(403);
-    expect(await bindings.DB.prepare("SELECT attempts FROM challenges").first("attempts")).toBe(-1);
-  },
-);
+  }
+  for (const input of [pending, active])
+    expect((await request("/auth/verify", input)).status).toBe(403);
+});
 it("rejects an expired proof even with attempts left", async () => {
   const { request, challenge, bindings } = await api();
   const { email, code } = await challenge();
@@ -53,20 +60,31 @@ it("rejects an expired proof even with attempts left", async () => {
   expect((await request("/auth/verify", { email, code })).status).toBe(403);
   expect(await bindings.DB.prepare("SELECT attempts FROM challenges").first("attempts")).toBe(4);
 });
-it("signs in a returning Member only once without asking for either name", async () => {
-  const { login, request, challenge, mail, bindings } = await api();
-  await login();
-  await bindings.DB.prepare("DELETE FROM limits").run();
-  const { email, code } = await challenge();
-  const params = new URLSearchParams(mail[1].text.split("#")[1]);
-  expect(params.get("mode")).toBe("login");
-  const results = await Promise.all([
-    request("/auth/verify", { email, code }),
-    request("/auth/verify", { email, link: params.get("link") }),
-  ]);
-  expect(results.map((r) => r.status).sort()).toEqual([200, 403]);
-  expect(results.find((r) => r.ok)?.headers.get("set-cookie")).toContain("__Host-portal");
-});
+it.each(["code", "link", "concurrent code and link"])(
+  "signs in a returning Member only once without either name via %s",
+  async (method) => {
+    const { login, request, challenge, mail, bindings } = await api();
+    await login();
+    await bindings.DB.prepare("DELETE FROM limits").run();
+    const { email, code } = await challenge();
+    const params = new URLSearchParams(mail[1].text.split("#")[1]);
+    expect(params.get("mode")).toBe("login");
+    const byCode = () => request("/auth/verify", { email, code });
+    const byLink = () => request("/auth/verify", { email, link: params.get("link") });
+    if (method === "code" || method === "link") {
+      const response = await (method === "code" ? byCode() : byLink());
+      expect(response.status).toBe(200);
+      const cookie = response.headers.get("set-cookie") ?? "";
+      expect(await (await request("/me", undefined, cookie)).json()).toMatchObject({ email });
+      expect((await byCode()).status).toBe(403);
+      expect((await byLink()).status).toBe(403);
+    } else {
+      const results = await Promise.all([byCode(), byLink()]);
+      expect(results.map((r) => r.status).sort()).toEqual([200, 403]);
+      expect(results.find((r) => r.ok)?.headers.get("set-cookie")).toContain("__Host-portal");
+    }
+  },
+);
 it.each(["before verification", "after consumption"])(
   "denies sign-in when a Member is disabled %s",
   async (when) => {
@@ -141,19 +159,31 @@ it("admits one verified recipient atomically and removes all access on deactivat
   expect((await post(`/members/${member?.id}`, { disable: true })).ok).toBe(true);
   expect((await request("/me", undefined, cookie)).status).toBe(401);
 });
-it.each([
-  ["", "Real"],
-  ["   ", "Real"],
-  ["Nick", ""],
-  ["Nick", "   "],
-])("rejects blank Member identity fields in D1 (%j, %j)", async (name, real) => {
-  const { bindings } = await api();
-  await expect(
-    bindings.DB.prepare("INSERT INTO members(id,email,name,real,role) VALUES('id',?,?,?,'member')")
-      .bind(admin, name, real)
-      .run(),
-  ).rejects.toThrow(/CHECK constraint failed/);
-});
+it.each(["", "   ", "\t", "\n", "\u00a0", "\u3000", " \t\r\n\u3000"])(
+  "rejects whitespace-only Member names in D1 (%j)",
+  async (blank) => {
+    const { bindings } = await api();
+    const insert = bindings.DB.prepare(
+      "INSERT INTO members(id,email,name,real,role) VALUES('id',?,?,?,'member')",
+    );
+    await expect(insert.bind(admin, blank, "Real").run()).rejects.toThrow(
+      /CHECK constraint failed/,
+    );
+    await expect(insert.bind(admin, "Nick", blank).run()).rejects.toThrow(
+      /CHECK constraint failed/,
+    );
+  },
+);
+it.each(["\t", "\n", "\u3000", "\0", "A\0B"])(
+  "rejects invalid names (%j) before activation without consuming the code",
+  async (invalid) => {
+    const { request, challenge } = await api();
+    const input = await challenge();
+    for (const field of ["name", "real"])
+      expect((await request("/auth/verify", { ...input, [field]: invalid })).status).toBe(400);
+    expect((await request("/auth/verify", input)).status).toBe(200);
+  },
+);
 it("rejects negative Invite uses in D1", async () => {
   const { bindings } = await api();
   await expect(

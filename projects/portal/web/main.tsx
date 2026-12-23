@@ -37,16 +37,30 @@ const links = [
   ["files", "Files", Folder],
   ["members", "Members", Users],
 ] as const;
+function loginState() {
+  const hash = location.hash;
+  const params = new URLSearchParams(hash.slice(1));
+  return {
+    hash,
+    invite: params.get("invite") ?? "",
+    email: params.get("email") ?? "",
+    link: params.get("link"),
+    mode: params.get("mode"),
+  };
+}
 function Login() {
-  const params = new URLSearchParams(location.hash.slice(1));
-  const invite = params.get("invite") ?? "";
-  const [email, set] = useState(params.get("email") ?? "");
-  const link = params.get("link");
-  const mode = params.get("mode");
+  const [state, set] = useState(loginState);
+  const { hash, invite, email, link, mode } = state;
+  useEffect(() => {
+    const change = () => set(loginState());
+    window.addEventListener("hashchange", change);
+    return () => window.removeEventListener("hashchange", change);
+  }, []);
   const activation = !!invite || (!!link && !!email && mode !== "login");
   useEffect(() => {
     if (!link || !email || mode !== "login") return;
     history.replaceState(null, "", "/");
+    set(loginState());
     run(async () => {
       await api("/auth/verify", { link, email });
       location.reload();
@@ -55,11 +69,14 @@ function Login() {
   return (
     <main className="login">
       <Form
+        key={hash}
         submit={async (form) => {
           const data = Object.fromEntries([...form].filter(([, value]) => value !== ""));
           if (!email) {
             await api("/auth/start", { email: data.email, invite });
-            set(String(data.email));
+            set((current) =>
+              current === state ? { ...state, email: String(data.email) } : current,
+            );
           } else {
             await api("/auth/verify", { email, ...data, ...(link ? { link } : {}) });
             if (link || invite) history.replaceState(null, "", "/");
@@ -88,7 +105,7 @@ function Login() {
             type="button"
             onClick={() => {
               history.replaceState(null, "", "/");
-              set("");
+              set(loginState());
             }}
           >
             {t("Start over")}

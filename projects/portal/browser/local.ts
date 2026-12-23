@@ -38,7 +38,11 @@ export default {
     providers ??= setup(env.DB);
     const f = providers;
     const path = new URL(request.url).pathname;
-    if (path === "/mailbox") return new Response(f.mail.at(-1)?.subject);
+    if (path === "/mailbox") return Response.json(f.mail.at(-1) ?? null);
+    if (request.method === "POST" && path === "/__test/expire-cooldown") {
+      await env.DB.prepare("DELETE FROM limits").run();
+      return new Response(null, { status: 204 });
+    }
     if (request.method === "POST" && (path === "/__test/warning" || path === "/__test/repair")) {
       f.faults.afterCommit = 1;
       f.faults.queue = path === "/__test/warning";

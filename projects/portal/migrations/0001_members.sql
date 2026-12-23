@@ -1,7 +1,7 @@
 CREATE TABLE members(
  id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL,
- name TEXT NOT NULL CHECK(length(trim(name)) > 0),
- real TEXT NOT NULL CHECK(length(trim(real)) > 0),
+ name TEXT NOT NULL CHECK(length(trim(name, char(9, 10, 11, 12, 13, 32, 160, 12288))) > 0),
+ real TEXT NOT NULL CHECK(length(trim(real, char(9, 10, 11, 12, 13, 32, 160, 12288))) > 0),
  role TEXT NOT NULL CHECK(role IN ('admin','member')),
  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','disabled')),
  summary TEXT DEFAULT '', phone TEXT DEFAULT '', contact TEXT DEFAULT '', notify INTEGER, invite TEXT,

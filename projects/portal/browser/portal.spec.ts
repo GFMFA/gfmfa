@@ -1,20 +1,51 @@
 import { test as base, expect, type Page } from "@playwright/test";
 
-async function control(page: Page, action: "reset" | "drop" | "repair" | "warning") {
+async function control(
+  page: Page,
+  action: "reset" | "drop" | "repair" | "warning" | "expire-cooldown",
+) {
   const response = await page.request.post("/__test/" + action, {
     headers: { "x-portal-test": "1" },
   });
   expect(response.status()).toBe(204);
 }
 
+const owner = "owner@example.test";
+
+async function requestCode(page: Page, email: string) {
+  await page.getByLabel("Email").fill(email);
+  await page.getByRole("button", { name: "Send code" }).click();
+  await page.getByLabel("Verification code").waitFor();
+}
+
+async function sendCode(page: Page, email = owner) {
+  await requestCode(page, email);
+  const message = await (await page.request.get("/mailbox")).json();
+  expect(message.to).toBe(email);
+  expect(message.subject).toMatch(/^\d{6} /);
+  return { code: message.subject.slice(0, 6), url: new URL(message.text.split(" ").at(-1)) };
+}
+
 async function start(page: Page) {
   await control(page, "reset");
   await page.goto("/");
-  await page.getByLabel("Email").fill("owner@example.test");
-  await page.getByRole("button", { name: "Send code" }).click();
-  await page.getByLabel("Verification code").waitFor();
-  const subject = await (await page.request.get("/mailbox")).text();
-  return subject.slice(0, 6);
+  return sendCode(page);
+}
+
+async function signOut(page: Page) {
+  await page.getByRole("button", { name: "Alex", exact: true }).click();
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByLabel("Email").waitFor();
+}
+
+async function followEmail(page: Page, url: URL) {
+  const params = new URLSearchParams(url.hash.slice(1));
+  expect(params.get("email")).toBe(owner);
+  expect(params.get("link")).toBeTruthy();
+  await expect(page).toHaveURL("/");
+  await page.evaluate((hash) => {
+    location.hash = hash;
+  }, url.hash);
 }
 
 async function activate(page: Page) {
@@ -27,7 +58,7 @@ async function activate(page: Page) {
 base(
   "first admin can complete activation with the same code after a missing profile",
   async ({ page }) => {
-    const code = await start(page);
+    const { code } = await start(page);
     await page.getByLabel("Verification code").fill(code);
     const verification = page.waitForResponse("**/auth/verify");
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
@@ -38,18 +69,15 @@ base(
   },
 );
 
-base("email activation link requires both names instead of a code", async ({ page }) => {
-  await control(page, "reset");
-  const message = await page.request.post("/__test/activation", {
-    headers: { "x-portal-test": "1" },
-  });
-  expect(message.ok()).toBe(true);
-  const url = new URL((await message.text()).split(" ").at(-1) ?? "");
-  const params = new URLSearchParams(url.hash.slice(1));
-  expect(params.get("email")).toBe("owner@example.test");
-  expect(params.get("link")).toBeTruthy();
-  expect(params.has("mode")).toBe(false);
-  await page.goto(url.href);
+base("same-tab activation link requires both names instead of a code", async ({ page }) => {
+  const { url } = await start(page);
+  expect(new URLSearchParams(url.hash.slice(1)).has("mode")).toBe(false);
+  await page.getByRole("button", { name: "Start over" }).click();
+  await requestCode(page, "other@example.test");
+  await page.getByLabel("Nickname").fill("Other");
+  await followEmail(page, url);
+  await expect(page.getByText(owner, { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Nickname")).toHaveValue("");
   await expect(page.getByLabel("Nickname")).toHaveJSProperty("required", true);
   await expect(page.getByLabel("Real name")).toHaveJSProperty("required", true);
   await expect(page.getByLabel("Verification code")).toHaveCount(0);
@@ -59,11 +87,47 @@ base("email activation link requires both names instead of a code", async ({ pag
 
 const test = base.extend({
   page: async ({ page }, use) => {
-    const code = await start(page);
+    const { code } = await start(page);
     await page.getByLabel("Verification code").fill(code);
     await activate(page);
     await use(page);
   },
+});
+
+test("same-tab login link signs in a returning Member automatically", async ({ page }) => {
+  await signOut(page);
+  await control(page, "expire-cooldown");
+  const { url } = await sendCode(page);
+  expect(new URLSearchParams(url.hash.slice(1)).get("mode")).toBe("login");
+  await page.getByRole("button", { name: "Start over" }).click();
+  await page.getByLabel("Email").waitFor();
+  await followEmail(page, url);
+  await expect(page.getByRole("button", { name: "Alex", exact: true })).toBeVisible();
+  await expect(page).toHaveURL("/");
+});
+
+test("a returning Member can sign in with just a six-digit code", async ({ page }) => {
+  await signOut(page);
+  await control(page, "expire-cooldown");
+  const { code } = await sendCode(page);
+  await page.getByLabel("Verification code").fill(code);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Alex", exact: true })).toBeVisible();
+});
+
+test("an Invite link requires the Member to supply both names", async ({ page }) => {
+  await page.getByRole("navigation").getByText("Members").click();
+  await page.getByText("Invite members").click();
+  await expect(page.getByLabel("Real name")).toHaveCount(0);
+  await page.getByRole("button", { name: "Create invite" }).click();
+  const invite = await page.locator("input[readonly]").inputValue();
+  await signOut(page);
+  await page.goto(invite);
+  const { code } = await sendCode(page, "guest@example.test");
+  await expect(page.getByLabel("Nickname")).toHaveJSProperty("required", true);
+  await expect(page.getByLabel("Real name")).toHaveJSProperty("required", true);
+  await page.getByLabel("Verification code").fill(code);
+  await activate(page);
 });
 
 async function submit(page: Page, button: string) {
