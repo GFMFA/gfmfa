@@ -138,7 +138,12 @@ describe("tracked Markdown relative-link guardrail", () => {
       );
       assert.throws(
         () => checkMarkdownLinks(dir),
-        /guide\.md:3:.*target\.md#gone.*\nguide\.md:5:.*#missing/,
+        (error) => {
+          assert.ok(error instanceof RepoError);
+          assert.match(error.message, /guide\.md:3:.*target\.md#gone/);
+          assert.match(error.message, /guide\.md:5:.*#missing/);
+          return true;
+        },
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -150,6 +155,96 @@ describe("tracked Markdown relative-link guardrail", () => {
     try {
       writeFileSync(join(dir, "guide.md"), "Note[^1].\n\n[^1]: Explanation\n");
       assert.doesNotThrow(() => checkMarkdownLinks(dir));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("trims rendered headings before assigning duplicate suffixes", () => {
+    const dir = initTempGitRepo();
+    try {
+      writeFileSync(
+        join(dir, "guide.md"),
+        [
+          '# <a id="legacy"></a> Title',
+          "## Title <!-- todo -->",
+          "[old](#legacy) [first](#title) [second](#title-1)",
+        ].join("\n"),
+      );
+      assert.doesNotThrow(() => checkMarkdownLinks(dir));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores anchors and destinations across Markdown blocks inside an HTML comment", () => {
+    const dir = initTempGitRepo();
+    try {
+      const guide = join(dir, "guide.md");
+      const blocks = [
+        "<div>\n<!--",
+        "# Hidden",
+        "[bad](missing.md)",
+        "[ref]: absent.md",
+        '<span id="bad"></span>',
+        "-->\n</div>",
+        "# Visible",
+        "[ok](#visible)",
+      ];
+      writeFileSync(guide, blocks.join("\n\n"));
+      assert.doesNotThrow(() => checkMarkdownLinks(dir));
+      blocks.push("[heading](#hidden) [element](#bad)");
+      writeFileSync(guide, blocks.join("\n\n"));
+      assert.throws(
+        () => checkMarkdownLinks(dir),
+        (error) => {
+          assert.ok(error instanceof RepoError);
+          assert.match(error.message, /missing anchor.*#hidden/);
+          assert.match(error.message, /missing anchor.*#bad/);
+          return true;
+        },
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks links between unmatched backticks in separate GFM table cells", () => {
+    const dir = initTempGitRepo();
+    try {
+      writeFileSync(
+        join(dir, "guide.md"),
+        "| A | B |\n| --- | --- |\n| ` | [link](missing.md) ` |\n",
+      );
+      assert.throws(() => checkMarkdownLinks(dir), /guide\.md:3:.*missing\.md/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("trims HTML URLs before classifying external and relative destinations", () => {
+    const dir = initTempGitRepo();
+    try {
+      writeFileSync(join(dir, "logo.png"), "");
+      writeFileSync(
+        join(dir, "guide.md"),
+        '<a href=" https://example.org ">link</a> <img src=" logo.png ">',
+      );
+      assert.doesNotThrow(() => checkMarkdownLinks(dir));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("resumes after an HTML comment closes and preserves non-ASCII URL spaces", () => {
+    const dir = initTempGitRepo();
+    try {
+      writeFileSync(join(dir, "target.md"), "# Target");
+      writeFileSync(
+        join(dir, "guide.md"),
+        '<div>\n<!--\n\n<div>--!></div>\n\n<a href="&nbsp;target.md">link</a>',
+      );
+      assert.throws(() => checkMarkdownLinks(dir), /guide\.md:6:.*\u00a0target\.md/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
