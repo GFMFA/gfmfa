@@ -32,6 +32,145 @@ describe("pr validation", () => {
     assert.deepEqual(checkPrBody(noIssueBody), []);
   });
 
+  function withEvidence(evidence: string): string {
+    return VALID_BODY.replace(
+      /- \*\*Before:[\s\S]*?\n\n## Merge Danger/,
+      () => `${evidence}\n\n## Merge Danger`,
+    );
+  }
+
+  it("requires Before and After in alternating pairs", () => {
+    const before = "**Before:** failed";
+    const after = "**After:** passed";
+    const pair = [before, after];
+    assert.deepEqual(checkPrBody(withEvidence(pair.join("\n\n"))), []);
+    assert.deepEqual(
+      checkPrBody(withEvidence([...pair, ...pair].map((line) => `- ${line}`).join("\n"))),
+      [],
+    );
+    for (const lines of [
+      [before],
+      [after],
+      [before, before, after, after],
+      [after, before],
+      [...pair, before],
+      ["Testing finished."],
+    ]) {
+      const evidence = lines.join("\n");
+      assert.match(checkPrBody(withEvidence(evidence)).join("\n"), /Evidence/, evidence);
+    }
+  });
+
+  it("rejects empty fields even alongside a complete pair", () => {
+    const pair = "**Before:** failed\n**After:** passed";
+    for (const empty of ["", "<!-- TODO -->", "\n~~~console\n  \n~~~"]) {
+      for (const label of ["Before", "After"]) {
+        const incomplete = pair.replace(label === "Before" ? "failed" : "passed", empty);
+        assert.match(
+          checkPrBody(withEvidence(`${pair}\n\n${incomplete}`)).join("\n"),
+          new RegExp(label),
+        );
+      }
+      assert.match(
+        checkPrBody(VALID_BODY.replace("Add baseline check.", empty)).join("\n"),
+        /Summary/,
+      );
+    }
+  });
+
+  it("accepts screenshots, multiline prose and literal console output without interpreting it", () => {
+    const image = "![after](https://example.org/run.png)";
+    const evidence = [
+      "- **Before:**",
+      "  ~~~console",
+      "  <!--",
+      "  ## Merge Danger",
+      "  **After:** fake",
+      "  ~~~",
+      "  **After:**",
+      `  ${image}`,
+      "- **Before:**",
+      "  failed on",
+      "  the first run",
+      "  **After:** passed",
+    ].join("\n");
+    assert.deepEqual(checkPrBody(withEvidence(evidence).replace("Add baseline check.", image)), []);
+  });
+
+  it("ignores headings and fields in fences and comments spanning Markdown blocks", () => {
+    for (const [start, end] of [
+      ["~~~md", "~~~"],
+      ["<div>\n<!--", "-->\n</div>"],
+    ]) {
+      const hide = (text: string) => [start, "", text, "", end].join("\n");
+      for (const heading of ["## Summary", "## Evidence", "## Merge Danger"]) {
+        assert.ok(
+          checkPrBody(VALID_BODY.replace(heading, hide(heading))).includes(`missing "${heading}"`),
+        );
+      }
+      const hidden = hide("**Before:** failed\n\n**After:** passed");
+      assert.match(checkPrBody(withEvidence(hidden)).join("\n"), /Evidence/);
+      for (const field of ["**Door:** two-way", "**Blast Radius:** tooling"]) {
+        assert.match(
+          checkPrBody(VALID_BODY.replace(field, hide(field))).join("\n"),
+          /Merge Danger/,
+        );
+      }
+    }
+  });
+
+  it("reports an unpaired Before in local and Actions CLI formats", () => {
+    const dir = mkdtempSync(join(tmpdir(), "gfmfa-pr-cli-"));
+    try {
+      const file = join(dir, "body.md");
+      const event = join(dir, "event.json");
+      const body = withEvidence("**Before:** mentions **After:** in prose");
+      const run = (...args: string[]) =>
+        spawnSync(process.execPath, [join(findRepoRoot(), "tools/repo.ts"), "pr", ...args], {
+          encoding: "utf8",
+          env: { ...process.env, GITHUB_EVENT_PATH: event },
+          timeout: 10000,
+        });
+      writeFileSync(file, VALID_BODY);
+      assert.equal(run("--body-file", file).status, 0);
+      writeFileSync(file, body);
+      writeFileSync(
+        event,
+        JSON.stringify({
+          repository: { full_name: "GFMFA/gfmfa" },
+          pull_request: { number: 5, title: "feat: add tooling check", body, draft: true },
+        }),
+      );
+      const local = run("--body-file", file);
+      const actions = run();
+      assert.equal(local.status, 1);
+      assert.equal(actions.status, 1);
+      assert.match(local.stderr, /^error: .*Evidence.*After/);
+      assert.match(actions.stderr, /^::error::.*Evidence.*After/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not fill fields from an inline comment that spans paragraphs", () => {
+    const evidence = "**Before:** failed <!-- example\n\n**After:** passed\n\n-->";
+    assert.match(checkPrBody(withEvidence(evidence)).join("\n"), /After/);
+    for (const value of ["two-way", "tooling"]) {
+      const body = VALID_BODY.replace(value, "<!-- pending -->");
+      assert.match(checkPrBody(body).join("\n"), /Merge Danger/);
+    }
+  });
+
+  it("does not borrow content from a new heading or sibling list item", () => {
+    for (const evidence of [
+      "**Before:** failed\n**After:**\n\n### Notes",
+      "- **Before:** failed\n- **After:**\n- unrelated note",
+      "- **Before:** failed\n- > **After:**\n- unrelated note",
+    ]) {
+      assert.match(checkPrBody(withEvidence(evidence)).join("\n"), /After/);
+    }
+  });
+
   it("rejects missing sections, wrong order, missing Merge Danger fields, and noisy headers", () => {
     assert.match(checkPrBody("## Summary\n\nHi\n").join("\n"), /missing "## Evidence"/);
     const wrongOrder = `## Evidence\n\n## Summary\n\n## Merge Danger\n\n**Door:** two-way\n**Blast Radius:** docs\n`;
