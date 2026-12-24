@@ -1,6 +1,8 @@
 import { type Bindings, deny } from "./core.ts";
 export const files = "https://www.googleapis.com/drive/v3/files";
-async function credential(e: Bindings) {
+type DriveAuth = Bindings | { accessToken: string };
+async function credential(e: DriveAuth) {
+  if ("accessToken" in e) return e.accessToken;
   const token = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     body: new URLSearchParams({
@@ -17,7 +19,7 @@ async function credential(e: Bindings) {
 }
 
 export async function drive(
-  e: Bindings,
+  e: DriveAuth,
   url: string,
   options: RequestInit = {},
   rollback?: D1PreparedStatement,
@@ -47,7 +49,7 @@ export async function drive(
 export const folderMime = "application/vnd.google-apps.folder";
 type Metadata = { id: string; trashed: boolean; parents: string[]; mimeType: string };
 export async function search<T>(
-  e: Bindings,
+  e: DriveAuth,
   q: string,
   fields: string,
   pageSize: number,
@@ -69,7 +71,7 @@ export async function search<T>(
   return page;
 }
 export async function locate(
-  e: Bindings,
+  e: DriveAuth,
   portalId: string,
   parent: string,
   kind: "folder" | "asset",
@@ -109,7 +111,7 @@ export async function commit(
   }
 }
 export async function start(
-  e: Bindings,
+  e: DriveAuth,
   portalId: string,
   name: string,
   mime: string,

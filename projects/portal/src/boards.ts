@@ -29,7 +29,7 @@ type Board = {
 const info = "pageInfo{hasNextPage endCursor}";
 const fields = `id title number field:field(name:"Status"){... on ProjectV2SingleSelectField{id options{id name}}}`;
 const contents = `items(first:100,after:$after){${info} nodes{id isArchived value:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{optionId}} content{__typename ... on Issue{id number url title repository{nameWithOwner}} ... on PullRequest{id number url title repository{nameWithOwner}} ... on DraftIssue{id title}}}}`;
-export async function board(e: Bindings, token: string, number: number) {
+export async function board(e: Pick<Bindings, "REPO">, token: string, number: number) {
   const cards: Card[] = [];
   let after: string | null = null;
   for (;;) {
@@ -57,7 +57,7 @@ export async function board(e: Bindings, token: string, number: number) {
     after = project.items.pageInfo.endCursor;
   }
 }
-export async function boards(e: Bindings, token: string) {
+export async function boards(e: Pick<Bindings, "REPO">, token: string) {
   const projects: Board[] = [];
   let after: string | null = null;
   for (;;) {
