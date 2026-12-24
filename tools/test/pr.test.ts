@@ -218,6 +218,46 @@ describe("pr validation", () => {
     }
   });
 
+  it("counts visible text in raw HTML blocks across all required sections", () => {
+    const body = withEvidence(
+      "**Before:**\n\n<pre>failure output</pre>\n\n**After:**\n\n<pre>passing output</pre>",
+    )
+      .replace("Add baseline check.", "<p>Add baseline check.</p>")
+      .replace("two-way", "\n\n<div><strong>two-way</strong></div>");
+    assert.deepEqual(checkPrBody(body), []);
+  });
+
+  it("rejects empty, commented and non-rendered HTML in PR sections", () => {
+    for (const html of [
+      "<div></div>",
+      "<p>   </p>",
+      "<p><!-- hidden --></p>",
+      "<script>hidden()</script>",
+      "<style>p { color: red }</style>",
+    ]) {
+      const body = withEvidence(`**Before:** failed\n\n**After:**\n\n${html}`)
+        .replace("Add baseline check.", html)
+        .replace("tooling", `\n\n${html}`);
+      const problems = checkPrBody(body).join("\n");
+      assert.match(problems, /Summary.*empty/, html);
+      assert.match(problems, /empty .*After/, html);
+      assert.match(problems, /Blast Radius/, html);
+    }
+  });
+
+  it("does not fill inline fields with script or style text", () => {
+    for (const html of [
+      "<script>hidden()</script>",
+      "<style>p { color: red }</style>",
+      "*<script>hidden()</script>*",
+      "*<script>&lt;/script&gt;hidden</script>*",
+      "<script>hidden\n\nstill hidden</script>",
+    ]) {
+      const body = withEvidence(`**Before:** ${html}\n**After:** passed`);
+      assert.match(checkPrBody(body).join("\n"), /empty .*Before/, html);
+    }
+  });
+
   it("rejects missing sections, wrong order, missing Merge Danger fields, and noisy headers", () => {
     assert.match(checkPrBody("## Summary\n\nHi\n").join("\n"), /missing "## Evidence"/);
     const wrongOrder = `## Evidence\n\n## Summary\n\n## Merge Danger\n\n**Door:** two-way\n**Blast Radius:** docs\n`;

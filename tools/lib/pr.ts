@@ -132,6 +132,9 @@ function readSections(source: string) {
     },
     {
       inlineCommentPlaceholders: true,
+      onHtmlText(text, line) {
+        if (text.trim()) markContent(line);
+      },
       onHtmlElement(element, line, parent) {
         if (parent?.type === "paragraph") midLineParagraph = parent;
         if (
