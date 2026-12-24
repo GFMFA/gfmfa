@@ -97,7 +97,9 @@ export function Loading() {
 export function Form({
   submit,
   children,
+  label,
 }: {
+  label?: Copy;
   submit: (form: FormData, requestId: string) => Promise<unknown>;
   children: ReactNode;
 }) {
@@ -108,6 +110,7 @@ export function Form({
   }
   return (
     <form
+      aria-label={label && t(label)}
       onInput={edited}
       onChange={edited}
       onSubmit={(event) => {

@@ -3,8 +3,10 @@ import { useEffect, useState } from "react";
 import Markdown from "react-markdown";
 import { nativeMentions } from "../src/codec.ts";
 import type { Form as Template } from "../src/forms.ts";
+import { collectionBody, description, readReference } from "../src/reference.ts";
 import { Status } from "./boards.tsx";
 import { Editor, Media } from "./files.tsx";
+import { Collection, ReferenceForm } from "./references.tsx";
 import {
   Avatar,
   api,
@@ -38,7 +40,7 @@ type Options = {
   issueTypes: { nodes: Term[] };
   discussionCategories: { nodes: Term[] };
 };
-type Post = {
+export type Post = {
   id: string;
   body: string;
   author?: Person;
@@ -86,7 +88,7 @@ export function Threads({
   if (!people || !options) return <Loading />;
   if (detail === "new")
     return <New kind={kind} source={source} people={people} options={options} />;
-  if (detail) return <Read kind={kind} detail={detail} people={people} />;
+  if (detail) return <Read kind={kind} detail={detail} people={people} selected={source} />;
   return <Browse kind={kind} people={people} options={options} />;
 }
 function Browse({ kind, people, options }: { kind: Kind; people: Directory; options: Options }) {
@@ -190,6 +192,9 @@ function Browse({ kind, people, options }: { kind: Kind; people: Directory; opti
             <Avatar person={item.author ?? {}} />
             <div className="grow">
               <strong>{item.title}</strong>
+              {!issue && !item.poll && description(item.body) !== null && (
+                <span className="tag">{t("Reference collection")}</span>
+              )}
               <small>
                 {item.author?.name ?? item.author?.login} · {date(item.updatedAt)} ·{" "}
                 {term((item.issueType ?? item.category)?.name)}{" "}
@@ -279,6 +284,10 @@ function New({
       <Form
         key={index}
         submit={async (data, requestId) => {
+          if (!issue && data.has("collection")) {
+            data.set("body", collectionBody(String(data.get("body"))));
+            data.delete("collection");
+          }
           const body = {
             ...Object.fromEntries(data),
             assigned: data.getAll("assigned"),
@@ -293,6 +302,12 @@ function New({
       >
         {first === -1 && ref && <a href={ref}>{ref}</a>}
         <Field label="Title" name="title" value={source ? original?.title : form?.title} required />
+        {!issue && (
+          <label>
+            <input type="checkbox" name="collection" />
+            {t("Reference collection")}
+          </label>
+        )}
         {issue ? (
           <label>
             {t("Type")}
@@ -437,7 +452,17 @@ const icons: Record<string, string> = {
   ROCKET: "🚀",
   EYES: "👀",
 };
-function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Directory }) {
+function Read({
+  kind,
+  detail,
+  people,
+  selected,
+}: {
+  kind: Kind;
+  detail: string;
+  people: Directory;
+  selected?: string;
+}) {
   const path = `/${kind}/${detail}`;
   const item = useData<Thread>(path);
   const identity = useData<{ access: string }>("/identity");
@@ -445,12 +470,16 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
   const [editing, edit] = useState("");
   const [replying, reply] = useState("");
   if (!item) return <Loading />;
+  const intro = !issue && !item.poll ? description(item.body) : null;
+  const collection = intro !== null;
   async function change(data: object) {
     await api(path, data);
     refresh();
   }
   const direct = identity?.access === "write";
   function render(post: Post, level: number) {
+    const record = collection && level === 1 ? readReference(post.body, location.origin) : null;
+    const text = level === 0 && collection ? intro : post.body;
     const act = (action: string, extra = {}) =>
       run(() => change({ node: post.id, action, ...extra }));
     return (
@@ -461,18 +490,25 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
           <small>{date(post.updatedAt)}</small>
           {post.isAnswer && <span className="tag">{t("Answer")}</span>}
         </div>
-        {editing === post.id ? (
+        {editing === post.id && record ? (
+          <ReferenceForm
+            initial={record}
+            cancel={() => edit("")}
+            save={(body) => change({ action: "edit", node: post.id, body })}
+          />
+        ) : editing === post.id ? (
           <Form
-            submit={async (f) =>
-              change({ action: "edit", node: post.id, ...Object.fromEntries(f) })
-            }
+            submit={async (f) => {
+              if (level === 0 && collection) f.set("body", collectionBody(String(f.get("body"))));
+              await change({ action: "edit", node: post.id, ...Object.fromEntries(f) });
+            }}
           >
             {level === 0 && <Field name="title" label="Title" value={item?.title} required />}
-            <Editor initial={post.body} people={people} />
+            <Editor initial={text} people={people} />
             <button type="submit">{t("Save")}</button>
           </Form>
         ) : (
-          <Body post={post} path={path} people={people} />
+          <Body post={{ ...post, body: text }} path={path} people={people} />
         )}
         {!item?.poll && (
           <div className="row">
@@ -564,6 +600,18 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
       </article>
     );
   }
+  const entry = collection && selected ? item.comments.find((p) => p.id === selected) : null;
+  if (entry)
+    return (
+      <>
+        <a href={`#discussions/${detail}`}>
+          <ArrowLeft size={16} />
+          {t("All references")}
+        </a>
+        <h1>{item.title}</h1>
+        {render(entry, 1)}
+      </>
+    );
   return (
     <>
       <a href={`#${kind}`}>
@@ -615,7 +663,16 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
         </>
       )}
       {render(item, 0)}
-      {item.comments.map((p) => render(p, 1))}
+      {collection ? (
+        <Collection
+          comments={item.comments}
+          number={item.number}
+          render={(post) => render(post, 1)}
+          add={(body, requestId) => change({ action: "comment", body, requestId })}
+        />
+      ) : (
+        item.comments.map((p) => render(p, 1))
+      )}
       {!item.poll && (
         <Form
           submit={async (f, requestId) =>

@@ -23,7 +23,7 @@ type Asset = {
   status: string;
 };
 type Library = { folders: { id: string; name: string; parent: string | null }[]; assets: Asset[] };
-async function upload(file: File, folder: string | null, progress: (n: number) => void) {
+export async function upload(file: File, folder: string | null, progress: (n: number) => void) {
   const { id } = await api<{ id: string }>("/uploads", {
     name: file.name,
     mime: file.type || "application/octet-stream",

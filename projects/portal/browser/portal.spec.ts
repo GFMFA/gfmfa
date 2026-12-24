@@ -211,6 +211,105 @@ async function draft(page: Page) {
   await page.getByLabel("Body").fill("When do we open?");
 }
 
+test("a mobile collection keeps two image sources and replies together after a lost response", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await draft(page);
+  await page.getByLabel("Reference collection").check();
+  await submit(page, "Publish");
+  await page.getByRole("button", { name: "Add reference" }).click();
+  const form = page.getByRole("form", { name: "Reference" });
+  await form.getByLabel("Title").fill("Winter layers");
+  await form.getByLabel("Source URL", { exact: true }).fill("https://example.org/look");
+  const buffer = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  await form
+    .getByLabel("Images")
+    .setInputFiles(
+      ["coat.png", "cuff.png"].map((name) => ({ name, mimeType: "image/png", buffer })),
+    );
+  await form.getByLabel("Image source URL 2").fill("https://example.org/cuff");
+  const save = form.getByRole("button", { name: "Save" });
+  const uploads: string[] = [];
+  await page.route("**/uploads", async (route) => {
+    uploads.push(route.request().postDataJSON().name);
+    if (uploads.length === 2) return route.fulfill({ status: 429 });
+    await route.continue();
+  });
+  // The Drive fixture returns headers only. Supply image bytes after authorization.
+  await page.route("**/assets/*", async (route) => {
+    const response = await route.fetch();
+    expect(response.ok()).toBeTruthy();
+    await route.fulfill({ response, body: buffer });
+  });
+  await page.route(
+    "**/discussions/13",
+    async (route) => {
+      await route.fulfill({ response: await route.fetch(), body: "" });
+    },
+    { times: 1 },
+  );
+  await save.click();
+  await page.locator(".error").click();
+  await save.click();
+  await page.locator(".error").click();
+  await save.click();
+  const board = page.getByRole("region", { name: "Reference collection" });
+  const entry = board.getByRole("link", { name: /Winter layers/ });
+  await expect(entry).toHaveCount(1);
+  expect(uploads).toEqual(["coat.png", "cuff.png", "cuff.png"]);
+  await expect(entry).toContainText("Alex");
+  await expect(entry.getByRole("img")).toHaveCount(2);
+  await expect(entry.getByRole("img").last()).toHaveJSProperty("naturalWidth", 1);
+  await expect(board.getByRole("link", { name: "example.org" })).toHaveCount(2);
+  await expect(board.locator('a[href="https://example.org/cuff"]')).toHaveCount(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+  await entry.click();
+  await page.getByRole("button", { name: "Reply" }).click();
+  await page.locator("article").getByLabel("Body").fill("Keep the cuffs");
+  await retry(page, "Reply");
+  await expect(page.locator(".reply")).toContainText("Keep the cuffs");
+  await page.getByRole("link", { name: "All references" }).click();
+  await page.setViewportSize({ width: 1200, height: 850 });
+  await board.getByRole("button", { name: "Table" }).click();
+  await expect(entry).toContainText("Replies 1");
+});
+
+test("collection edits keep ordinary comments and searchable link submissions separate", async ({
+  page,
+}) => {
+  await draft(page);
+  await page.getByLabel("Reference collection").check();
+  await submit(page, "Publish");
+  await page.getByLabel("Body").fill("Native comment");
+  await submit(page, "Comment");
+  await expect(page.getByText("Native comment")).toBeVisible();
+  await page.getByRole("button", { name: "Add reference" }).click();
+  const form = page.getByRole("form", { name: "Reference" });
+  await form.getByLabel("Source URL", { exact: true }).fill("https://example.org/palette");
+  await form.getByLabel("Tags").fill("pastel");
+  await form.getByRole("button", { name: "Save" }).click();
+  const board = page.getByRole("region", { name: "Reference collection" });
+  await board.getByRole("button", { name: "Table" }).click();
+  await expect(board.getByText("Contributor", { exact: true })).toBeVisible();
+  const query = board.getByLabel("Search references");
+  await query.fill("linen");
+  await expect(board.getByText("pastel")).toHaveCount(0);
+  await expect(page.getByText("Native comment")).toBeVisible();
+  await query.fill("pastel");
+  await board.getByText("pastel").click();
+  await expect(page.getByRole("link", { name: "All references" })).toBeVisible();
+  await page.getByRole("button", { name: "Edit" }).click();
+  await form.getByLabel("Title").fill("Muted tones");
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Muted tones")).toBeVisible();
+  await page.getByRole("link", { name: "All references" }).click();
+  await expect(board.getByText("Muted tones")).toHaveCount(1);
+});
+
 test("replays a discussion, comments and replies but allows a deliberate identical comment", async ({
   page,
 }) => {
