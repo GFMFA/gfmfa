@@ -1,15 +1,15 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { toString as headingText } from "mdast-util-to-string";
+import { SKIP } from "unist-util-visit";
 import { checkBranchName, checkTitle } from "./commit-msg.ts";
 import { ghJson, isRecord, loadGithubEventPayload, RepoError } from "./git.ts";
+import { type MarkdownVisitor, visitMarkdown } from "./markdown.ts";
 
 const MD_ISSUE_LINK_RE =
   /\[[^\]]+\]\((https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[0-9]+)(?:#[^\s)]+)?\)/g;
 const ISSUE_REF_RE =
   /(?:^|[^/A-Za-z0-9_])(https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[0-9]+|(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#[0-9]+)/;
 const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
-const DOOR_RE = /^\*\*Door:\*\*[ \t]*\S/;
-const BLAST_RE = /^\*\*Blast Radius:\*\*[ \t]*\S/;
-const EVIDENCE_PLACEHOLDER_RE = /^[-*]?\s*\*\*(?:Before|After):\*\*\s*$/;
 const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const HTML_HEADERS = ["Accept: application/vnd.github.html+json"] as const;
 
@@ -35,128 +35,171 @@ function countIssueRefs(line: string): number {
   return count;
 }
 
-const FENCE_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
+const BEFORE = "**Before:**";
+const AFTER = "**After:**";
+const DANGER_LABELS = ["**Door:**", "**Blast Radius:**"];
 
-function computeHeadingMask(lines: readonly string[]): boolean[] {
-  const outsideFence: boolean[] = [];
-  let activeFenceChar = "";
-  let activeFenceLen = 0;
+const SECTION_LABELS = new Map([
+  ["## Summary", []],
+  ["## Evidence", [BEFORE, AFTER]],
+  ["## Merge Danger", DANGER_LABELS],
+]);
 
-  for (const line of lines) {
-    const match = FENCE_RE.exec(line);
-    if (!activeFenceChar) {
-      if (match) {
-        const marker = match[1] ?? "";
-        activeFenceChar = marker[0] ?? "";
-        activeFenceLen = marker.length;
-        outsideFence.push(false);
-        continue;
-      }
-      outsideFence.push(true);
-      continue;
+type MarkdownNode = Parameters<MarkdownVisitor>[0];
+
+function hasContent(node: MarkdownNode): boolean {
+  return (
+    node.type === "image" ||
+    node.type === "imageReference" ||
+    ((node.type === "text" || node.type === "code" || node.type === "inlineCode") &&
+      !!node.value.trim())
+  );
+}
+
+interface Field {
+  label: string;
+  endLine: number;
+  filled: boolean;
+}
+
+interface Section {
+  line: number;
+  labels: string[];
+  filled: boolean;
+  fields: Field[];
+}
+
+function readSections(source: string) {
+  const lineCount = source.split("\n").length;
+  const sections = new Map<string, Section>();
+  const duplicates = new Set<string>();
+  function startSection(heading: string, line: number) {
+    const labels = SECTION_LABELS.get(heading);
+    if (!labels) return;
+    if (sections.has(heading)) {
+      duplicates.add(heading);
+      return;
     }
+    const section: Section = { line, labels, filled: false, fields: [] };
+    sections.set(heading, section);
+    return section;
+  }
 
-    outsideFence.push(false);
-    const closeMatch = FENCE_RE.exec(line);
-    if (closeMatch) {
-      const marker = closeMatch[1] ?? "";
-      const rest = line.slice(closeMatch[0].length).trim();
-      if (marker[0] === activeFenceChar && marker.length >= activeFenceLen && rest === "") {
-        activeFenceChar = "";
-        activeFenceLen = 0;
-      }
+  let section: Section | undefined;
+  let field: Field | undefined;
+  const itemEnds: number[] = [];
+
+  function markContent(line: number) {
+    if (!section) return;
+    section.filled = true;
+    if (field && line <= field.endLine) field.filled = true;
+  }
+
+  let midLineParagraph: MarkdownNode | undefined;
+
+  function fieldLabel(node: MarkdownNode, parent: MarkdownNode | undefined) {
+    if (parent?.type !== "paragraph") return;
+    const startsLine = midLineParagraph !== parent;
+    if (node.type === "text" && !/[^ \t]/.test(node.value)) return;
+    const endsLine =
+      node.type === "break" || (node.type === "text" && /\n[ \t]*$/.test(node.value));
+    midLineParagraph = endsLine ? undefined : parent;
+    if (startsLine && node.type === "strong") {
+      return source.slice(node.position?.start.offset, node.position?.end.offset);
     }
   }
-  return outsideFence;
+
+  visitMarkdown(
+    source,
+    (node, _, parent) => {
+      if (!node.position) return;
+      const line = node.position.start.line;
+      if (node.type === "heading") field = undefined;
+      if (node.type === "heading" && node.depth === 2 && parent?.type === "root") {
+        section = startSection(`## ${headingText(node, { includeHtml: false }).trim()}`, line);
+        return SKIP;
+      }
+      if (!section) return;
+      while ((itemEnds.at(-1) ?? lineCount) < line) itemEnds.pop();
+      if (node.type === "listItem") itemEnds.push(node.position.end.line);
+      const label = fieldLabel(node, parent);
+      if (label && section.labels.includes(label)) {
+        field = { label, filled: false, endLine: itemEnds.at(-1) ?? lineCount };
+        section.fields.push(field);
+        return SKIP;
+      }
+      if (hasContent(node)) markContent(line);
+    },
+    {
+      inlineCommentPlaceholders: true,
+      onHtmlText(text, line) {
+        if (text.trim()) markContent(line);
+      },
+      onHtmlElement(element, line, parent) {
+        if (parent?.type === "paragraph") midLineParagraph = parent;
+        if (
+          element.tagName === "img" &&
+          element.attrs.some(({ name, value }) => name === "src" && value.trim())
+        ) {
+          markContent(line);
+        }
+      },
+    },
+  );
+  return { sections, duplicates };
 }
 
-function sectionLines(
-  lines: readonly string[],
-  outsideFence: readonly boolean[],
-  startIndex: number,
-): string[] {
-  const body: string[] = [];
-  for (let i = startIndex + 1; i < lines.length; i += 1) {
-    const line = lines[i] ?? "";
-    if (outsideFence[i] && line.startsWith("## ")) break;
-    body.push(line);
+function checkEvidence({ fields, filled }: Section): string[] {
+  if (!filled) return ['"## Evidence" is empty'];
+  if (!fields.length) return [`"## Evidence" needs a "${BEFORE}" and "${AFTER}" pair`];
+  let expected = BEFORE;
+  for (const { label, filled } of fields) {
+    if (label !== expected) return [`"## Evidence" expected "${expected}" before "${label}"`];
+    if (!filled) return [`"## Evidence" has an empty "${label}"`];
+    expected = label === BEFORE ? AFTER : BEFORE;
   }
-  return body;
-}
-
-function checkNonEmptySection(
-  lines: readonly string[],
-  outsideFence: readonly boolean[],
-  startIndex: number,
-  heading: string,
-  ignoreLine?: (trimmed: string) => boolean,
-): string[] {
-  const hasContent = sectionLines(lines, outsideFence, startIndex).some((line) => {
-    const trimmed = line.trim();
-    if (!trimmed) return false;
-    return ignoreLine ? !ignoreLine(trimmed) : true;
-  });
-  return hasContent ? [] : [`"${heading}" is empty`];
-}
-
-function checkMergeDangerSection(
-  lines: readonly string[],
-  outsideFence: readonly boolean[],
-  startIndex: number,
-): string[] {
-  let hasDoor = false;
-  let hasBlast = false;
-  for (const line of sectionLines(lines, outsideFence, startIndex)) {
-    if (DOOR_RE.test(line)) hasDoor = true;
-    if (BLAST_RE.test(line)) hasBlast = true;
-  }
-  const problems: string[] = [];
-  if (!hasDoor) problems.push('"## Merge Danger" is missing "**Door:**"');
-  if (!hasBlast) problems.push('"## Merge Danger" is missing "**Blast Radius:**"');
-  return problems;
+  return expected === AFTER ? [`"## Evidence" is missing "${AFTER}"`] : [];
 }
 
 export function checkPrBody(body: string): string[] {
-  const cleaned = stripHtmlComments(body.replace(/\r\n/g, "\n").replace(/\r/g, "\n"));
-  const lines = cleaned.split("\n");
-  const outsideFence = computeHeadingMask(lines);
-  const findHeading = (target: string): number =>
-    lines.findIndex((line, i) => outsideFence[i] && line.trimEnd() === target);
-  const summaryIdx = findHeading("## Summary");
-  const evidenceIdx = findHeading("## Evidence");
-  const mergeDangerIdx = findHeading("## Merge Danger");
+  const source = body.replace(/\r\n?/g, "\n");
+  const { sections, duplicates } = readSections(source);
+  const summary = sections.get("## Summary");
+  const evidence = sections.get("## Evidence");
+  const danger = sections.get("## Merge Danger");
 
-  const problems: string[] = [];
-  if (summaryIdx === -1) problems.push('missing "## Summary"');
-  if (evidenceIdx === -1) problems.push('missing "## Evidence"');
-  if (mergeDangerIdx === -1) problems.push('missing "## Merge Danger"');
+  const problems = Array.from(duplicates, (heading) => `duplicate "${heading}"`);
+  if (!summary) problems.push('missing "## Summary"');
+  if (!evidence) problems.push('missing "## Evidence"');
+  if (!danger) problems.push('missing "## Merge Danger"');
   if (
-    summaryIdx !== -1 &&
-    evidenceIdx !== -1 &&
-    mergeDangerIdx !== -1 &&
-    !(summaryIdx < evidenceIdx && evidenceIdx < mergeDangerIdx)
+    summary &&
+    evidence &&
+    danger &&
+    !(summary.line < evidence.line && evidence.line < danger.line)
   ) {
     problems.push('"## Summary", "## Evidence", and "## Merge Danger" are out of order');
   }
-
-  if (summaryIdx !== -1) {
-    for (const line of lines.slice(0, summaryIdx)) {
+  if (summary) {
+    const header = source
+      .split("\n")
+      .slice(0, summary.line - 1)
+      .join("\n");
+    for (const line of stripHtmlComments(header).split("\n")) {
       const trimmed = line.trim();
       if (trimmed && countIssueRefs(trimmed) !== 1) {
         problems.push(`header line "${trimmed}" must reference one issue`);
       }
     }
-    problems.push(...checkNonEmptySection(lines, outsideFence, summaryIdx, "## Summary"));
+    if (!summary.filled) problems.push('"## Summary" is empty');
   }
-  if (evidenceIdx !== -1) {
-    problems.push(
-      ...checkNonEmptySection(lines, outsideFence, evidenceIdx, "## Evidence", (line) =>
-        EVIDENCE_PLACEHOLDER_RE.test(line),
-      ),
-    );
-  }
-  if (mergeDangerIdx !== -1) {
-    problems.push(...checkMergeDangerSection(lines, outsideFence, mergeDangerIdx));
+  if (evidence) problems.push(...checkEvidence(evidence));
+  if (danger) {
+    for (const label of DANGER_LABELS) {
+      if (!danger.fields.some((field) => field.label === label && field.filled)) {
+        problems.push(`"## Merge Danger" is missing "${label}"`);
+      }
+    }
   }
   return problems;
 }
