@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { toString as headingText } from "mdast-util-to-string";
 import { SKIP } from "unist-util-visit";
 import { checkBranchName, checkTitle } from "./commit-msg.ts";
 import { ghJson, isRecord, loadGithubEventPayload, RepoError } from "./git.ts";
@@ -34,11 +35,13 @@ function countIssueRefs(line: string): number {
   return count;
 }
 
-const EVIDENCE_LABELS = ["**Before:**", "**After:**"];
+const BEFORE = "**Before:**";
+const AFTER = "**After:**";
 const DANGER_LABELS = ["**Door:**", "**Blast Radius:**"];
 
 const SECTION_LABELS = new Map([
-  ["## Evidence", EVIDENCE_LABELS],
+  ["## Summary", []],
+  ["## Evidence", [BEFORE, AFTER]],
   ["## Merge Danger", DANGER_LABELS],
 ]);
 
@@ -67,13 +70,18 @@ interface Section {
 }
 
 function readSections(source: string) {
-  const lines = source.split("\n");
+  const lineCount = source.split("\n").length;
   const sections = new Map<string, Section>();
-  function startSection(line: number): Section {
-    const heading = lines[line - 1].trimEnd();
-    const labels = SECTION_LABELS.get(heading) ?? [];
-    const section = { line, labels, filled: false, fields: [] };
-    if (!sections.has(heading)) sections.set(heading, section);
+  const duplicates = new Set<string>();
+  function startSection(heading: string, line: number) {
+    const labels = SECTION_LABELS.get(heading);
+    if (!labels) return;
+    if (sections.has(heading)) {
+      duplicates.add(heading);
+      return;
+    }
+    const section: Section = { line, labels, filled: false, fields: [] };
+    sections.set(heading, section);
     return section;
   }
 
@@ -81,12 +89,24 @@ function readSections(source: string) {
   let field: Field | undefined;
   const itemEnds: number[] = [];
 
+  function markContent(line: number) {
+    if (!section) return;
+    section.filled = true;
+    if (field && line <= field.endLine) field.filled = true;
+  }
+
+  let midLineParagraph: MarkdownNode | undefined;
+
   function fieldLabel(node: MarkdownNode, parent: MarkdownNode | undefined) {
-    if (node.type !== "strong" || parent?.type !== "paragraph" || !node.position) return;
-    const { start, end } = node.position;
-    const prefix = lines[start.line - 1].slice(0, start.column - 1);
-    if (parent.children[0] !== node && prefix.trim()) return;
-    return source.slice(start.offset, end.offset);
+    if (parent?.type !== "paragraph") return;
+    const startsLine = midLineParagraph !== parent;
+    if (node.type === "text" && !/[^ \t]/.test(node.value)) return;
+    const endsLine =
+      node.type === "break" || (node.type === "text" && /\n[ \t]*$/.test(node.value));
+    midLineParagraph = endsLine ? undefined : parent;
+    if (startsLine && node.type === "strong") {
+      return source.slice(node.position?.start.offset, node.position?.end.offset);
+    }
   }
 
   visitMarkdown(
@@ -96,47 +116,56 @@ function readSections(source: string) {
       const line = node.position.start.line;
       if (node.type === "heading") field = undefined;
       if (node.type === "heading" && node.depth === 2 && parent?.type === "root") {
-        section = startSection(line);
+        section = startSection(`## ${headingText(node, { includeHtml: false }).trim()}`, line);
         return SKIP;
       }
       if (!section) return;
-      while ((itemEnds.at(-1) ?? lines.length) < line) itemEnds.pop();
+      while ((itemEnds.at(-1) ?? lineCount) < line) itemEnds.pop();
       if (node.type === "listItem") itemEnds.push(node.position.end.line);
       const label = fieldLabel(node, parent);
       if (label && section.labels.includes(label)) {
-        field = { label, filled: false, endLine: itemEnds.at(-1) ?? lines.length };
+        field = { label, filled: false, endLine: itemEnds.at(-1) ?? lineCount };
         section.fields.push(field);
         return SKIP;
       }
-      if (!hasContent(node)) return;
-      section.filled = true;
-      if (field && line <= field.endLine) field.filled = true;
+      if (hasContent(node)) markContent(line);
     },
-    { inlineCommentPlaceholders: true },
+    {
+      inlineCommentPlaceholders: true,
+      onHtmlElement(element, line, parent) {
+        if (parent?.type === "paragraph") midLineParagraph = parent;
+        if (
+          element.tagName === "img" &&
+          element.attrs.some(({ name, value }) => name === "src" && value.trim())
+        ) {
+          markContent(line);
+        }
+      },
+    },
   );
-  return sections;
+  return { sections, duplicates };
 }
 
 function checkEvidence({ fields, filled }: Section): string[] {
   if (!filled) return ['"## Evidence" is empty'];
-  if (!fields.length) return ['"## Evidence" needs a "**Before:**" and "**After:**" pair'];
-  let expected = "**Before:**";
+  if (!fields.length) return [`"## Evidence" needs a "${BEFORE}" and "${AFTER}" pair`];
+  let expected = BEFORE;
   for (const { label, filled } of fields) {
     if (label !== expected) return [`"## Evidence" expected "${expected}" before "${label}"`];
     if (!filled) return [`"## Evidence" has an empty "${label}"`];
-    expected = label === "**Before:**" ? "**After:**" : "**Before:**";
+    expected = label === BEFORE ? AFTER : BEFORE;
   }
-  return expected === "**After:**" ? ['"## Evidence" is missing "**After:**"'] : [];
+  return expected === AFTER ? [`"## Evidence" is missing "${AFTER}"`] : [];
 }
 
 export function checkPrBody(body: string): string[] {
   const source = body.replace(/\r\n?/g, "\n");
-  const sections = readSections(source);
+  const { sections, duplicates } = readSections(source);
   const summary = sections.get("## Summary");
   const evidence = sections.get("## Evidence");
   const danger = sections.get("## Merge Danger");
 
-  const problems: string[] = [];
+  const problems = Array.from(duplicates, (heading) => `duplicate "${heading}"`);
   if (!summary) problems.push('missing "## Summary"');
   if (!evidence) problems.push('missing "## Evidence"');
   if (!danger) problems.push('missing "## Merge Danger"');

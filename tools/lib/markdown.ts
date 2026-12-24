@@ -20,50 +20,52 @@ interface MarkdownIndex {
   links: { line: number; url: string }[];
 }
 
-type HtmlFragment = DefaultTreeAdapterMap["documentFragment"];
+type HtmlElement = DefaultTreeAdapterMap["element"];
 
-function indexHtml(fragment: HtmlFragment, line: number, { anchors, links }: MarkdownIndex) {
-  const pending = [...fragment.childNodes];
-  for (const node of pending) {
-    if (!("attrs" in node)) continue;
-    for (const { name, value } of node.attrs) {
-      if (name === "id" || (name === "name" && node.tagName === "a")) anchors.add(value);
-      if ((node.tagName === "a" && name === "href") || (node.tagName === "img" && name === "src")) {
-        const start = node.sourceCodeLocation?.attrs?.[name]?.startLine ?? 1;
-        const url = value.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, "");
-        links.push({ line: line + start - 1, url });
-      }
+function indexHtml(node: HtmlElement, line: number, { anchors, links }: MarkdownIndex) {
+  for (const { name, value } of node.attrs) {
+    if (name === "id" || (name === "name" && node.tagName === "a")) anchors.add(value);
+    if ((node.tagName === "a" && name === "href") || (node.tagName === "img" && name === "src")) {
+      const start = node.sourceCodeLocation?.attrs?.[name]?.startLine ?? 1;
+      const url = value.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, "");
+      links.push({ line: line + start - 1, url });
     }
-    pending.push(...node.childNodes);
   }
 }
 
 export type MarkdownVisitor = BuildVisitor<ReturnType<typeof parseMarkdown>>;
+
+type MarkdownParent = Parameters<MarkdownVisitor>[2];
 
 export function visitMarkdown(
   source: string,
   visitor: MarkdownVisitor,
   options: {
     inlineCommentPlaceholders?: boolean;
-    onHtml?: (fragment: HtmlFragment, line: number) => void;
+    onHtmlElement?: (element: HtmlElement, line: number, parent: MarkdownParent) => void;
   } = {},
 ) {
   let commentOpen = false;
-  function readHtml(html: string, line: number) {
+  function readHtml(html: string, line: number, parent: MarkdownParent) {
     const fragment = parseFragment(html, {
       sourceCodeLocationInfo: true,
       onParseError(error) {
         if (error.code === "eof-in-comment") commentOpen = true;
       },
     });
-    options.onHtml?.(fragment, line);
+    const pending = [...fragment.childNodes];
+    for (const node of pending) {
+      if (!("attrs" in node)) continue;
+      options.onHtmlElement?.(node, line, parent);
+      pending.push(...node.childNodes);
+    }
   }
 
   // An inline comment interrupted by a paragraph break starts in a text node.
-  function visibleText(raw: string, value: string, line: number) {
+  function visibleText(raw: string, value: string, line: number, parent: MarkdownParent) {
     const start = raw.indexOf("<!--");
     if (start < 0 || raw[start - 1] === "\\") return value;
-    readHtml(raw.slice(start), line);
+    readHtml(raw.slice(start), line, parent);
     return commentOpen ? value.slice(0, value.indexOf("<!--")) : value;
   }
 
@@ -77,14 +79,14 @@ export function visitMarkdown(
       const prefix = node.value.slice(0, end.index + end[0].length);
       commentOpen = false;
       const rest = node.value.slice(prefix.length);
-      if (node.type === "html") return readHtml(rest, line + prefix.split("\n").length - 1);
+      if (node.type === "html") return readHtml(rest, line + prefix.split("\n").length - 1, parent);
       if (!rest) return;
       node = { ...node, value: rest };
     }
-    if (node.type === "html") return readHtml(node.value, line);
+    if (node.type === "html") return readHtml(node.value, line, parent);
     if (options.inlineCommentPlaceholders && node.type === "text" && node.value.includes("<!--")) {
       const raw = source.slice(node.position?.start.offset, node.position?.end.offset);
-      node = { ...node, value: visibleText(raw, node.value, line) };
+      node = { ...node, value: visibleText(raw, node.value, line, parent) };
     }
     return visitor(node, index, parent);
   });
@@ -110,7 +112,7 @@ export function indexMarkdown(source: string): MarkdownIndex {
           break;
       }
     },
-    { onHtml: (fragment, line) => indexHtml(fragment, line, index) },
+    { onHtmlElement: (element, line) => indexHtml(element, line, index) },
   );
   return index;
 }
