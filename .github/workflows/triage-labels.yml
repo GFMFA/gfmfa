@@ -20,9 +20,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
-      - run: node tools/repo.ts triage-labels
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run repo triage-labels
         env:
           GH_TOKEN: ${{ github.token }}

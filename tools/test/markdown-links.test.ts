@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
-import { gitText } from "../lib/git.ts";
+import { gitText, RepoError } from "../lib/git.ts";
 import { checkMarkdownLinks } from "../lib/markdown-links.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
@@ -16,7 +17,240 @@ function initTempGitRepo(): string {
 }
 
 describe("tracked Markdown relative-link guardrail", () => {
-  it("passes on valid relative links while ignoring code blocks, inline code, comments, escaped brackets, external URLs, and anchors", () => {
+  it("reports missing local and cross-file anchors at their source lines", () => {
+    const dir = initTempGitRepo();
+    try {
+      writeFileSync(join(dir, "target.md"), "# Exists\n");
+      const source = join(dir, "source.md");
+      writeFileSync(source, "# Source\n[local](#source) [other](target.md#exists)\n");
+      assert.doesNotThrow(() => checkMarkdownLinks(dir));
+      writeFileSync(source, "# Source\n[local](#absent)\n[other](target.md#absent)\n");
+      assert.throws(
+        () => checkMarkdownLinks(dir),
+        (error) => {
+          assert.ok(error instanceof RepoError);
+          assert.match(error.message, /source\.md:2:.*missing anchor.*#absent/);
+          assert.match(error.message, /source\.md:3:.*missing anchor.*target\.md#absent/);
+          return true;
+        },
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("matches rendered headings, duplicate suffixes and explicit HTML anchors", () => {
+    const dir = initTempGitRepo();
+    try {
+      writeFileSync(join(dir, "source.ts"), "export {};\n");
+      writeFileSync(
+        join(dir, "target.md"),
+        [
+          "# **Café**: [Run](source.ts) `now`!",
+          "",
+          "*Café*: Run now?",
+          "===============",
+          "",
+          "### Café Run now",
+          "",
+          '<div data-id="fake" ID="Custom&amp;ID"><a name=legacy></a></div>',
+          "",
+          "See <span id='inline'>here</span>.",
+        ].join("\n"),
+      );
+      writeFileSync(
+        join(dir, "guide.md"),
+        [
+          "[first](target.md#caf%C3%A9-run-now)",
+          "[second](target.md#café-run-now-1)",
+          "[third](target.md#café-run-now-2)",
+          "[block](target.md#Custom%26ID) [named](target.md#legacy) [inline](target.md#inline)",
+          "[line](source.ts#L1) [directory](./#ignored)",
+        ].join("\n"),
+      );
+      assert.doesNotThrow(() => checkMarkdownLinks(dir));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("fails CLI verification when only code or comments contain the requested anchors", () => {
+    const dir = initTempGitRepo();
+    try {
+      writeFileSync(
+        join(dir, "target.markdown"),
+        [
+          "~~~",
+          "# Fenced",
+          "[ignored](#absent)",
+          "~~~",
+          "",
+          "    # Indented",
+          "",
+          "`<a name=inline></a>`",
+          "",
+          "<!--",
+          "# Hidden",
+          '<span id="comment"></span>',
+          "-->",
+          "",
+          "# Visible",
+          '<a data-id="fake"></a>',
+        ].join("\n"),
+      );
+      const absent = ["fenced", "indented", "inline", "hidden", "comment", "fake", "visible-1"];
+      writeFileSync(
+        join(dir, "source.md"),
+        [...absent, "visible"].map((id) => `[jump](target.markdown#${id})`).join("\n"),
+      );
+      const result = spawnSync(process.execPath, [join(REPO_ROOT, "tools/repo.ts"), "verify"], {
+        cwd: dir,
+        encoding: "utf8",
+      });
+      assert.equal(result.status, 1);
+      for (const [index, id] of absent.entries()) {
+        assert.ok(
+          result.stderr.includes(
+            `source.md:${index + 1}: missing anchor in relative link "target.markdown#${id}"`,
+          ),
+          result.stderr,
+        );
+      }
+      assert.doesNotMatch(result.stderr, /source\.md:8:|#absent/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks relative HTML links at the attribute line", () => {
+    const dir = initTempGitRepo();
+    try {
+      writeFileSync(join(dir, "target.md"), "# Exists\n");
+      writeFileSync(
+        join(dir, "guide.md"),
+        [
+          '<div><a href="target.md#exists">Valid</a>',
+          "<a",
+          ' href="target.md#gone">Broken</a></div>',
+          "",
+          'Inline <a href="#missing">link</a>.',
+        ].join("\n"),
+      );
+      assert.throws(
+        () => checkMarkdownLinks(dir),
+        (error) => {
+          assert.ok(error instanceof RepoError);
+          assert.match(error.message, /guide\.md:3:.*target\.md#gone/);
+          assert.match(error.message, /guide\.md:5:.*#missing/);
+          return true;
+        },
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not interpret GitHub footnote text as a reference destination", () => {
+    const dir = initTempGitRepo();
+    try {
+      writeFileSync(join(dir, "guide.md"), "Note[^1].\n\n[^1]: Explanation\n");
+      assert.doesNotThrow(() => checkMarkdownLinks(dir));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("trims rendered headings before assigning duplicate suffixes", () => {
+    const dir = initTempGitRepo();
+    try {
+      writeFileSync(
+        join(dir, "guide.md"),
+        [
+          '# <a id="legacy"></a> Title',
+          "## Title <!-- todo -->",
+          "[old](#legacy) [first](#title) [second](#title-1)",
+        ].join("\n"),
+      );
+      assert.doesNotThrow(() => checkMarkdownLinks(dir));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores anchors and destinations across Markdown blocks inside an HTML comment", () => {
+    const dir = initTempGitRepo();
+    try {
+      const guide = join(dir, "guide.md");
+      const blocks = [
+        "<div>\n<!--",
+        "# Hidden",
+        "[bad](missing.md)",
+        "[ref]: absent.md",
+        '<span id="bad"></span>',
+        "-->\n</div>",
+        "# Visible",
+        "[ok](#visible)",
+      ];
+      writeFileSync(guide, blocks.join("\n\n"));
+      assert.doesNotThrow(() => checkMarkdownLinks(dir));
+      blocks.push("[heading](#hidden) [element](#bad)");
+      writeFileSync(guide, blocks.join("\n\n"));
+      assert.throws(
+        () => checkMarkdownLinks(dir),
+        (error) => {
+          assert.ok(error instanceof RepoError);
+          assert.match(error.message, /missing anchor.*#hidden/);
+          assert.match(error.message, /missing anchor.*#bad/);
+          return true;
+        },
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks links between unmatched backticks in separate GFM table cells", () => {
+    const dir = initTempGitRepo();
+    try {
+      writeFileSync(
+        join(dir, "guide.md"),
+        "| A | B |\n| --- | --- |\n| ` | [link](missing.md) ` |\n",
+      );
+      assert.throws(() => checkMarkdownLinks(dir), /guide\.md:3:.*missing\.md/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("trims HTML URLs before classifying external and relative destinations", () => {
+    const dir = initTempGitRepo();
+    try {
+      writeFileSync(join(dir, "logo.png"), "");
+      writeFileSync(
+        join(dir, "guide.md"),
+        '<a href=" https://example.org ">link</a> <img src=" logo.png ">',
+      );
+      assert.doesNotThrow(() => checkMarkdownLinks(dir));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("resumes after an HTML comment closes and preserves non-ASCII URL spaces", () => {
+    const dir = initTempGitRepo();
+    try {
+      writeFileSync(join(dir, "target.md"), "# Target");
+      writeFileSync(
+        join(dir, "guide.md"),
+        '<div>\n<!--\n\n<div>--!></div>\n\n<a href="&nbsp;target.md">link</a>',
+      );
+      assert.throws(() => checkMarkdownLinks(dir), /guide\.md:6:.*\u00a0target\.md/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("passes on valid relative links while ignoring code blocks, inline code, comments, escaped brackets, and external URLs", () => {
     const dir = initTempGitRepo();
     try {
       mkdirSync(join(dir, "docs", "sub"), { recursive: true });
@@ -32,10 +266,10 @@ describe("tracked Markdown relative-link guardrail", () => {
           "",
           "Valid links:",
           "- [Root](../README.md)",
-          '- [Target](./target.md#section "Title")',
+          '- [Target](./target.md#target "Title")',
           "- [Directory](./sub/)",
           "- [Space](<./with space.md>)",
-          "- [Encoded](with%20space.md?raw=1#top)",
+          "- [Encoded](with%20space.md?raw=1#space)",
           "- [Paren](sub/note(1).md)",
           "- [Escaped paren](sub/note\\(1\\).md)",
           "- [Ref][ref-target]",
@@ -43,12 +277,11 @@ describe("tracked Markdown relative-link guardrail", () => {
           "Ignored non-relative, escaped, or code links:",
           "- [External](https://example.com/missing.md)",
           "- [Mail](mailto:test@example.com)",
-          "- [Anchor](#local-heading)",
           "- Escaped bracket: \\[Not a link](./missing-escaped.md)",
           "- Inline code: `[Not a link](./missing-inline.md)` and `` `[also ignored](./missing2.md)` ``",
           "- <!-- [Commented](./missing-comment.md) -->",
           "",
-          "    [Indented code block](./missing-indented.md)",
+          "      [Indented code block](./missing-indented.md)",
           "",
           "> ```markdown",
           "> [Quoted fenced](./missing-quoted-fence.md)",
@@ -191,7 +424,7 @@ describe("tracked Markdown relative-link guardrail", () => {
     }
   });
 
-  it("skips binary entries and dist Markdown files", () => {
+  it("skips binary and dist sources but checks anchors linked from outside dist", () => {
     const dir = initTempGitRepo();
     try {
       mkdirSync(join(dir, "dist"), { recursive: true });
@@ -204,6 +437,9 @@ describe("tracked Markdown relative-link guardrail", () => {
         { relPath: "dist/generated.md", isBinary: false },
       ];
       assert.doesNotThrow(() => checkMarkdownLinks(dir, entries));
+
+      writeFileSync(join(dir, "guide.md"), "[jump](dist/generated.md#absent)\n");
+      assert.throws(() => checkMarkdownLinks(dir), /guide\.md:1:.*missing anchor.*#absent/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

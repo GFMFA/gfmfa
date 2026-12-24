@@ -1,5 +1,7 @@
 packages:
+  - "tools"
   - "projects/*"
+hoist: false
 allowBuilds:
   esbuild: false
   workerd: false
