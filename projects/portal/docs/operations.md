@@ -67,11 +67,23 @@ Prepare the sandbox files above. Set the four Cloudflare environment variables f
 $env:SANDBOX_CONFIG = $merged
 $env:PORTAL_DOMAIN = Get-Content -Raw -LiteralPath $hostname -ErrorAction Stop
 if (!$env:PORTAL_DOMAIN) { throw "Missing sandbox hostname" }
-pnpm exec cf build &&
-  pnpm exec cf deploy --prebuilt --dry-run --secrets-file "$env:SANDBOX_CONFIG"
+pnpm exec cf build
+if ($LASTEXITCODE -ne 0) { throw "Sandbox build failed" }
 ```
 
-Continue only after a successful preview matching the sandbox hostname, D1, Queue, email and secret bindings. For first use, apply the [Day 1 migrations](../migrations) in order to an empty database. They define Members and Groups, GitHub identities, Node Sidecars, storage, events and submission receipts. Deploy only after all migrations succeed.
+Check routing in the emitted Worker configuration. The only Custom Domain must match the prepared hostname and both default URL flags must be false. The dry run previews bindings separately.
+
+```powershell
+$worker = Get-Content -Raw -LiteralPath '.cloudflare/output/v1/workers/default/worker.config.json' -ErrorAction Stop |
+  ConvertFrom-Json -ErrorAction Stop
+if ($worker.domains.Count -ne 1 -or $worker.domains[0] -cne $env:PORTAL_DOMAIN -or
+    $false -ne $worker.workersDev -or $false -ne $worker.previewUrls) {
+  throw "Unexpected Worker routing"
+}
+pnpm exec cf deploy --prebuilt --dry-run --secrets-file "$env:SANDBOX_CONFIG"
+```
+
+Continue only after a successful preview matching the sandbox D1, Queue, email and secret bindings. For first use, apply the [Day 1 migrations](../migrations) in order to an empty database. They define Members and Groups, GitHub identities, Node Sidecars, storage, events and submission receipts. Deploy only after all migrations succeed.
 
 ```powershell
 if (!$env:PORTAL_DOMAIN) { throw "Missing sandbox hostname" }
@@ -115,19 +127,21 @@ Keep raw evidence private. Share only sanitized results with the tested commit a
 
 1. Keep the Actions variable `PORTAL_DEPLOY` disabled until sandbox acceptance passes. Provision production separately. Store the production core and optional settings as separate Actions secrets named `PORTAL_CONFIG` and `PORTAL_SETTINGS`. Set secrets `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `PORTAL_DB`, and variable `PORTAL_WORKER` from the inventory.
 2. Check the [Day 1 schema](../migrations) against an empty database for the first deployment. For later releases, record a D1 recovery point and verify that both Worker versions support the proposed schema and pending messages.
-3. Match the target revision to the accepted candidate and check for pending runs. A rerun uses its original revision. Set `PORTAL_DEPLOY` to `true`. Matching pushes to `main` and manual runs of the [Portal workflow](../../../.github/workflows/portal.yml) on `main` can deploy after both `portal-verify` and `browser` pass. For a single release, isolate that run and disable the variable once deployment starts.
+3. Match the target revision to the accepted candidate and check for pending runs. Set `PORTAL_DEPLOY` to `true`. Matching pushes to `main` and manual runs of the [Portal workflow](../../../.github/workflows/portal.yml) on `main` can deploy after both `portal-verify` and `browser` pass. For a single release, isolate that run and disable the variable once deployment starts.
 4. Confirm build, migration and deployment success for the accepted revision. Verify sign-in and authenticated directory access on the production Custom Domain.
 
 **Settings-only release**: Validate the new settings with the vaulted core. Replace only `PORTAL_SETTINGS`, then dispatch the workflow manually on `main` under the same release checks. Use `{}` to restore defaults.
 
 ## Upgrade an enabled deployment
 
-1. Set `PORTAL_DEPLOY` to `false`. Confirm every active or queued production deployment has finished or been cancelled.
-2. Retrieve the validated eighteen-field backup. Move only the three runtime fields into [settings](#prepare-private-configuration). Prepare the split files locally and compare all eighteen merged names and string values with the backup in private. Proceed only on exact equivalence, including a byte-for-byte unchanged `KEY`.
-3. Save the split core and optional settings to the corresponding Actions secrets. Verify the production Cloudflare API token can apply Worker Custom Domain bindings in the target zone.
-4. Merge the workflow change while deployment remains disabled. Wait for its checks to finish, then re-enable `PORTAL_DEPLOY` and follow the [manual release checks](#release-to-production) on `main`.
+The [workflow at `0b5998e`](https://github.com/GFMFA/gfmfa/blob/0b5998e/.github/workflows/portal.yml) passes a single secret to the [validator at `0b5998e`](https://github.com/GFMFA/gfmfa/blob/0b5998e/projects/portal/operator.ts). After splitting secrets, never rerun a pre-split workflow run. It uses its original revision and silently defaults missing settings. Redeploy with `workflow_dispatch` on current `main` or complete the older workflow rollback below.
 
-**Older workflow rollback**: Repeat the deployment freeze and drain. Restore the complete merged eighteen-field payload with the original `KEY` to `PORTAL_CONFIG` before restoring the older workflow. Its validator reads only that secret and silently substitutes defaults for missing runtime fields. Complete the [compatibility checks](#roll-back-a-release) before enabling an eligible push to `main`. Verify Custom Domain routing and default URL exposure after rollback.
+1. Set `PORTAL_DEPLOY` to `false`. Confirm every active or queued production deployment has finished or been cancelled.
+2. Retrieve the validated eighteen-field backup. Move only the three runtime fields into [settings](#prepare-private-configuration). If `MAX_BYTES` or `GRACE` used non-decimal syntax accepted by that validator, convert each such value to a positive base-10 integer string preserving its exact numeric value. Prepare the split files locally. Compare all eighteen merged fields privately against the backup. Require numeric equality for converted limits and byte-for-byte equality for every other value, including `KEY`.
+3. Save the split core and optional settings to the corresponding Actions secrets. Verify the production Cloudflare API token can apply Worker Custom Domain bindings in the target zone.
+4. Keep `PORTAL_DEPLOY` disabled through the merge and its checks. Once they pass, follow [Release to production](#release-to-production) from the start. Enable deployment only at step 3 and dispatch the workflow on `main`.
+
+**Older workflow rollback**: Repeat the deployment freeze and drain. Restore the complete merged eighteen-field payload with the original `KEY` to `PORTAL_CONFIG` before restoring the older workflow. Complete the [compatibility checks](#roll-back-a-release) before enabling an eligible push to `main`. Verify Custom Domain routing and default URL exposure after rollback.
 
 ## Roll back a release
 

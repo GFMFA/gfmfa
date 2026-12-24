@@ -3,7 +3,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "config": "node operator.ts",
     "probe": "node probe.ts",
     "browser": "vite build --config browser/vite.ts && playwright test",
     "test": "node --test test/codec.test.ts test/operator.test.ts && vitest run"

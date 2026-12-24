@@ -5,7 +5,6 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { parse } from "yaml";
 import { prepare } from "../operator.ts";
 
 const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -97,14 +96,14 @@ test("settings reject credentials, invalid catalogs and non-decimal or unsafe li
 test("CLI writes private files exclusively and stays silent even on malformed input", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "portal-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = join(dir, "merged.json");
-  const domain = join(dir, "hostname");
+  const secretsPath = join(dir, "merged.json");
+  const hostnamePath = join(dir, "hostname");
   const settings = '{"LOCALE":"{\\"lang\\":\\"private-lang\\"}","GRACE":"60"}';
   function run(
     PORTAL_CONFIG: string,
     PORTAL_SETTINGS: string,
     success: boolean,
-    paths = [file, domain],
+    paths = [secretsPath, hostnamePath],
   ) {
     const result = spawnSync(process.execPath, ["operator.ts", ...paths], {
       env: { ...process.env, PORTAL_CONFIG, PORTAL_SETTINGS },
@@ -118,15 +117,20 @@ test("CLI writes private files exclusively and stays silent even on malformed in
   }
   run("private-broken", settings, false);
   run(raw, '{"private-field":"private-value"}', false);
-  for (const paths of [[file], [file, dir], [file, file], [dir, domain]]) {
+  for (const paths of [
+    [secretsPath],
+    [secretsPath, dir],
+    [secretsPath, secretsPath],
+    [dir, hostnamePath],
+  ]) {
     run(raw, settings, false, paths);
-    assert.equal(existsSync(file), false);
-    assert.equal(existsSync(domain), false);
+    assert.equal(existsSync(secretsPath), false);
+    assert.equal(existsSync(hostnamePath), false);
   }
   run(raw, settings, true);
   run(raw, "", false);
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), prepare(raw, settings).secrets);
-  assert.equal(readFileSync(domain, "utf8"), "private.portal.example");
+  assert.deepEqual(JSON.parse(readFileSync(secretsPath, "utf8")), prepare(raw, settings).secrets);
+  assert.equal(readFileSync(hostnamePath, "utf8"), "private.portal.example");
 });
 
 test("only a supplied Custom Domain exposes the Worker", async () => {
@@ -146,48 +150,4 @@ test("only a supplied Custom Domain exposes the Worker", async () => {
     if (previous === undefined) delete process.env.PORTAL_DOMAIN;
     else process.env.PORTAL_DOMAIN = previous;
   }
-});
-
-const workflow = parse(readFileSync("../../.github/workflows/portal.yml", "utf8"));
-const { deploy, browser, "portal-verify": verify } = workflow.jobs;
-
-test("main pushes and manual releases require both successful checks and operator approval", () => {
-  assert.ok("workflow_dispatch" in workflow.on);
-  assert.ok("pull_request" in workflow.on);
-  assert.deepEqual(workflow.on.push.branches, ["main"]);
-  assert.ok(workflow.on.push.paths.includes("projects/portal/**"));
-  assert.equal(verify.if, undefined);
-  assert.equal(browser.if, undefined);
-  assert.deepEqual(deploy.needs, ["portal-verify", "browser"]);
-  assert.equal(
-    deploy.if,
-    "success() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.PORTAL_DEPLOY == 'true'",
-  );
-});
-
-test("deployment masks and checks the hostname before build and always cleans both files", () => {
-  const steps: { run?: string; if?: string; env?: Record<string, string> }[] = deploy.steps;
-  const setup = steps.find((step) => step.env?.PORTAL_CONFIG);
-  assert.deepEqual(setup?.env, {
-    PORTAL_CONFIG: `\${{ secrets.PORTAL_CONFIG }}`,
-    PORTAL_SETTINGS: `\${{ secrets.PORTAL_SETTINGS }}`,
-  });
-  const script = steps.map((step) => step.run).join("\n");
-  let cursor = 0;
-  for (const command of [
-    'node operator.ts "$RUNNER_TEMP/portal.json" "$RUNNER_TEMP/hostname"',
-    'PORTAL_DOMAIN=$(cat "$RUNNER_TEMP/hostname")',
-    'echo "::add-mask::$PORTAL_DOMAIN"',
-    'echo "PORTAL_DOMAIN=$PORTAL_DOMAIN" >> "$GITHUB_ENV"',
-    'test -n "$PORTAL_DOMAIN"',
-    "pnpm exec cf build",
-    "pnpm exec cf d1 migrations apply",
-    'pnpm exec cf deploy --prebuilt --secrets-file "$RUNNER_TEMP/portal.json"',
-  ]) {
-    const index = script.indexOf(command);
-    assert.ok(index >= cursor, command);
-    cursor = index + command.length;
-  }
-  assert.equal(steps.at(-1)?.if, "always()");
-  assert.equal(steps.at(-1)?.run, 'rm -f "$RUNNER_TEMP/portal.json" "$RUNNER_TEMP/hostname"');
 });

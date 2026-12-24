@@ -47,7 +47,7 @@ export function prepare(input: string, overrides?: string) {
   return { secrets, hostname: new URL(secrets.ORIGIN).hostname };
 }
 
-function save(file: string, domain: string, deployment: ReturnType<typeof prepare>) {
+function save(secretsPath: string, hostnamePath: string, deployment: ReturnType<typeof prepare>) {
   const created: string[] = [];
   function write(path: string, value: string) {
     const fd = openSync(path, "wx", 0o600);
@@ -59,8 +59,8 @@ function save(file: string, domain: string, deployment: ReturnType<typeof prepar
     }
   }
   try {
-    write(domain, deployment.hostname);
-    write(file, JSON.stringify(deployment.secrets));
+    write(hostnamePath, deployment.hostname);
+    write(secretsPath, JSON.stringify(deployment.secrets));
   } catch (error) {
     for (const path of created.reverse()) unlinkSync(path);
     throw error;
@@ -69,10 +69,11 @@ function save(file: string, domain: string, deployment: ReturnType<typeof prepar
 
 if (import.meta.main) {
   try {
-    const [file, domain] = process.argv.slice(2);
-    if (!file || !domain || process.argv.length !== 4) throw Error("Expected two output paths");
+    const [secretsPath, hostnamePath] = process.argv.slice(2);
+    if (!secretsPath || !hostnamePath || process.argv.length !== 4)
+      throw Error("Expected two output paths");
     const deployment = prepare(process.env.PORTAL_CONFIG ?? "", process.env.PORTAL_SETTINGS);
-    save(file, domain, deployment);
+    save(secretsPath, hostnamePath, deployment);
   } catch {
     process.stderr.write("Invalid Portal configuration or output path\n");
     process.exitCode = 1;
