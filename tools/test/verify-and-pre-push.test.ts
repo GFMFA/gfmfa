@@ -83,6 +83,10 @@ describe("verify project discovery and pre-push", () => {
         runPrePush(dir, `${updates}\nHEAD ${head} refs/heads/bad-name ${head}`, verify),
         /bad-name.*<type>\/<topic>/,
       );
+      await assert.rejects(
+        runPrePush(dir, `HEAD ${head} refs/heads/fix/api\u00a0 ${zero}\r\n`, verify),
+        /fix\/api\u00a0.*<type>\/<topic>/,
+      );
       assert.equal(verified, 0);
       await runPrePush(dir, updates, verify);
       assert.equal(verified, 1);

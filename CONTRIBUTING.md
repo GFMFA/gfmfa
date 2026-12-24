@@ -33,7 +33,7 @@ Choose the type for each branch, commit and pull request from [`ALLOWED_COMMIT_T
 
 ## Documentation and decisions
 
-- **Repository conventions**: only explicit written guides and automated checks define repository conventions. Follow the pointers in [AGENTS.md](AGENTS.md) to the relevant guide. Git history and prior examples do not establish rules, even when a pattern repeats.
+- **Repository conventions**: only explicit written guides and automated checks—not Git history or prior examples—define repository conventions; follow [AGENTS.md](AGENTS.md) to the relevant guide.
 - **Live documents**: give each fact one authoritative home. Link to it from entry points and update it in place when the rule changes.
 - **ADRs**: add an ADR in `docs/adr/` or `projects/<name>/docs/adr/` only for hard-to-reverse, non-obvious trade-offs after the decision is implemented. When a newer decision replaces an old one, record the superseded approach under `Considered Options` in the new ADR and delete the old file.
 - **Links**: match each reference format to its resolution boundary.

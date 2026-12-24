@@ -16,11 +16,10 @@ export interface PushUpdate {
 export function parsePrePushStdin(raw: string): PushUpdate[] {
   const updates: PushUpdate[] = [];
   for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const parts = trimmed.split(/\s+/);
-    if (parts.length !== 4) {
-      throw new RepoError(`unexpected pre-push stdin line: ${trimmed}`);
+    if (!line) continue;
+    const parts = line.split(" ");
+    if (parts.length !== 4 || parts.includes("")) {
+      throw new RepoError(`unexpected pre-push stdin line: ${line}`);
     }
     updates.push({
       localRef: parts[0] ?? "",

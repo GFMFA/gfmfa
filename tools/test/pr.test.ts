@@ -118,7 +118,12 @@ describe("pr validation", () => {
       const invalid = check("portal-ui");
       assert.equal(invalid.status, 1);
       assert.match(invalid.stderr, /::error::.*portal-ui.*<type>\/<topic>/);
-      assert.equal(check().status, 1);
+      const missing = check();
+      assert.equal(missing.status, 1);
+      assert.match(
+        missing.stderr,
+        /::error::GITHUB_EVENT_PATH is missing required pull_request fields/,
+      );
       assert.equal(check("feat/portal-ui").status, 0);
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -300,6 +300,23 @@ function emitProblems(problems: readonly string[], githubActions: boolean): numb
   return problems.length > 0 ? 1 : 0;
 }
 
+function checkPrMetadata({
+  branch,
+  title,
+  body,
+}: {
+  branch: string | null;
+  title: string | null;
+  body: string;
+}): string[] {
+  const problems = branch === null ? [] : checkBranchName(branch);
+  if (title !== null) {
+    problems.push(...checkTitle(title).map((p) => `title: ${p}`));
+  }
+  problems.push(...checkPrBody(body));
+  return problems;
+}
+
 function runLocalPrPreflight(
   bodyFile: string,
   title: string | null,
@@ -308,12 +325,8 @@ function runLocalPrPreflight(
   if (!existsSync(bodyFile) || !statSync(bodyFile).isFile()) {
     throw new RepoError("--body-file must point to a readable file", 2);
   }
-  const problems = branch === null ? [] : checkBranchName(branch);
-  if (title !== null) {
-    problems.push(...checkTitle(title).map((p) => `title: ${p}`));
-  }
-  problems.push(...checkPrBody(readFileSync(bodyFile, "utf8").replace(/^\uFEFF/, "")));
-  return emitProblems(problems, false);
+  const body = readFileSync(bodyFile, "utf8").replace(/^\uFEFF/, "");
+  return emitProblems(checkPrMetadata({ branch, title, body }), false);
 }
 
 function readPullRequestEvent(event: Record<string, unknown>): {
@@ -330,10 +343,11 @@ function readPullRequestEvent(event: Record<string, unknown>): {
   const repo = typeof repoObj?.full_name === "string" ? repoObj.full_name : "";
   const isDraft = typeof prObj?.draft === "boolean" ? prObj.draft : null;
   if (!prObj || !repoObj || prNumber <= 0 || !repo || isDraft === null) return null;
+  if (!isRecord(prObj.head) || typeof prObj.head.ref !== "string") return null;
   return {
     repo,
     prNumber,
-    branch: isRecord(prObj.head) && typeof prObj.head.ref === "string" ? prObj.head.ref : "",
+    branch: prObj.head.ref,
     title: typeof prObj.title === "string" ? prObj.title : "",
     body: typeof prObj.body === "string" ? prObj.body : "",
     isDraft,
@@ -362,11 +376,7 @@ export function runPr(argv: readonly string[] = [], deps: PrCommandDeps = {}): n
     return emitProblems(["GITHUB_EVENT_PATH is missing required pull_request fields"], true);
   }
 
-  const problems: string[] = [
-    ...checkBranchName(pr.branch),
-    ...checkTitle(pr.title).map((p) => `title: ${p}`),
-    ...checkPrBody(pr.body),
-  ];
+  const problems = checkPrMetadata(pr);
 
   if (!pr.isDraft) {
     try {
