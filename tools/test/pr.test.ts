@@ -138,7 +138,13 @@ describe("pr validation", () => {
         event,
         JSON.stringify({
           repository: { full_name: "GFMFA/gfmfa" },
-          pull_request: { number: 5, title: "feat: add tooling check", body, draft: true },
+          pull_request: {
+            number: 5,
+            head: { ref: "feat/pr-evidence-pairing" },
+            title: "feat: add tooling check",
+            body,
+            draft: true,
+          },
         }),
       );
       const local = run("--body-file", file);
