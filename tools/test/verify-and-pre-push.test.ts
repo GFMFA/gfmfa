@@ -65,6 +65,36 @@ describe("verify project discovery and pre-push", () => {
     }
   });
 
+  it("checks every remote branch target before verification, ignoring tags and deletions", async () => {
+    const dir = initTempRepo("gfmfa-target-");
+    try {
+      const head = gitText(["rev-parse", "HEAD"], { cwd: dir }).stdout.trim();
+      const zero = "0".repeat(40);
+      const updates = [
+        `refs/heads/local ${head} refs/heads/fix/api-v2 ${zero}`,
+        `HEAD ${head} refs/tags/v1 ${zero}`,
+        `(delete) ${zero} refs/heads/legacy ${head}`,
+      ].join("\n");
+      let verified = 0;
+      const verify = async () => {
+        verified += 1;
+      };
+      await assert.rejects(
+        runPrePush(dir, `${updates}\nHEAD ${head} refs/heads/bad-name ${head}`, verify),
+        /bad-name.*<type>\/<topic>/,
+      );
+      await assert.rejects(
+        runPrePush(dir, `HEAD ${head} refs/heads/fix/api\u00a0 ${zero}\r\n`, verify),
+        /fix\/api\u00a0.*<type>\/<topic>/,
+      );
+      assert.equal(verified, 0);
+      await runPrePush(dir, updates, verify);
+      assert.equal(verified, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("rejects dirty trees and non-HEAD pushes, skips delete-only pushes, and verifies clean HEAD pushes", async () => {
     const dir = initTempRepo("gfmfa-pre-push-");
     try {
@@ -83,7 +113,7 @@ describe("verify project discovery and pre-push", () => {
         () =>
           runPrePush(
             dir,
-            `refs/heads/other 1111111111111111111111111111111111111111 refs/heads/other ${zeroSha}\n`,
+            `refs/heads/other 1111111111111111111111111111111111111111 refs/heads/fix/other ${zeroSha}\n`,
             fakeVerify,
           ),
         /check out the target branch/,
@@ -103,7 +133,7 @@ describe("verify project discovery and pre-push", () => {
       const capture: Parameters<typeof runPrePush>[2] = async (_root, baseline) => {
         baselines.push(baseline);
       };
-      const push = (from: string) => `refs/heads/topic ${headSha} refs/heads/topic ${from}\n`;
+      const push = (from: string) => `refs/heads/topic ${headSha} refs/heads/feat/topic ${from}\n`;
       await runPrePush(dir, push(headSha) + push("1".repeat(40)), capture);
       await runPrePush(dir, push(headSha) + push(zeroSha), capture);
       await runPrePush(dir, push("unknown"), capture);

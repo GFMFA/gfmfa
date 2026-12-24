@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -72,6 +73,63 @@ describe("pr validation", () => {
     assert.match(checkPrBody(fencedFakeEvidence).join("\n"), /"## Evidence" is empty/);
   });
 
+  it("optionally checks the branch during local PR preflight", () => {
+    const dir = mkdtempSync(join(tmpdir(), "gfmfa-pr-local-"));
+    try {
+      const file = join(dir, "body.md");
+      writeFileSync(file, VALID_BODY);
+      const check = (...args: string[]) =>
+        spawnSync(process.execPath, ["tools/repo.ts", "pr", "--body-file", file, ...args], {
+          encoding: "utf8",
+        });
+      assert.equal(check().status, 0);
+      const invalid = check("--branch", "fix/API");
+      assert.equal(invalid.status, 1);
+      assert.match(invalid.stderr, /error: .*fix\/API/);
+      assert.equal(check("--branch", "fix/api", "--title", "fix: handle timeout").status, 0);
+      assert.equal(check("--branch").status, 2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks the PR head branch in draft events through the CLI", () => {
+    const dir = mkdtempSync(join(tmpdir(), "gfmfa-pr-head-"));
+    try {
+      const eventPath = join(dir, "event.json");
+      const check = (ref?: string) => {
+        const event = {
+          repository: { full_name: "GFMFA/gfmfa" },
+          pull_request: {
+            number: 6,
+            head: { ref },
+            base: { ref: "main" },
+            title: "feat: add tooling check",
+            body: VALID_BODY,
+            draft: true,
+          },
+        };
+        writeFileSync(eventPath, JSON.stringify(event));
+        return spawnSync(process.execPath, ["tools/repo.ts", "pr"], {
+          encoding: "utf8",
+          env: { ...process.env, GITHUB_EVENT_PATH: eventPath },
+        });
+      };
+      const invalid = check("portal-ui");
+      assert.equal(invalid.status, 1);
+      assert.match(invalid.stderr, /::error::.*portal-ui.*<type>\/<topic>/);
+      const missing = check();
+      assert.equal(missing.status, 1);
+      assert.match(
+        missing.stderr,
+        /::error::GITHUB_EVENT_PATH is missing required pull_request fields/,
+      );
+      assert.equal(check("feat/portal-ui").status, 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("ignores unticked checkboxes from untrusted comments while enforcing maintainer comments", () => {
     const dir = mkdtempSync(join(tmpdir(), "gfmfa-pr-comments-"));
     const prevEventPath = process.env.GITHUB_EVENT_PATH;
@@ -84,6 +142,7 @@ describe("pr validation", () => {
           pull_request: {
             number: 6,
             title: "feat: harden pr check",
+            head: { ref: "feat/pr-check" },
             body: VALID_BODY,
             draft: false,
           },
@@ -149,6 +208,7 @@ describe("pr validation", () => {
           pull_request: {
             number: 5,
             title: "feat: add tooling check",
+            head: { ref: "feat/pr-check" },
             body: VALID_BODY,
             draft: false,
           },
@@ -165,6 +225,7 @@ describe("pr validation", () => {
             number: 5,
             title: "feat: add tooling check",
             body: VALID_BODY,
+            head: { ref: "feat/pr-check" },
             draft: true,
           },
         }),

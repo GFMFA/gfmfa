@@ -15,8 +15,17 @@ export const ALLOWED_COMMIT_TYPES = new Set([
   "test",
 ]);
 
+const ALLOWED_TYPE_LIST = [...ALLOWED_COMMIT_TYPES].sort().join(", ");
 const TYPE_RE = /^[A-Za-z0-9_]+$/;
 const SCISSORS_RE = /^# -+ >8 -+$/;
+
+export function checkBranchName(branch: string): string[] {
+  const match = /^([^/]+)\/[a-z0-9]+(?:-[a-z0-9]+)*$/.exec(branch);
+  if (match && ALLOWED_COMMIT_TYPES.has(match[1])) return [];
+  return [
+    `invalid branch "${branch}": expected <type>/<topic> with a lowercase ASCII kebab-case topic and type in ${ALLOWED_TYPE_LIST}`,
+  ];
+}
 
 function parseTitleHeader(title: string): {
   commitType: string;
@@ -52,8 +61,7 @@ export function checkTitle(title: string): string[] {
 
   const problems: string[] = [];
   if (!ALLOWED_COMMIT_TYPES.has(parsed.commitType)) {
-    const allowedList = [...ALLOWED_COMMIT_TYPES].sort().join(", ");
-    problems.push(`type "${parsed.commitType}" is not one of ${allowedList}`);
+    problems.push(`type "${parsed.commitType}" is not one of ${ALLOWED_TYPE_LIST}`);
   }
   if (parsed.scope) {
     problems.push(`scope "${parsed.scope}" is not allowed`);

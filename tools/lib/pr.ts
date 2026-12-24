@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { checkTitle } from "./commit-msg.ts";
+import { checkBranchName, checkTitle } from "./commit-msg.ts";
 import { ghJson, isRecord, loadGithubEventPayload, RepoError } from "./git.ts";
 
 const MD_ISSUE_LINK_RE =
@@ -268,26 +268,28 @@ function checkClosingIssuesTasks(
 function parseLocalPrArgs(argv: readonly string[]): {
   bodyFile: string | null;
   title: string | null;
+  branch: string | null;
 } {
   let bodyFile: string | null = null;
   let title: string | null = null;
+  let branch: string | null = null;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === "--body-file") {
-      if (i + 1 >= argv.length) {
-        throw new RepoError("usage: node tools/repo.ts pr --body-file <file> [--title <title>]", 2);
-      }
-      bodyFile = argv[++i];
-    } else if (arg === "--title") {
-      if (i + 1 >= argv.length) {
-        throw new RepoError("usage: node tools/repo.ts pr --body-file <file> [--title <title>]", 2);
-      }
-      title = argv[++i];
-    } else {
+    if (arg !== "--body-file" && arg !== "--title" && arg !== "--branch") {
       throw new RepoError(`unknown option for pr: ${arg}`, 2);
     }
+    if (i + 1 >= argv.length) {
+      throw new RepoError(
+        "usage: node tools/repo.ts pr --body-file <file> [--title <title>] [--branch <branch>]",
+        2,
+      );
+    }
+    const value = argv[++i];
+    if (arg === "--body-file") bodyFile = value;
+    else if (arg === "--title") title = value;
+    else branch = value;
   }
-  return { bodyFile, title };
+  return { bodyFile, title, branch };
 }
 
 function emitProblems(problems: readonly string[], githubActions: boolean): number {
@@ -298,21 +300,39 @@ function emitProblems(problems: readonly string[], githubActions: boolean): numb
   return problems.length > 0 ? 1 : 0;
 }
 
-function runLocalPrPreflight(bodyFile: string, title: string | null): number {
-  if (!existsSync(bodyFile) || !statSync(bodyFile).isFile()) {
-    throw new RepoError("--body-file must point to a readable file", 2);
-  }
-  const problems: string[] = [];
+function checkPrMetadata({
+  branch,
+  title,
+  body,
+}: {
+  branch: string | null;
+  title: string | null;
+  body: string;
+}): string[] {
+  const problems = branch === null ? [] : checkBranchName(branch);
   if (title !== null) {
     problems.push(...checkTitle(title).map((p) => `title: ${p}`));
   }
-  problems.push(...checkPrBody(readFileSync(bodyFile, "utf8").replace(/^\uFEFF/, "")));
-  return emitProblems(problems, false);
+  problems.push(...checkPrBody(body));
+  return problems;
+}
+
+function runLocalPrPreflight(
+  bodyFile: string,
+  title: string | null,
+  branch: string | null,
+): number {
+  if (!existsSync(bodyFile) || !statSync(bodyFile).isFile()) {
+    throw new RepoError("--body-file must point to a readable file", 2);
+  }
+  const body = readFileSync(bodyFile, "utf8").replace(/^\uFEFF/, "");
+  return emitProblems(checkPrMetadata({ branch, title, body }), false);
 }
 
 function readPullRequestEvent(event: Record<string, unknown>): {
   repo: string;
   prNumber: number;
+  branch: string;
   title: string;
   body: string;
   isDraft: boolean;
@@ -323,9 +343,11 @@ function readPullRequestEvent(event: Record<string, unknown>): {
   const repo = typeof repoObj?.full_name === "string" ? repoObj.full_name : "";
   const isDraft = typeof prObj?.draft === "boolean" ? prObj.draft : null;
   if (!prObj || !repoObj || prNumber <= 0 || !repo || isDraft === null) return null;
+  if (!isRecord(prObj.head) || typeof prObj.head.ref !== "string") return null;
   return {
     repo,
     prNumber,
+    branch: prObj.head.ref,
     title: typeof prObj.title === "string" ? prObj.title : "",
     body: typeof prObj.body === "string" ? prObj.body : "",
     isDraft,
@@ -333,8 +355,11 @@ function readPullRequestEvent(event: Record<string, unknown>): {
 }
 
 export function runPr(argv: readonly string[] = [], deps: PrCommandDeps = {}): number {
-  const { bodyFile, title } = parseLocalPrArgs(argv);
-  if (bodyFile !== null) return runLocalPrPreflight(bodyFile, title);
+  const { bodyFile, title, branch } = parseLocalPrArgs(argv);
+  if (bodyFile !== null) return runLocalPrPreflight(bodyFile, title, branch);
+  if (branch !== null) {
+    throw new RepoError("--branch requires --body-file", 2);
+  }
   if (title !== null) {
     throw new RepoError("--title requires --body-file", 2);
   }
@@ -351,10 +376,7 @@ export function runPr(argv: readonly string[] = [], deps: PrCommandDeps = {}): n
     return emitProblems(["GITHUB_EVENT_PATH is missing required pull_request fields"], true);
   }
 
-  const problems: string[] = [
-    ...checkTitle(pr.title).map((p) => `title: ${p}`),
-    ...checkPrBody(pr.body),
-  ];
+  const problems = checkPrMetadata(pr);
 
   if (!pr.isDraft) {
     try {
