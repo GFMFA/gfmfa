@@ -18,6 +18,14 @@ export const ALLOWED_COMMIT_TYPES = new Set([
 const TYPE_RE = /^[A-Za-z0-9_]+$/;
 const SCISSORS_RE = /^# -+ >8 -+$/;
 
+export function checkBranchName(branch: string): string[] {
+  const match = /^([^/]+)\/[a-z0-9]+(?:-[a-z0-9]+)*$/.exec(branch);
+  if (match && ALLOWED_COMMIT_TYPES.has(match[1])) return [];
+  return [
+    `invalid branch "${branch}": expected <type>/<topic> with a lowercase ASCII kebab-case topic and type in ${[...ALLOWED_COMMIT_TYPES].join(", ")}`,
+  ];
+}
+
 function parseTitleHeader(title: string): {
   commitType: string;
   scope: string;

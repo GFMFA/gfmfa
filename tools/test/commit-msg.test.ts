@@ -3,7 +3,33 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { checkCommitMsgFile, checkTitle } from "../lib/commit-msg.ts";
+import {
+  ALLOWED_COMMIT_TYPES,
+  checkBranchName,
+  checkCommitMsgFile,
+  checkTitle,
+} from "../lib/commit-msg.ts";
+
+it("requires a commit type and one lowercase ASCII kebab-case branch topic", () => {
+  for (const type of ALLOWED_COMMIT_TYPES) {
+    assert.deepEqual(checkBranchName(`${type}/api-v2`), []);
+  }
+  for (const branch of [
+    "bad-name",
+    "wip/topic",
+    "Feat/topic",
+    "fix/",
+    "fix/Topic",
+    "fix/a/b",
+    "fix/a_b",
+    "fix/caf\u00e9",
+    "fix/-a",
+    "fix/a-",
+    "fix/a--b",
+  ]) {
+    assert.match(checkBranchName(branch).join("\n"), /<type>\/<topic>/, branch);
+  }
+});
 
 describe("commit-msg", () => {
   it("accepts single-line Conventional Commits without scope", () => {
