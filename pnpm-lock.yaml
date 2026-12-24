@@ -261,6 +261,9 @@ importers:
 
   tools:
     devDependencies:
+      '@actions/expressions':
+        specifier: ^0.3.62
+        version: 0.3.62
       github-slugger:
         specifier: ^2.0.0
         version: 2.0.0
@@ -288,8 +291,15 @@ importers:
       unist-util-visit:
         specifier: ^5.0.0
         version: 5.2.0
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
 
 packages:
+
+  '@actions/expressions@0.3.62':
+    resolution: {integrity: sha512-z3cIOc3phey4kAUZeVQaAlphewdR3UGp68wyC9KKypMGS4RYTi+jr/qxTzKGV+CI5HIb7WwJn/8yuORNyOuV2w==}
+    engines: {node: '>= 20'}
 
   '@biomejs/biome@2.6.11':
     resolution: {integrity: sha512-wq+B0OXvf8+cCQZmkkxA86PGQnzoDnfi5H3fKGMxVSR01eM9ujMHddkTbxGjt1uiUey/H7R6+7NJo7Z6HMY3uA==}
@@ -1756,6 +1766,8 @@ packages:
     resolution: {integrity: sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A==}
 
 snapshots:
+
+  '@actions/expressions@0.3.62': {}
 
   '@biomejs/biome@2.6.11':
     optionalDependencies:

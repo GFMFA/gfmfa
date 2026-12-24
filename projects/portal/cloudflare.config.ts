@@ -2,11 +2,15 @@ import { bindings, defineConfig, triggers } from "cf/config";
 import { runtime } from "./runtime.ts";
 
 const name = process.env.PORTAL_WORKER ?? "portal";
+const hostname = process.env.PORTAL_DOMAIN;
 const queue = `${name}-events`;
 export default defineConfig({
   worker: {
     ...runtime,
     name,
+    workersDev: false,
+    previewUrls: false,
+    ...(hostname ? { domains: [hostname] } : {}),
     entrypoint: "./src/worker.ts",
     env: {
       APP_KEY: bindings.secret(),

@@ -3,10 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "wizard": "node operator.ts wizard",
     "probe": "node probe.ts",
     "browser": "vite build --config browser/vite.ts && playwright test",
-    "test": "node --test test/codec.test.ts && vitest run"
+    "test": "node --test test/codec.test.ts test/operator.test.ts && vitest run"
   },
   "dependencies": {
     "@fontsource-variable/dm-sans": "^5.3.1",
