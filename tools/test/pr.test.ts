@@ -171,6 +171,53 @@ describe("pr validation", () => {
     }
   });
 
+  it("rejects duplicate required sections even after a complete decision package", () => {
+    for (const heading of ["## Summary", "## Evidence", "## Merge Danger"]) {
+      const body = `${VALID_BODY}\n${heading}\n\n**Before:**`;
+      assert.deepEqual(checkPrBody(body), [`duplicate "${heading}"`]);
+    }
+  });
+
+  it("recognizes soft and hard line breaks between blockquoted fields", () => {
+    for (const separator of ["\n> ", "  \n> ", " <!-- optional -->\n> ", " <!--\n>\n> --> "]) {
+      const evidence = `> **Before:** failed${separator}**After:** passed`;
+      assert.deepEqual(checkPrBody(withEvidence(evidence)), []);
+      assert.match(
+        checkPrBody(withEvidence(evidence.replace(" failed", ""))).join("\n"),
+        /empty .*Before/,
+      );
+    }
+  });
+
+  it("matches rendered top-level headings with trailing HTML comments", () => {
+    for (const heading of ["## Summary", "## Evidence", "## Merge Danger"]) {
+      const annotated = `${heading} <!-- optional -->`;
+      assert.deepEqual(checkPrBody(VALID_BODY.replace(heading, annotated)), []);
+      assert.ok(
+        checkPrBody(VALID_BODY.replace(heading, `> ${annotated}`)).includes(`missing "${heading}"`),
+      );
+    }
+  });
+
+  it("counts only visible HTML screenshots with a nonblank src in Summary and Evidence", () => {
+    const image = '<img width="800" src="https://example.org/run.png" />';
+    const body = (html: string) =>
+      withEvidence(`**Before:** ${html}\n\n**After:**\n\n${html}`).replace(
+        "Add baseline check.",
+        html,
+      );
+    assert.deepEqual(checkPrBody(body(image)), []);
+    for (const separator of ["\n", " <!--\n>\n> -->"]) {
+      const inline = withEvidence(`> **Before:** failed${separator}${image} **After:** passed`);
+      assert.match(checkPrBody(inline).join("\n"), /missing .*After/);
+    }
+    for (const empty of ["<img>", '<img src="  ">', `<!-- ${image} -->`, "<div></div>"]) {
+      const problems = checkPrBody(body(empty));
+      assert.ok(problems.includes('"## Summary" is empty'));
+      assert.ok(problems.includes('"## Evidence" is empty'));
+    }
+  });
+
   it("rejects missing sections, wrong order, missing Merge Danger fields, and noisy headers", () => {
     assert.match(checkPrBody("## Summary\n\nHi\n").join("\n"), /missing "## Evidence"/);
     const wrongOrder = `## Evidence\n\n## Summary\n\n## Merge Danger\n\n**Door:** two-way\n**Blast Radius:** docs\n`;
