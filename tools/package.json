@@ -1,0 +1,14 @@
+{
+  "name": "@gfmfa/tools",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "github-slugger": "^2.0.0",
+    "mdast-util-from-markdown": "^2.0.2",
+    "mdast-util-gfm-footnote": "^2.1.0",
+    "mdast-util-to-string": "^4.0.0",
+    "micromark-extension-gfm-footnote": "^2.1.0",
+    "parse5": "^8.1.1",
+    "unist-util-visit": "^5.0.0"
+  }
+}

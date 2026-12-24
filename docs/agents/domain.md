@@ -34,4 +34,4 @@ If a needed concept is missing from the glossary, reconsider whether new vocabul
 
 If your output contradicts an existing ADR, surface the conflict explicitly rather than silently overriding it:
 
-> _Contradicts ADR-0001 on monorepo layout and verification backbone, but worth reopening because…_
+> _Contradicts [ADR-0002](../adr/0002-monorepo-layout-and-tooling-backbone.md) on monorepo layout and tooling backbone, but worth reopening because…_
