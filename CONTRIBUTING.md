@@ -20,20 +20,20 @@
 
 ## Issues
 
-- **Issues**: file bugs, feature proposals, and engineering tasks with the repository issue forms, which assign native `Bug`, `Feature`, or `Task` issue types. Use blank issues for specs or open discussions. Use Markdown task checkboxes in delivery issues only for verifiable acceptance items.
+- **Types and tasks**: file bugs, feature proposals, and engineering tasks with the repository issue forms, which assign native `Bug`, `Feature`, or `Task` issue types. Use blank issues for specs or open discussions. Use Markdown task checkboxes in delivery issues only for verifiable acceptance items.
 
 ## Git workflow
 
-Choose the type for each branch, commit and pull request from [`ALLOWED_COMMIT_TYPES`](tools/lib/commit-msg.ts).
+Branches, commits, and pull request titles share the Conventional Commit types defined in [tools/lib/commit-msg.ts](tools/lib/commit-msg.ts).
 
-- **Branches**: branch from `main` for short-lived work. Name each working branch `<type>/<topic>`, such as `fix/login-timeout`. Keep the topic short and use lowercase ASCII letters and digits separated into words by single hyphens. The pre-push hook checks every destination branch except `main` and skips deletions.
-- **Commits and PR titles**: write a single-line Conventional Commit such as `fix: handle login timeout`. Use `<type>: <subject>` or `<type>!: <subject>` for a breaking change. Omit the scope and final period, and keep the line within 100 characters.
-- **Local PR check**: run `node tools/repo.ts pr --body-file pr.md --branch fix/login-timeout --title "fix: handle login timeout"` to check the body, head branch and title together. Both `--branch` and `--title` are optional locally.
-- **Pull requests**: complete every section of `.github/pull_request_template.md`. Non-draft PR validation checks unticked task items in the closing issue's body and maintainer comments; keep PRs in draft while acceptance items remain open, and re-run the `pull-request` check after ticking them. Pull requests squash-merge into `main` with linear history; contributor PRs require one maintainer approval.
+- **Branches**: branch from `main` for short-lived work. Name each working branch `<type>/<topic>`, with a short topic of lowercase ASCII letters and digits separated by single hyphens. The pre-push hook checks every destination branch except `main` and skips deletions.
+- **Commits and PR titles**: write a single-line Conventional Commit in `<type>: <subject>` format, or `<type>!: <subject>` for a breaking change. Omit the scope and trailing period, and keep the line within 100 characters.
+- **Local PR check**: run `node tools/repo.ts pr --body-file <file> --branch <branch> --title "<title>"` to check the body, head branch, and title together. Both `--branch` and `--title` are optional locally.
+- **Pull requests**: complete every section of [.github/pull_request_template.md](.github/pull_request_template.md). Non-draft PR validation checks unticked task items in the closing issue's body and maintainer comments; keep PRs in draft while acceptance items remain open, and re-run the `pull-request` check after ticking them. Pull requests squash-merge into `main` with linear history; contributor PRs require one maintainer approval.
 
 ## Documentation and decisions
 
-- **Repository conventions**: only explicit written guides and automated checks—not Git history or prior examples—define repository conventions; follow [AGENTS.md](AGENTS.md) to the relevant guide.
+- **Repository conventions**: only explicit written guides and automated checks define repository conventions. Start from [AGENTS.md](AGENTS.md) to find the guide that owns a rule, and treat Git history as past context.
 - **Live documents**: give each fact one authoritative home. Link to it from entry points and update it in place when the rule changes.
 - **ADRs**: add an ADR in `docs/adr/` or `projects/<name>/docs/adr/` only for hard-to-reverse, non-obvious trade-offs after the decision is implemented. When a newer decision replaces an old one, record the superseded approach under `Considered Options` in the new ADR and delete the old file.
 - **Links**: match each reference format to its resolution boundary.
