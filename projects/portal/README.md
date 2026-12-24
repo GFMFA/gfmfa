@@ -8,7 +8,7 @@ Portal lets Members collaborate on GitHub discussions, issues and project boards
 - **External writes** — Read the [confirmation decision](docs/adr/0004-external-writes.md) before changing when Portal reports success. For lost responses, HTTP 409 or missing side effects, follow [Contribution recovery](docs/operations.md#investigate-a-contribution), [Drive recovery](docs/operations.md#recover-a-drive-write) or [email recovery](docs/operations.md#check-outbound-email).
 - **Environment lifecycle** — Use the [resource inventory](docs/operations.md#provision-one-environment) for provisioning and teardown. [Prepare private configuration](docs/operations.md#prepare-private-configuration) before [sandbox deployment](docs/operations.md#deploy-the-sandbox).
 - **Production** — Follow the [upgrade sequence](docs/operations.md#upgrade-an-enabled-deployment) when splitting the single secret from `0b5998e` or rolling back to that workflow. After the split, dispatch current `main` instead of rerunning pre-split runs. Use the [release guide](docs/operations.md#release-to-production) for deployments and settings changes and the [rollback checks](docs/operations.md#roll-back-a-release) for failed releases.
-- **Acceptance** — Collect [live evidence](docs/operations.md#acceptance-evidence) for initial setup, the first integrated deployment and provider fixture updates.
+- **Acceptance** — For deployment, configuration, adapter or test fake changes, follow [sandbox acceptance](docs/operations.md#acceptance-evidence). Use the [evidence map](docs/operations.md#interpret-the-evidence) to interpret recorded results.
 
 ## Local verification
 
@@ -23,6 +23,6 @@ Use the Node version in the [verification workflow](../../.github/workflows/veri
 | Deployment gates | `node --test ../../tools/test/portal-workflow.test.ts` | The [workflow tests](../../tools/test/portal-workflow.test.ts) pass. |
 | Bundling | `pnpm exec cf build` | Cloudflare builds the production Worker and static client. |
 
-Worker and browser tests share [stateful provider fakes](test/boundary.ts). Simulate a D1 failure at the binding after a provider write, without relying on table names. Use the [sandbox probe](probe.ts) to check provider contracts before updating fixtures.
+Worker and browser tests share [stateful provider fakes](test/boundary.ts). Simulate a D1 failure at the binding after a provider write, without relying on table names. Run `node --test test/probe.test.ts` for [verification commands](probe.ts). Select [contract targets](docs/operations.md#probe-upstream-contracts) before updating fixtures.
 
 For a focused Worker run, pass the affected test path from the [Worker test directory](test) to `pnpm exec vitest run`. Use [the repository verification rules](../../CONTRIBUTING.md#verification) to select the final checks. Local checks use synthetic data and leave live provider behavior unverified.

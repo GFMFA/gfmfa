@@ -48,7 +48,7 @@ type Repo = {
   discussionCategories: Page<Term>;
 };
 export async function repository<T>(
-  e: Bindings,
+  e: Pick<Bindings, "REPO">,
   token: string,
   fields: string,
   args = "",
@@ -63,7 +63,7 @@ export async function repository<T>(
   if (!repository) deny(502);
   return repository;
 }
-export function taxonomy(e: Bindings, token: string) {
+export function taxonomy(e: Pick<Bindings, "REPO">, token: string) {
   return repository<Repo>(
     e,
     token,
@@ -71,10 +71,10 @@ export function taxonomy(e: Bindings, token: string) {
   );
 }
 const directory = "/contents/.github/ISSUE_TEMPLATE";
-async function files(e: Bindings, token: string) {
+export async function templateFiles(e: Pick<Bindings, "REPO">, token: string) {
   const base = `/repos/${e.REPO}${directory}`;
   const index = await github(base, token);
-  if (index.status === 404) return [];
+  if (index.status === 404) return null;
   if (!index.ok) deny(502);
   const entries = await index.json<{ name: string; type: string }[]>();
   return Promise.all(
@@ -99,7 +99,7 @@ export async function templates(
   if (cached) return JSON.parse(cached);
   const forms: Form[] = [];
   let blank = true;
-  for (const file of await files(e, token)) {
+  for (const file of (await templateFiles(e, token)) ?? []) {
     if (/^config\.ya?ml$/.test(file.name)) {
       try {
         blank = parse(file.source, { maxAliasCount: 0 })?.blank_issues_enabled !== false;

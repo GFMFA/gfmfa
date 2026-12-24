@@ -3,9 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "probe": "node probe.ts",
+    "verify:deployment": "node probe.ts deployment",
+    "probe": "node probe.ts contracts",
     "browser": "vite build --config browser/vite.ts && playwright test",
-    "test": "node --test test/codec.test.ts test/operator.test.ts && vitest run"
+    "test": "node --test test/codec.test.ts test/operator.test.ts test/probe.test.ts && vitest run"
   },
   "dependencies": {
     "@fontsource-variable/dm-sans": "^5.3.1",

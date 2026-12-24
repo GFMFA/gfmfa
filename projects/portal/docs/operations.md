@@ -1,6 +1,6 @@
 # Portal operations
 
-After [local verification](../README.md#local-verification), run the commands in PowerShell 7 from `projects/portal`. Start with an isolated sandbox. The probe writes to Drive and sends real email.
+After [local verification](../README.md#local-verification), run the commands in PowerShell 7 from `projects/portal`. Start with an isolated sandbox. Live checks can create GitHub issues and Drive objects and send real email.
 
 ## Provision one environment
 
@@ -13,7 +13,7 @@ Use a separate inventory for each environment. Record resource identifiers, owne
 | Worker and Queue | Choose `PORTAL_WORKER`, create the Queue named `<worker>-events` and verify the Worker becomes its consumer on deployment. | Delete the Queue consumer first, then the Worker, then the Queue. |
 | D1 | Create an empty database and record its ID as `PORTAL_DB`. | Delete the database after preserving required backups. |
 | Email Sending | Verify a dedicated sending subdomain and choose its sender address. | Remove the sending subdomain. Inspect remaining DNS records and delete only confirmed environment-owned residue, including any `_dmarc.<subdomain>` TXT record. Retain shared mail policy. |
-| GitHub | Create a private organization repository for the sandbox. Install the [GitHub App](#github-app) only on the environment's repository. | Uninstall the App, revoke dedicated tokens, keys and client secrets, then delete the dedicated App and disposable sandbox repository. Retain production history. |
+| GitHub | Create a private organization repository for the sandbox. Initialize its default branch with a commit so the first Contents check can read the repository root. Install the [GitHub App](#github-app) only on the environment's repository. | Uninstall the App, revoke dedicated tokens, keys and client secrets, then delete the dedicated App and disposable sandbox repository. Retain production history. |
 | Google Drive | Obtain the [Google grant](#google-drive) and create a dedicated root Folder through that client. | Match the root Folder, its contents and trashed Assets to the environment by ID. Permanently delete only confirmed objects. Revoke the dedicated grant and delete the dedicated OAuth client. |
 | Deployment credentials | Record `CLOUDFLARE_ACCOUNT_ID` and issue a scoped `CLOUDFLARE_API_TOKEN` for D1 migrations, Worker deployment, Queue consumer management and Custom Domain binding in the target zone. | Revoke dedicated API tokens, remove environment-specific Actions secrets and variables, and delete temporary configuration and probe files. Retain encrypted recovery material for the lifetime of backups. |
 
@@ -95,33 +95,50 @@ After deployment, open `ORIGIN` and verify that the sign-in form appears. Activa
 
 ## Acceptance evidence
 
-Keep `SANDBOX_CONFIG` set to the file used for deployment. Set these additional environment variables before running the [live probe](../probe.ts).
+Run every applicable check before release. Keep the [local checks](../README.md#local-verification) and [production checks](#release-to-production) for every release.
 
-| Variable | Required value |
+| Change | Sandbox command |
 | --- | --- |
-| `CONFIRM_SANDBOX` | The exact `REPO` from the validated sandbox configuration. |
-| `OUTSIDER_TOKEN` | A valid GitHub App user token for a person without access to that repository. |
-| `ATTACHMENT_ISSUE` | The number of a dedicated sandbox issue. Paste a private image into its body and include the literal text `＠local` with a fullwidth at sign. Keep the body free of GitHub user mentions. |
-| `PROBE_OUTPUT` | An unused path in a private directory outside the checkout. |
+| Initial deployment, deployment change or configuration change | `pnpm run verify:deployment` |
+| Provider adapter or test fake | `pnpm run probe` followed by every affected target: `github`, `drive`, `attachments` |
+| Both | Run deployment verification and all affected targets. |
 
-Wait at least 60 seconds after the last sign-in request for `OWNER` before running `pnpm run probe`. The [sign-in handler](../src/auth.ts) can return HTTP 200 without sending mail during this interval.
+Use the merged eighteen-field `SANDBOX_CONFIG` file from [sandbox deployment](#deploy-the-sandbox). Set `CONFIRM_SANDBOX` to the exact case-sensitive `REPO`. This checks only the repository name. Verify separately against the inventory that `DRIVE_ROOT`, `ORIGIN` and `OWNER` belong to that same isolated sandbox.
 
-The probe creates a Folder under `DRIVE_ROOT`, uploads a test file, trashes it and permanently deletes both test objects. If interrupted, check that root and trash for the run’s `portal-probe-` Folder and test file before repeating the probe. When it requests email verification, use only a new message delivered to `OWNER` for this run. Check its six-digit subject code and sign-in link before typing `received`. If no new message arrives, end the probe and investigate delivery. The probe then polls the original attachment URL for expiry for up to 20 minutes.
+Keep terminal output private. To save sanitized JSON, set `PROBE_OUTPUT` to a fresh path outside the checkout before each command. Existing files cause failure. Leave it unset for a file-free run. Accept only a successful exit. Record the date and tested commit alongside any saved evidence.
 
-Accept a run only after the command exits successfully and creates the output file. For fixture updates, match each field to the behavior it establishes.
+### Verify the deployment
 
-| Output | Evidence and test destination |
+Wait at least 60 seconds after the last sign-in request for `OWNER`. Run `pnpm run verify:deployment`. The command uses one operator account and reads GitHub directly with a fresh installation token. It checks Drive with a temporary Folder under `DRIVE_ROOT`, opens `ORIGIN` and posts to `/auth/start`.
+
+Check the `OWNER` inbox for a new message matching the displayed UTC request time. Verify a six-digit code in its subject and a sign-in link to `ORIGIN`. Type `received` only when all three checks pass. Any other answer fails. During cooldown the [sign-in handler](../src/auth.ts) can return HTTP 200 without sending mail. [Investigate delivery](#check-outbound-email) before retrying.
+
+### Probe upstream contracts
+
+Pass one or more space-separated targets. `pnpm run probe github drive` runs both automated checks. Only `attachments` needs a prepared issue or waits for expiry.
+
+- **GitHub** — `pnpm run probe github` checks the existing login `octocat`. Set `PROBE_LOGIN` to another existing login with no repository access if needed. The command creates a temporary issue, checks rendered HTML and requests deletion. After a failed deletion the probe attempts closure. Confirmed closure passes only for an explicit policy or permission denial. Other deletion failures fail the run even after closure. Keep the printed number private and retain the [App permissions](#github-app).
+- **Drive** — `pnpm run probe drive` creates a Folder, uploads an Asset in two chunks, trashes the Asset and permanently deletes both objects.
+- **Attachments** — Paste exactly one private GitHub image into the body of a dedicated sandbox issue. Set `ATTACHMENT_ISSUE` to its positive issue number. Keep the body stable. `pnpm run probe attachments` reads the issue without changing it. The [workerd extractor](../src/attachments.ts) must yield one signed URL. Allow up to 20 minutes for expiry. Timeout or a different attachment path on refresh fails the check.
+
+A lost creation response leaves the write outcome unknown. Before retrying, match the printed recovery identifier to the sandbox. Find the exact generated issue title and close the surviving temporary issue. For a Folder or Asset, use the same OAuth application to query the printed `appProperties.portalId`. Inspect `DRIVE_ROOT` and trash for the matching object. After interruption or unconfirmed cleanup, follow the same checks with the available private identifiers. Remove only confirmed test objects.
+
+### Interpret the evidence
+
+Use these fields to compare live observations with the indicated consumer. The JSON records checks rather than provider fixtures.
+
+| Section | Fields and consumer |
 | --- | --- |
-| `denied` | Remove private identifiers from the recorded GraphQL response before using it for a repository access denial in the [GitHub fake](../test/github-fake.ts). |
-| `outsiderStatus` | Compare the REST status with the [non-collaborator case](../test/github.worker.test.ts). |
-| `issue` | Check the rendered local mention against the [codec assertions](../test/codec.test.ts). The sample omits comments and redacts HTTPS URLs in rendered HTML. |
-| `upload`, `completion` | Compare the first chunk’s status and range and the final status with the [Drive relay tests](../test/assets.worker.test.ts) and [shared Drive fake](../test/drive-fake.ts). |
-| `grant`, `folder` | Confirm the sole OAuth scope is `drive.file`. Check creation, private `appProperties.portalId` lookup, the expected parent and untrashed state. Compare with [Folder recovery](../test/drive.worker.test.ts). |
-| `asset` | Check private ID lookup for the completed upload and `files.get` results for `parents` and `trashed` before and after trashing. Both `asset` and `folder` must record a successful DELETE followed by GET returning 404. Compare with [Drive reconciliation](../src/drive-recovery.ts). |
-| `email` | This is the request status. The inbox check establishes delivery. Compare subject and link expectations with the [sign-in tests](../test/auth.worker.test.ts). |
-| `refreshed` | The probe verifies access, expiry and renewed access. The file stores the pass flag. Check the [attachment proxy tests](../test/assets.worker.test.ts) when changing this behavior. |
-
-Keep raw evidence private. Share only sanitized results with the tested commit and run date.
+| `deployment` | `taxonomy` confirms the [repository query](../src/upstream.ts). `contents` confirms a readable root listing before issue form reads. `templates` reports directory presence after reading matching YAML files. A directory 404 means absence only after the root check succeeds. |
+| `deployment` | `statusBoard` reports whether the [organization Projects v2 query](../src/boards.ts) found an open board with a Status field. An empty result passes. |
+| `deployment` | `driveFileOnly` confirms the exclusive `https://www.googleapis.com/auth/drive.file` grant. `driveRoundTrip` confirms creation, parent and trash state on read, and deletion for the [Drive adapter](../src/drive.ts). |
+| `deployment` | `origin` and `email` record HTTP statuses for the home page and sign-in request. Only `inbox` records manual confirmation of delivery against the [sign-in expectations](../test/auth.worker.test.ts). |
+| `github` | `marker` and `mentionFree` check that GitHub renders the [codec's](../test/codec.test.ts) fullwidth `＠local` without a user mention. `closed` records operator cleanup by closure instead of deletion. |
+| `github` | `status` and `permission` record the [recipient access](../src/github.ts) endpoint result after verifying the login with `/users/{login}`. HTTP 200 requires `none` and accepts a null user or a matching node ID and login. HTTP 404 records `null` only after a separate repository read confirms access to `REPO`. The [Worker tests](../test/github.worker.test.ts) separately cover repository 404 routing for Direct Authorship and Proxied Authorship. |
+| `drive` | Compare `upload.status` of 308, `upload.range` of `bytes=0-262143` and 2xx `upload.completion` with the [Drive fake](../test/drive-fake.ts) and [chunk relay](../src/assets.ts). |
+| `drive` | `folder.lookup` and `asset.lookup` verify [private appProperties.portalId lookup](../src/drive.ts). Compare `parentMatched` and `trashed` under `folder`, `asset.active` and `asset.trash` with [placement recovery](../src/drive-recovery.ts). Only the last reports a trashed object. |
+| `drive` | Under both `folder` and `asset`, `deleteStatus` confirms permanent deletion and `getStatus` confirms a subsequent 404. Compare both with the Drive fake and the Asset result with [purge recovery](../src/drive-recovery.ts). |
+| `attachments` | Compare Range statuses `initial` and `refreshed` of 200 or 206 and `expired` of 401, 403 or 404 with the [proxy retry logic](../src/attachments.ts) and [proxy tests](../test/assets.worker.test.ts). |
 
 ## Release to production
 
