@@ -22,9 +22,9 @@ Target `GFMFA/gfmfa` for issues belonging to this repository. In a fork, `gh` ca
 
 ## Attachments
 
-For look-only images and videos attached to issues or pull requests (`gh` 2.99+):
+For look-only images and videos attached to issues or pull requests on `gh` 2.99 or later:
 
-- **Attach**: pass `--attach <file>` (or `--attach '<file>#<alt text>'` for images) on `gh issue create|edit|comment` and `gh pr create|edit|comment` (up to 50 files per command). When `--body-file` references an attached relative path such as `![before](./before.png)`, `gh` rewrites the reference inline to the uploaded asset URL; unreferenced attachments are appended to the body.
+- **Attach**: pass `--attach <file>` on `gh issue create|edit|comment` and `gh pr create|edit|comment`, up to 50 files per command, or `--attach '<file>#<alt text>'` for images. When `--body-file` references an attached relative path such as `![before](./before.png)`, `gh` rewrites the reference inline to the uploaded asset URL; unreferenced attachments are appended to the body.
 
 ## Pull requests as a triage surface
 

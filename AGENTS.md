@@ -10,6 +10,6 @@ GFMFA is an organization monorepo with repository tooling in `tools/` and indepe
 
 ## Agent skills
 
-- **Issue tracker**: GitHub issues for `GFMFA/gfmfa` via `gh`. Read [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md) before issue operations.
-- **Triage labels**: five mutually exclusive state labels plus native GitHub issue types. Read [docs/agents/triage-labels.md](docs/agents/triage-labels.md) before creating delivery issues, triaging issues, or changing state or type.
-- **Domain docs**: multi-context glossary and ADR layout. Read [docs/agents/domain.md](docs/agents/domain.md) before exploring the codebase, naming a domain concept, or recording an ADR.
+- **Issue tracker**: track GitHub issues for `GFMFA/gfmfa` via `gh`, and read [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md) before issue operations.
+- **Triage labels**: apply five mutually exclusive state labels and native GitHub issue types, and read [docs/agents/triage-labels.md](docs/agents/triage-labels.md) before creating delivery issues, triaging issues, or changing state or type.
+- **Domain docs**: use the multi-context glossary and ADR layout rooted at [GLOSSARY-MAP.md](GLOSSARY-MAP.md), and read [docs/agents/domain.md](docs/agents/domain.md) before exploring the codebase, naming a domain concept, or recording an ADR.

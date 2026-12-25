@@ -4,7 +4,7 @@ Enforced mechanical rules live in `biome.json`, `tsconfig.json`, and `tools/`. T
 
 ## Design
 
-- **Build for real needs**: avoid speculative frameworks or premature shared layers. Extract a shared package under `projects/` only after concrete cross-project reuse exists.
+- **Build for real needs**: build only the layers current work needs, and extract a shared package under `projects/` only after concrete cross-project reuse exists.
 - **Deep modules**: hide real complexity behind small, explicit interfaces instead of splitting logic into thin pass-through files.
 - **Project isolation**: keep each project self-contained behind its declared interface so it can evolve or move out of the monorepo cleanly.
 
@@ -16,5 +16,5 @@ Enforced mechanical rules live in `biome.json`, `tsconfig.json`, and `tools/`. T
 
 ## Errors and comments
 
-- **Fail directly**: surface unexpected errors instead of swallowing them or inventing silent fallbacks.
-- **Rationale-only comments**: let code state what it does; reserve comments for non-obvious invariants, edge constraints, or why a choice was made.
+- **Fail directly**: report unexpected errors at their source instead of swallowing them or adding silent fallbacks.
+- **Rationale-only comments**: let code state what it does; reserve comments for non-obvious invariants, edge constraints, or design rationale.

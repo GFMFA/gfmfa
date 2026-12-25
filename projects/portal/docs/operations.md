@@ -19,7 +19,7 @@ Keep a private inventory per environment with resource IDs, owners, and shared d
 
 ### GitHub App
 
-Grant read-only access to repository metadata and contents, and read/write access to discussions, issues, and organization projects. Set the OAuth callback to `ORIGIN/callback` and the webhook URL to `ORIGIN/webhook`. Subscribe to `discussion`, `discussion_comment`, `issues`, and `issue_comment`. Portal uses the OAuth token only in memory during callback to identify the linked GitHub account and never stores user tokens.
+Grant read-only access to repository metadata and contents, and read and write access to discussions, issues, and organization projects. Set the OAuth callback to `ORIGIN/callback` and the webhook URL to `ORIGIN/webhook`. Subscribe to `discussion`, `discussion_comment`, `issues`, and `issue_comment`. Portal uses the OAuth token only in memory during callback to identify the linked GitHub account and never stores user tokens.
 
 ### Google Drive
 
@@ -32,7 +32,7 @@ Portal merges two JSON layers, required `PORTAL_CONFIG` and optional `PORTAL_SET
 Follow these operator requirements when assembling the two JSON files outside the checkout in an operator-only directory:
 
 - **Vault `PORTAL_CONFIG`**: keep an encrypted copy so `KEY` can always be recovered. Rotating `KEY` invalidates active sessions, unused Invites, pending sign-in and OAuth challenges, and request idempotency fingerprints.
-- **Map external credentials and identifiers**: populate GitHub App credentials (`CLIENT`, `CLIENT_SECRET`, `INSTALLATION`, `APP_KEY`), Google Drive OAuth credentials (`DRIVE_CLIENT`, `DRIVE_SECRET`, `DRIVE_REFRESH`), and email display name (`SENDER`). Match `WEBHOOK` to the GitHub App webhook secret, `REPO` to the exact case-sensitive `owner/repo` full name, `ORIGIN` to the canonical HTTPS Custom Domain origin, `FROM` to an address on the verified sending subdomain, `OWNER` to the first admin email, and `DRIVE_ROOT` to the dedicated directory created by that environment's Drive OAuth client.
+- **Map external credentials and identifiers**: populate the GitHub App credentials `CLIENT`, `CLIENT_SECRET`, `INSTALLATION`, and `APP_KEY`, the Google Drive OAuth credentials `DRIVE_CLIENT`, `DRIVE_SECRET`, and `DRIVE_REFRESH`, and the email display name `SENDER`. Match `WEBHOOK` to the GitHub App webhook secret, `REPO` to the exact case-sensitive `owner/repo` full name, `ORIGIN` to the canonical HTTPS Custom Domain origin, `FROM` to an address on the verified sending subdomain, `OWNER` to the first admin email, and `DRIVE_ROOT` to the dedicated directory created by that environment's Drive OAuth client.
 - **Keep `PORTAL_SETTINGS` minimal**: leave it unset, empty, or `{}` unless overriding runtime defaults defined in [operator.ts](../operator.ts). When overriding `LOCALE`, encode its catalog JSON as a string value rather than a nested JSON object.
 
 Load `PORTAL_CONFIG` and `PORTAL_SETTINGS` in a fresh PowerShell session, point `$merged` and `$hostname` to unused absolute paths in the private directory, and run [operator.ts](../operator.ts):
