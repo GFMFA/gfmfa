@@ -1,28 +1,35 @@
 # Portal
 
-Portal lets Members collaborate on GitHub discussions, issues and project boards. D1 holds Member identities and Node Sidecars. Google Drive stores Asset bytes.
+Portal is GFMFA's private collaboration workspace for discussions, issues, project boards, shared files, and member management. Members participate under one workspace identity whether or not they have GitHub accounts.
 
-- **Domain language** — Read the [glossary](GLOSSARY.md) before changing identity, collaboration or file behavior.
-- **Authorship** — Read the [authority decision](docs/adr/0002-authorship.md) before changing attribution, permissions or credential routing.
-- **Asset lifetime** — Read the [storage decision](docs/adr/0003-asset-lifetime.md) before changing placement, references or garbage collection.
-- **External writes** — Read the [confirmation decision](docs/adr/0004-external-writes.md) before changing when Portal reports success. For lost responses, HTTP 409 or missing side effects, follow [Contribution recovery](docs/operations.md#investigate-a-contribution), [Drive recovery](docs/operations.md#recover-a-drive-write) or [email recovery](docs/operations.md#check-outbound-email).
-- **Environment lifecycle** — Use the [resource inventory](docs/operations.md#provision-one-environment) for provisioning and teardown. [Prepare private configuration](docs/operations.md#prepare-private-configuration) before [sandbox deployment](docs/operations.md#deploy-the-sandbox).
-- **Production** — Follow the [upgrade sequence](docs/operations.md#upgrade-an-enabled-deployment) when splitting the single secret from `0b5998e` or rolling back to that workflow. After the split, dispatch current `main` instead of rerunning pre-split runs. Use the [release guide](docs/operations.md#release-to-production) for deployments and settings changes and the [rollback checks](docs/operations.md#roll-back-a-release) for failed releases.
-- **Acceptance** — For deployment, configuration, adapter or test fake changes, follow [sandbox acceptance](docs/operations.md#acceptance-evidence). Use the [evidence map](docs/operations.md#interpret-the-evidence) to interpret recorded results.
+## Architecture
+
+Portal splits ownership across three systems with zero bidirectional sync:
+
+- **GitHub** owns pure work records: discussions, issues, comments, reply trees, issue states, labels, native issue types, organization project boards, and repository issue form templates. Portal writes clean Member Markdown through a single GitHub App installation credential.
+- **Cloudflare** (Workers, D1, Queues, Email Sending) owns Members, Tombstones, Groups, Group Leads, Invites, read-only External Identities, Node Sidecar authorship, Assignments, mentions, coalesced email notifications, and Library metadata.
+- **Google Drive** stores raw immutable Asset bytes flat inside one dedicated root directory, decoupled from Library Folders and Library Entries.
+
+## Documentation
+
+- [Domain glossary](GLOSSARY.md) defines canonical terms for identity, collaboration, and files.
+- [ADR-0005](docs/adr/0005-single-credential-and-sidecar-coordination.md) records the single GitHub write credential, clean Markdown, and D1 coordination model.
+- [ADR-0006](docs/adr/0006-three-layer-file-model-and-flat-drive-store.md) records the three-layer file architecture and flat Google Drive byte store.
+- [ADR-0007](docs/adr/0007-narrowed-external-write-confirmation.md) records the narrowed external-write confirmation protocol.
+- [Operator guide](docs/operations.md) covers provisioning, static backup and clean Day 1 initialization, private configuration, sandbox acceptance, production release, and recovery.
 
 ## Local verification
 
-Use the Node version in the [verification workflow](../../.github/workflows/verify.yml) and the [pinned pnpm version](../../package.json) to reproduce CI. Run `pnpm install --frozen-lockfile` at the repository root. Run the checks below from `projects/portal`.
+Match the Node version in [verify.yml](../../.github/workflows/verify.yml) and the pinned `pnpm` version in [package.json](../../package.json). Run `pnpm install --frozen-lockfile` at the repository root, then run the checks below from `projects/portal`:
 
 | Change | Check | Passing result |
 | --- | --- | --- |
-| Markdown processing or issue templates | `node --test test/codec.test.ts` | Every codec test passes. |
-| Worker behavior or D1 migrations | `pnpm exec vitest run` | Worker tests pass on fresh D1 databases with the [Day 1 migrations](migrations). |
-| Browser behavior | Install Chromium with `pnpm exec playwright install chromium --only-shell`, then run `pnpm run browser`. | Playwright passes the [browser journeys](browser/portal.spec.ts) with isolated loopback Workers and the real queue consumer. |
-| Configuration and routing | `node --test test/operator.test.ts` | Configuration and Worker routing tests pass. |
-| Deployment gates | `node --test ../../tools/test/portal-workflow.test.ts` | The [workflow tests](../../tools/test/portal-workflow.test.ts) pass. |
-| Bundling | `pnpm exec cf build` | Cloudflare builds the production Worker and static client. |
+| Markdown mentions or YAML issue templates | `node --test test/codec.test.ts` | Every codec and template test passes. |
+| Configuration diagnostics or Worker routing | `node --test test/operator.test.ts` | Configuration and routing tests pass with zero secret leakage. |
+| Live verification or contract probe logic | `node --test test/probe.test.ts` | Probe selection, evidence, and cleanup tests pass. |
+| Worker behavior or Day 1 D1 schema | `pnpm exec vitest run` | Worker tests pass on fresh D1 databases with the [Day 1 migration](migrations/0001_portal.sql). |
+| Web client or browser flows | Run `pnpm exec playwright install chromium --only-shell` once, then `pnpm run browser`. | Playwright passes [browser journeys](browser/portal.spec.ts) against an isolated loopback Worker and real queue consumer. |
+| Deployment gates | `node --test ../../tools/test/portal-workflow.test.ts` | Workflow gate tests pass. |
+| Production bundle | `pnpm exec cf build` | Cloudflare builds the Worker and static client bundle. |
 
-Worker and browser tests share [stateful provider fakes](test/boundary.ts). Simulate a D1 failure at the binding after a provider write, without relying on table names. Run `node --test test/probe.test.ts` for [verification commands](probe.ts). Select [contract targets](docs/operations.md#probe-upstream-contracts) before updating fixtures.
-
-For a focused Worker run, pass the affected test path from the [Worker test directory](test) to `pnpm exec vitest run`. Use [the repository verification rules](../../CONTRIBUTING.md#verification) to select the final checks. Local checks use synthetic data and leave live provider behavior unverified.
+Worker and browser tests share stateful boundary fakes in [test/boundary.ts](test/boundary.ts) with binding-level D1 fault injection. Local checks use synthetic data; run [sandbox acceptance](docs/operations.md#acceptance-evidence) before releasing deployment, configuration, adapter, or fake changes.
