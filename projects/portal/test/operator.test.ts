@@ -200,22 +200,66 @@ test("CLI writes private files exclusively and reports secret-free staged diagno
   assert.equal(readFileSync(hostnamePath, "utf8"), "private.portal.example");
 });
 
-test("only a supplied Custom Domain exposes the Worker", async () => {
-  const previous = process.env.PORTAL_DOMAIN;
+let build = 0;
+async function loadWorker(domain?: string, database?: string) {
+  const previous = process.env;
   try {
-    for (const hostname of [undefined, "", "private.portal.example"]) {
-      if (hostname === undefined) delete process.env.PORTAL_DOMAIN;
-      else process.env.PORTAL_DOMAIN = hostname;
-      const {
-        default: { worker },
-      } = await import(`../cloudflare.config.ts?domain=${hostname}`);
-      assert.equal(worker.workersDev, false);
-      assert.equal(worker.previewUrls, false);
-      assert.deepEqual(worker.domains, hostname ? [hostname] : undefined);
-      assert.equal("GRACE" in worker.env, false);
-    }
+    process.env = { ...previous };
+    if (domain === undefined) delete process.env.PORTAL_DOMAIN;
+    else process.env.PORTAL_DOMAIN = domain;
+    if (database === undefined) delete process.env.PORTAL_DB;
+    else process.env.PORTAL_DB = database;
+    const config = await import(`../cloudflare.config.ts?build=${++build}`);
+    return config.default.worker;
   } finally {
-    if (previous === undefined) delete process.env.PORTAL_DOMAIN;
-    else process.env.PORTAL_DOMAIN = previous;
+    process.env = previous;
   }
+}
+
+test("builds without a Custom Domain keep the Worker unexposed without PORTAL_DB", async () => {
+  for (const domain of [undefined, "", "  "]) {
+    const worker = await loadWorker(domain);
+    assert.equal(worker.workersDev, false);
+    assert.equal(worker.previewUrls, false);
+    assert.equal(worker.domains, undefined);
+    assert.equal("GRACE" in worker.env, false);
+  }
+});
+
+test("a blank PORTAL_DB is omitted when building without a Custom Domain", async () => {
+  const worker = await loadWorker(undefined, "  ");
+  assert.equal(worker.env.DB.id, undefined);
+});
+
+test("a Custom Domain requires a non-blank PORTAL_DB", async () => {
+  for (const database of [undefined, "", "  "]) {
+    await assert.rejects(loadWorker("private.portal.example", database), {
+      message: "PORTAL_DB is required when PORTAL_DOMAIN is set",
+    });
+  }
+});
+
+test("builds reject padded database IDs instead of changing the migration target", async () => {
+  for (const database of [" test-db-id", "test-db-id ", " test-db-id "]) {
+    await assert.rejects(loadWorker("private.portal.example", database), {
+      message: "PORTAL_DB must not contain leading or trailing whitespace",
+    });
+  }
+});
+
+test("builds reject padded Custom Domains instead of changing the hostname", async () => {
+  for (const domain of [" private.portal.example", "private.portal.example "]) {
+    await assert.rejects(loadWorker(domain, "test-db-id"), {
+      message: "PORTAL_DOMAIN must not contain leading or trailing whitespace",
+    });
+  }
+});
+
+test("a Custom Domain binds the target D1 database", async () => {
+  const worker = await loadWorker("private.portal.example", "test-db-id");
+  assert.equal(worker.workersDev, false);
+  assert.equal(worker.previewUrls, false);
+  assert.deepEqual(worker.domains, ["private.portal.example"]);
+  assert.equal(worker.env.DB.type, "d1");
+  assert.equal(worker.env.DB.id, "test-db-id");
 });
