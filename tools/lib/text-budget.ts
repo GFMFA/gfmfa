@@ -58,7 +58,7 @@ export function textBudget(relPath: string): TextBudget | null {
   if (isExcludedFromBudget(normalized)) {
     return null;
   }
-  if (basename(normalized) === "AGENTS.md") {
+  if (normalized === "AGENTS.md") {
     return { maxBytes: CONTEXT_ENTRY_MAX_BYTES, maxLines: null };
   }
   return { maxBytes: DIGESTION_MAX_BYTES, maxLines: DIGESTION_MAX_LINES };
@@ -91,7 +91,7 @@ function formatViolation(
     return null;
   }
   const guidance =
-    basename(relPath.replace(/\\/g, "/")) === "AGENTS.md"
+    relPath === "AGENTS.md"
       ? "prune non-essential context and move detail behind pointers"
       : "split along a real module seam rather than adding thin pass-throughs";
   return `${relPath}:1: file is ${exceeded.join(", ")}; ${guidance}`;
@@ -150,6 +150,17 @@ export function checkTextBudgets(repoRoot: string, entries?: readonly WorkspaceE
   const violations: string[] = [];
 
   for (const entry of workspace) {
+    const normalized = entry.relPath.replace(/\\/g, "/");
+    if (normalized !== "AGENTS.md" && basename(normalized).toLowerCase() === "agents.md") {
+      violations.push(
+        `${entry.relPath}:1: use exactly AGENTS.md at the repository root; move project guides to projects/<name>/README.md or projects/<name>/docs/`,
+      );
+      continue;
+    }
+    if (normalized === "AGENTS.md" && entry.isBinary) {
+      violations.push("AGENTS.md:1: expected a text file; save as BOM-free UTF-8");
+      continue;
+    }
     if (isDistOutput(entry.relPath)) continue;
 
     const fullPath = join(repoRoot, entry.relPath);

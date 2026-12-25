@@ -70,7 +70,13 @@ const sandbox = {
 };
 const json = (value: unknown, status = 200) => Response.json(value, { status });
 
+const appUrl = "https://api.github.com/app";
+
 function githubRead(url: string, init?: RequestInit) {
+  if (url === appUrl) {
+    assert.equal(init?.method ?? "GET", "GET");
+    return json({ slug: "portal-app" });
+  }
   if (url.endsWith("/access_tokens")) return json({ token: "ghs_app" }, 201);
   const { query } = JSON.parse(String(init?.body));
   if (query.includes("projectsV2")) {
@@ -109,6 +115,7 @@ test("only readable repository Contents allow an absent template directory", asy
   assert.equal(attempts, 0);
   root = 200;
   assert.deepEqual(await probe.repositoryChecks(sandbox), {
+    appBotLogin: true,
     taxonomy: true,
     contents: true,
     templates: false,
@@ -116,6 +123,27 @@ test("only readable repository Contents allow an absent template directory", asy
   });
   directory = 403;
   await assert.rejects(probe.repositoryChecks(sandbox));
+});
+
+test("deployment stops before Drive and email when GitHub App identity fails", async (t) => {
+  const requests: string[] = [];
+  let app: Response;
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    requests.push(url);
+    if (url === appUrl) return app;
+    if (url.endsWith("/contents")) return json([]);
+    if (url.endsWith("/ISSUE_TEMPLATE")) return json({}, 404);
+    return githubRead(url, init);
+  });
+  for (app of [json({ slug: "portal-app" }, 401), json({}), json({ slug: "" })]) {
+    requests.length = 0;
+    await assert.rejects(
+      probe.deployment(sandbox, async () => "received"),
+      { status: 502 },
+    );
+    assert.ok(requests.includes(appUrl));
+    assert.ok(requests.every((url) => url.startsWith("https://api.github.com/")));
+  }
 });
 
 test("deployment verifies flat Drive round-trip, deletes even on read failure and requires inbox confirmation", async (t) => {
@@ -167,7 +195,9 @@ test("deployment verifies flat Drive round-trip, deletes even on read failure an
   assert.equal(email, 0);
   scope = scope.split(" ")[0];
   await assert.rejects(verify("no"));
-  assert.equal((await verify("received")).inbox, true);
+  const result = await verify("received");
+  assert.equal(result.inbox, true);
+  assert.equal(result.appBotLogin, true);
   assert.equal(email, 2);
 });
 
@@ -341,6 +371,7 @@ test("only allowlisted values survive anywhere in exclusive evidence files", (t)
   const path = join(dir, "proof.json");
   const proof = {
     deployment: {
+      appBotLogin: true,
       taxonomy: true,
       contents: true,
       templates: false,
@@ -369,6 +400,9 @@ test("only allowlisted values survive anywhere in exclusive evidence files", (t)
     },
   };
   const secret = {
+    slug: "portal-app",
+    login: "portal-app[bot]",
+    jwt: "private",
     token: "private",
     number: 98765,
     title: "private",
@@ -382,6 +416,9 @@ test("only allowlisted values survive anywhere in exclusive evidence files", (t)
   );
   probe.save(undefined, dirty);
   assert.deepEqual(readdirSync(dir), []);
+  for (const appBotLogin of [false, undefined, "true", "portal-app[bot]"]) {
+    assert.throws(() => probe.save(path, { deployment: { ...proof.deployment, appBotLogin } }));
+  }
   for (const wrong of [
     { github: { ...proof.github, marker: false } },
     { drive: { ...proof.drive, upload: { ...proof.drive.upload, range: "private" } } },

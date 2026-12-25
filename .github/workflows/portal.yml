@@ -24,6 +24,7 @@ permissions:
 
 jobs:
   portal-verify:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -37,6 +38,7 @@ jobs:
       - run: pnpm --dir projects/portal test
 
   browser:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -52,9 +54,7 @@ jobs:
       - run: pnpm --dir projects/portal exec cf build
 
   deploy:
-    if: >-
-      success() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      github.ref == 'refs/heads/main' && vars.PORTAL_DEPLOY == 'true'
+    if: success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: [portal-verify, browser]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -64,8 +64,9 @@ jobs:
         working-directory: projects/portal
     env:
       PORTAL_WORKER: ${{ vars.PORTAL_WORKER }}
-      PORTAL_DB: ${{ secrets.PORTAL_DB }}
     steps:
+      - run: test "$GITHUB_REF" = "refs/heads/main"
+        working-directory: .
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v6
@@ -82,6 +83,7 @@ jobs:
           echo "::add-mask::$PORTAL_DOMAIN"
           echo "PORTAL_DOMAIN=$PORTAL_DOMAIN" >> "$GITHUB_ENV"
         env:
+          PORTAL_DB: ${{ secrets.PORTAL_DB }}
           PORTAL_CONFIG: ${{ secrets.PORTAL_CONFIG }}
           PORTAL_SETTINGS: ${{ secrets.PORTAL_SETTINGS }}
       - run: |
@@ -91,7 +93,9 @@ jobs:
           pnpm exec cf d1 migrations apply "$PORTAL_DB"
           pnpm exec cf deploy --prebuilt --secrets-file "$RUNNER_TEMP/portal.json"
         env:
+          PORTAL_DB: ${{ secrets.PORTAL_DB }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       - if: always()
+        working-directory: .
         run: rm -f "$RUNNER_TEMP/portal.json" "$RUNNER_TEMP/hostname"

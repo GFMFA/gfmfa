@@ -8,7 +8,7 @@ import { attachments } from "./probe-attachments.ts";
 import { boards } from "./src/boards.ts";
 import { compose } from "./src/codec.ts";
 import { driveFetch, files, locateAsset, startResumableUpload } from "./src/drive.ts";
-import { github, graph, installation, mutate } from "./src/github.ts";
+import { appBotLogin, github, graph, installation, mutate } from "./src/github.ts";
 import { taxonomy, templateFiles } from "./src/upstream.ts";
 
 class ProbeFailure extends Error {}
@@ -50,6 +50,7 @@ export function selection(args: string[], vars: NodeJS.ProcessEnv, repo: string)
 type Sandbox = ReturnType<typeof prepare>["secrets"];
 
 export async function repositoryChecks(env: Sandbox) {
+  await appBotLogin({ CLIENT: env.CLIENT, APP_KEY: env.APP_KEY });
   const token = await installation(env);
   const data = await taxonomy(env, token);
   assert.ok(
@@ -67,6 +68,7 @@ export async function repositoryChecks(env: Sandbox) {
   const templates = await templateFiles(env, token);
   const projects = await boards(env, token);
   return {
+    appBotLogin: true,
     taxonomy: true,
     contents: true,
     templates: templates !== null,
@@ -392,6 +394,7 @@ const readable = z.literal([200, 206]);
 const evidence = z
   .object({
     deployment: z.object({
+      appBotLogin: yes,
       taxonomy: yes,
       contents: yes,
       templates: z.boolean(),
