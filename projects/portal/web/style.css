@@ -470,10 +470,15 @@
 .inline-control {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 7px;
   font-size: var(--text-sm);
   font-weight: 550;
   color: var(--muted);
+}
+
+.settings-shell {
+  max-width: var(--measure);
 }
 
 .settings-card {
@@ -482,7 +487,6 @@
   border-radius: var(--radius-md);
   padding: 22px 24px;
   margin-bottom: 20px;
-  max-width: var(--measure);
 }
 
 @media (max-width: 960px) {

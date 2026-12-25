@@ -232,11 +232,19 @@ function Browse({ kind, people, options }: { kind: Kind; people: Directory; opti
   );
 }
 
-function Assignees({ people, selected = [] }: { people: Directory; selected?: Person[] }) {
+function Assignees({
+  people,
+  selected = [],
+  showLegend = true,
+}: {
+  people: Directory;
+  selected?: Person[];
+  showLegend?: boolean;
+}) {
   const selectedIds = new Set(selected.map((p) => p.id));
   return (
     <fieldset className="chip-group">
-      <legend>{t("Assignee")}</legend>
+      {showLegend && <legend>{t("Assignee")}</legend>}
       <div className="chips">
         {people.members.map((m) => (
           <label className="chip" key={m.id}>
@@ -520,6 +528,7 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
   const issue = kind === "issues";
   const [editing, edit] = useState("");
   const [replying, reply] = useState("");
+  const [assigning, setAssigning] = useState(false);
   if (!item) return <Loading />;
   const writableFolders = lib?.folders.filter((f) => !!f.canWrite) ?? [];
 
@@ -685,30 +694,48 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
         </section>
       )}
       {issue && item.canEdit && (
-        <div className="row">
-          <button
-            type="button"
-            onClick={() =>
-              run(() =>
-                change({ action: "state", state: item.state === "OPEN" ? "CLOSED" : "OPEN" }),
-              )
-            }
-          >
-            {t(item.state === "OPEN" ? "Close issue" : "Reopen")}
-          </button>
-          <details>
-            <summary>{t("Assignee")}</summary>
-            <Form
-              submit={async (f) => change({ action: "assign", assigned: f.getAll("assigned") })}
+        <>
+          <div className="row">
+            <button
+              type="button"
+              onClick={() =>
+                run(() =>
+                  change({ action: "state", state: item.state === "OPEN" ? "CLOSED" : "OPEN" }),
+                )
+              }
             >
-              <Assignees selected={item.assignees} people={people} />
-              <button className="primary" type="submit">
-                {t("Save")}
-              </button>
-            </Form>
-          </details>
-          <Status number={item.number} />
-        </div>
+              {t(item.state === "OPEN" ? "Close issue" : "Reopen")}
+            </button>
+            <button
+              type="button"
+              aria-expanded={assigning}
+              onClick={() => setAssigning((open) => !open)}
+            >
+              {t("Assignee")}
+            </button>
+            <Status number={item.number} />
+          </div>
+          {assigning && (
+            <div className="inline-panel">
+              <Form
+                submit={async (f) => {
+                  await change({ action: "assign", assigned: f.getAll("assigned") });
+                  setAssigning(false);
+                }}
+              >
+                <Assignees selected={item.assignees} people={people} showLegend={false} />
+                <div className="row" style={{ margin: 0 }}>
+                  <button className="primary" type="submit">
+                    {t("Save")}
+                  </button>
+                  <button type="button" onClick={() => setAssigning(false)}>
+                    {t("Cancel")}
+                  </button>
+                </div>
+              </Form>
+            </div>
+          )}
+        </>
       )}
       {render(item, 0)}
       {item.comments.map((p) => render(p, 1))}

@@ -182,7 +182,7 @@ export function Media({
         fetch(src, { headers: { Range: "bytes=0-0" } })
           .then(async (r) => {
             await r.body?.cancel();
-            set(r.headers.get("content-type") || "unknown");
+            set(r.ok ? r.headers.get("content-type") || "unknown" : "unknown");
           })
           .catch(() => set("unknown"));
       }}

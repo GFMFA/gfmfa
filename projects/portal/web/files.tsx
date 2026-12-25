@@ -92,15 +92,19 @@ function FolderTree({
 function EntryRow({
   entry,
   folders,
+  currentFolderName,
   canManage,
   onReload,
 }: {
   entry: LibraryEntry;
   folders: FolderItem[];
+  currentFolderName: string;
   canManage: boolean;
   onReload: () => Promise<void>;
 }) {
   const [renaming, setRenaming] = useState(false);
+  const hasCurrent = folders.some((f) => f.id === entry.folder_id);
+  const canMove = folders.some((f) => f.id !== entry.folder_id);
   return (
     <article className="entry-card">
       <div className="entry-head">
@@ -118,7 +122,7 @@ function EntryRow({
           <button type="button" onClick={() => setRenaming(true)}>
             {t("Rename")}
           </button>
-          {folders.length > 1 && (
+          {canMove && (
             <label className="inline-control">
               <FolderInput size={15} aria-hidden="true" />
               <span>{t("Move to folder")}</span>
@@ -134,6 +138,11 @@ function EntryRow({
                   });
                 }}
               >
+                {!hasCurrent && (
+                  <option value={entry.folder_id} disabled>
+                    {currentFolderName}
+                  </option>
+                )}
                 {folders.map((f) => (
                   <option key={f.id} value={f.id}>
                     {f.id === "root" ? t("Library") : f.name}
@@ -378,7 +387,8 @@ function LibraryView({
   canCreateSubfolder: boolean;
   onReload: () => Promise<void>;
 }) {
-  const renameDetailsRef = useRef<HTMLDetailsElement>(null);
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
+  const renamingFolder = renamingFolderId === activeFolder.id;
   const folderEntries = lib.entries.filter(
     (e) => e.trashed_at === null && e.folder_id === activeFolder.id,
   );
@@ -386,6 +396,7 @@ function LibraryView({
   const parentFolder = activeFolder.parent
     ? lib.folders.find((f) => f.id === activeFolder.parent)
     : undefined;
+  const activeFolderLabel = activeFolder.id === "root" ? t("Library") : activeFolder.name;
   return (
     <div className="library-shell">
       <aside className="library-sidebar">
@@ -442,44 +453,16 @@ function LibraryView({
               {parentFolder.id === "root" ? t("Library") : parentFolder.name}
             </a>
           )}
-          <h2>{activeFolder.id === "root" ? t("Library") : activeFolder.name}</h2>
+          <h2>{activeFolderLabel}</h2>
           {!!activeFolder.canManage && (
             <div className="row" style={{ margin: 0 }}>
-              <details
-                key={`${activeFolder.id}:${activeFolder.name}`}
-                ref={renameDetailsRef}
-                style={{ margin: 0 }}
+              <button
+                type="button"
+                aria-expanded={renamingFolder}
+                onClick={() => setRenamingFolderId(renamingFolder ? null : activeFolder.id)}
               >
-                <summary>{t("Rename")}</summary>
-                <Form
-                  submit={async (f) => {
-                    await api(`/folders/${activeFolder.id}`, {
-                      name: f.get("name"),
-                      ...(isAdmin ? { group: f.get("group") || null } : {}),
-                    });
-                    await onReload();
-                    if (renameDetailsRef.current) renameDetailsRef.current.open = false;
-                  }}
-                >
-                  <Field label="Name" name="name" value={activeFolder.name} required />
-                  {isAdmin && (
-                    <label>
-                      {t("Groups")}
-                      <select name="group" defaultValue={activeFolder.owner_group_id ?? ""}>
-                        <option value="">{t("No group")}</option>
-                        {dir.groups.map((g) => (
-                          <option key={g.id} value={g.id}>
-                            {g.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-                  <button className="primary" type="submit">
-                    {t("Save")}
-                  </button>
-                </Form>
-              </details>
+                {t("Rename")}
+              </button>
               <button
                 type="button"
                 onClick={() =>
@@ -496,6 +479,45 @@ function LibraryView({
           )}
         </div>
 
+        {!!activeFolder.canManage && renamingFolder && (
+          <div className="inline-panel">
+            <Form
+              key={`${activeFolder.id}:${activeFolder.name}`}
+              submit={async (f) => {
+                await api(`/folders/${activeFolder.id}`, {
+                  name: f.get("name"),
+                  ...(isAdmin ? { group: f.get("group") || null } : {}),
+                });
+                await onReload();
+                setRenamingFolderId(null);
+              }}
+            >
+              <Field label="Name" name="name" value={activeFolder.name} required />
+              {isAdmin && (
+                <label>
+                  {t("Groups")}
+                  <select name="group" defaultValue={activeFolder.owner_group_id ?? ""}>
+                    <option value="">{t("No group")}</option>
+                    {dir.groups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <div className="row" style={{ margin: 0 }}>
+                <button className="primary" type="submit">
+                  {t("Save")}
+                </button>
+                <button type="button" onClick={() => setRenamingFolderId(null)}>
+                  {t("Cancel")}
+                </button>
+              </div>
+            </Form>
+          </div>
+        )}
+
         <div className="sheet">
           {childFolders.map((f) => (
             <a className="entry" key={f.id} href={`#files/${f.id}`}>
@@ -508,6 +530,7 @@ function LibraryView({
               key={entry.id}
               entry={entry}
               folders={writableFolders}
+              currentFolderName={activeFolderLabel}
               canManage={!!entry.canManage}
               onReload={onReload}
             />

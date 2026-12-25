@@ -11,8 +11,8 @@ export function Status({ number }: { number: number }) {
     view.cards
       .filter((c) => !c.external && c.content?.number === number)
       .map((card) => (
-        <label key={card.id}>
-          {view.title}
+        <label className="inline-control" key={card.id}>
+          <span>{view.title}</span>
           <select
             value={card.value?.optionId ?? ""}
             onChange={(event) => {

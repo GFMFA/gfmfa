@@ -301,3 +301,50 @@ it("cleans up D1 sidecars, cascaded assignments, and unread rows after Portal-in
   );
   expect(f.issues).toHaveLength(0);
 });
+
+it("cleans up nested discussion reply sidecars when deleting a parent comment", async () => {
+  const f = await network();
+  const created = await f.request(
+    "/discussions",
+    { title: "Thread", body: "Opening", category: "general" },
+    f.owner,
+  );
+  expect(created.status).toBe(200);
+  const { id: rootId, number } = await created.json<{ id: string; number: number }>();
+
+  const parentComment = await (
+    await f.request(`/discussions/${number}`, { action: "comment", body: "Parent" }, f.member)
+  ).json<{ id: string }>();
+  const siblingComment = await (
+    await f.request(`/discussions/${number}`, { action: "comment", body: "Sibling" }, f.owner)
+  ).json<{ id: string }>();
+  const reply = await (
+    await f.request(
+      `/discussions/${number}`,
+      { action: "comment", node: parentComment.id, body: "Nested reply" },
+      f.owner,
+    )
+  ).json<{ id: string }>();
+
+  const before = await f.bindings.DB.prepare("SELECT node FROM sidecars WHERE root=? ORDER BY node")
+    .bind(rootId)
+    .all<{ node: string }>();
+  expect(before.results.map((r) => r.node)).toEqual(
+    [rootId, parentComment.id, siblingComment.id, reply.id].sort(),
+  );
+
+  expect(
+    (
+      await f.request(
+        `/discussions/${number}`,
+        { action: "delete", node: parentComment.id },
+        f.owner,
+      )
+    ).status,
+  ).toBe(200);
+
+  const after = await f.bindings.DB.prepare("SELECT node FROM sidecars WHERE root=? ORDER BY node")
+    .bind(rootId)
+    .all<{ node: string }>();
+  expect(after.results.map((r) => r.node)).toEqual([rootId, siblingComment.id].sort());
+});

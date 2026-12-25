@@ -141,12 +141,58 @@
   padding: 16px;
 }
 
+.inline-panel {
+  max-width: var(--measure);
+  margin: 12px 0 18px;
+  padding: 16px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+.inline-panel > form {
+  margin: 0;
+}
+
+.panel-list {
+  max-width: var(--measure);
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 8px;
+}
+
+.panel-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.panel-stack {
+  display: grid;
+  gap: 16px;
+}
+
+.panel-stack > form {
+  margin: 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
 .disclosure-body > form:first-child {
   margin-top: 0;
 }
 
 .disclosure-body > form:last-child {
   margin-bottom: 0;
+}
+
+.panel-stack > form:first-child {
+  padding-top: 0;
+  border-top: 0;
 }
 
 /* Connected segmented controls */
@@ -239,11 +285,6 @@
 
 .status-open {
   color: var(--open);
-  font-weight: 650;
-}
-
-.status-closed {
-  color: var(--muted);
   font-weight: 650;
 }
 

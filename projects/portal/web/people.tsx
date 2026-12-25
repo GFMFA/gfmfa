@@ -40,6 +40,8 @@ function Admin({ data }: { data: Directory }) {
     useData<{ id: string; email?: string; revoked: number; expires: number; remaining: number }[]>(
       "/invites",
     );
+  const activeInvites =
+    invites?.filter((i) => !i.revoked && i.remaining && i.expires > Date.now() / 1000) ?? [];
   return (
     <div className="admin-panels">
       <details className="disclosure-panel">
@@ -92,17 +94,23 @@ function Admin({ data }: { data: Directory }) {
               </>
             )}
           </Form>
-          {invites
-            ?.filter((i) => !i.revoked && i.remaining && i.expires > Date.now() / 1000)
-            .map((i) => (
-              <div className="row" key={i.id}>
-                <span>{i.email ?? i.id.slice(0, 8)}</span>
-                <span className="meta tabular">{i.remaining}</span>
-                <button type="button" onClick={() => run(() => save(`/invites/${i.id}`, {}))}>
-                  {t("Revoke")}
-                </button>
-              </div>
-            ))}
+          {activeInvites.length > 0 && (
+            <div className="panel-list">
+              {activeInvites.map((i) => (
+                <div className="panel-item" key={i.id}>
+                  <div className="entry-head-meta">
+                    <span>{i.email ?? i.id.slice(0, 8)}</span>
+                    <span className="badge badge-kind tabular">
+                      {t("Uses")}: {i.remaining}
+                    </span>
+                  </div>
+                  <button type="button" onClick={() => run(() => save(`/invites/${i.id}`, {}))}>
+                    {t("Revoke")}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </details>
       <details className="disclosure-panel">
@@ -111,32 +119,36 @@ function Admin({ data }: { data: Directory }) {
           <ChevronDown size={16} className="disclosure-chevron" aria-hidden="true" />
         </summary>
         <div className="disclosure-body">
-          {[...data.groups, { id: "", name: "" }].map((g) => (
-            <Form
-              key={g.id}
-              submit={async (f) => save("/groups", { id: g.id || undefined, name: f.get("name") })}
-            >
-              <Field name="name" label="Name" value={g.name} required />
-              <div className="row">
-                <button className="primary" type="submit">
-                  {t(g.id ? "Save" : "Create")}
-                </button>
-                {g.id && (
-                  <button
-                    type="button"
-                    className="danger"
-                    onClick={() => {
-                      if (confirm(t("Delete this group?"))) {
-                        run(() => save(`/groups/${g.id}/delete`, {}));
-                      }
-                    }}
-                  >
-                    {t("Delete")}
+          <div className="panel-stack">
+            {[...data.groups, { id: "", name: "" }].map((g) => (
+              <Form
+                key={g.id}
+                submit={async (f) =>
+                  save("/groups", { id: g.id || undefined, name: f.get("name") })
+                }
+              >
+                <Field name="name" label="Name" value={g.name} required />
+                <div className="row" style={{ margin: 0 }}>
+                  <button className="primary" type="submit">
+                    {t(g.id ? "Save" : "Create")}
                   </button>
-                )}
-              </div>
-            </Form>
-          ))}
+                  {g.id && (
+                    <button
+                      type="button"
+                      className="danger"
+                      onClick={() => {
+                        if (confirm(t("Delete this group?"))) {
+                          run(() => save(`/groups/${g.id}/delete`, {}));
+                        }
+                      }}
+                    >
+                      {t("Delete")}
+                    </button>
+                  )}
+                </div>
+              </Form>
+            ))}
+          </div>
         </div>
       </details>
     </div>
@@ -263,7 +275,7 @@ export function Profile() {
   if (!me || !identity) return <Loading />;
 
   return (
-    <>
+    <div className="settings-shell">
       <Heading label="Settings">
         <button
           type="button"
@@ -314,6 +326,6 @@ export function Profile() {
           </button>
         </Form>
       </section>
-    </>
+    </div>
   );
 }
