@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { gitText, runPnpmAsync } from "../lib/git.ts";
 import { runPrePush } from "../lib/pre-push.ts";
-import { discoverTestTasks, runTests } from "../lib/verify.ts";
+import { discoverTestTasks, runTests, runVerify } from "../lib/verify.ts";
 
 function initTempRepo(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -20,6 +20,23 @@ function initTempRepo(prefix: string): string {
 }
 
 describe("verify project discovery and pre-push", () => {
+  it("fails verification on Biome warnings", async () => {
+    const dir = initTempRepo("gfmfa-verify-biome-");
+    try {
+      copyFileSync("biome.json", join(dir, "biome.json"));
+      writeFileSync(join(dir, ".gitignore"), "node_modules/\n");
+      symlinkSync(resolve("node_modules"), join(dir, "node_modules"), "junction");
+      writeFileSync(
+        join(dir, "warning.css"),
+        ".card a {\n  color: red;\n}\na {\n  color: blue;\n}\n",
+      );
+
+      await assert.rejects(runVerify(dir), /biome check failed:[\s\S]*noDescendingSpecificity/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("dispatches polyglot verify.json commands and fails closed on invalid manifests", async () => {
     const dir = mkdtempSync(join(tmpdir(), "gfmfa-verify-proj-"));
     try {

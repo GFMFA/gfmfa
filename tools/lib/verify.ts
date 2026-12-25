@@ -228,7 +228,10 @@ export async function runVerify(repoRoot: string, baseline: Baseline = "local"):
     {
       label: "biome check",
       run: () =>
-        runTextAsync(process.execPath, [biomeBin, "check"], { cwd: repoRoot, env: stripGitEnv() }),
+        runTextAsync(process.execPath, [biomeBin, "check", "--error-on-warnings"], {
+          cwd: repoRoot,
+          env: stripGitEnv(),
+        }),
     },
     ...discoverTsConfigs(repoRoot)
       .filter((path) => !scope || scope.has(path.split("/")[1]))
