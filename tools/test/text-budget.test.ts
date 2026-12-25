@@ -20,6 +20,26 @@ describe("text-budget", () => {
     assert.equal(isExcludedFromBudget("AGENTS.md"), false);
   });
 
+  it("allows only the root AGENTS.md and accepts nested project guides", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "gfmfa-budget-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, "projects", "portal"), { recursive: true });
+    mkdirSync(join(dir, "tools"));
+    writeFileSync(join(dir, "AGENTS.md"), "Root guide");
+    writeFileSync(join(dir, "projects/portal/README.md"), "a".repeat(CONTEXT_ENTRY_MAX_BYTES + 1));
+    checkTextBudgets(dir, [
+      { relPath: "AGENTS.md", isBinary: false },
+      { relPath: "projects/portal/README.md", isBinary: false },
+    ]);
+    for (const relPath of ["projects/portal/AGENTS.md", "tools\\AGENTS.md"]) {
+      writeFileSync(join(dir, relPath), "Short guide");
+      assert.throws(
+        () => checkTextBudgets(dir, [{ relPath, isBinary: false }]),
+        /AGENTS\.md:1:.*repository root.*projects\/<name>\/README\.md.*docs\//,
+      );
+    }
+  });
+
   it("rejects oversized AGENTS.md and oversized regular text files while passing valid ones", () => {
     const dir = mkdtempSync(join(tmpdir(), "gfmfa-budget-"));
     try {
