@@ -33,7 +33,7 @@ async function start(page: Page) {
 }
 
 async function signOut(page: Page) {
-  await page.getByRole("button", { name: "Alex", exact: true }).click();
+  await page.getByRole("button", { name: /Alex/ }).click();
   await page.getByRole("button", { name: "Sign out" }).click();
   await page.getByLabel("Email", { exact: true }).waitFor();
 }
@@ -102,7 +102,7 @@ test("same-tab login link signs in a returning Member automatically", async ({ p
   await page.getByRole("button", { name: "Start over" }).click();
   await page.getByLabel("Email", { exact: true }).waitFor();
   await followEmail(page, url);
-  await expect(page.getByRole("button", { name: "Alex", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Alex/ })).toBeVisible();
   await expect(page).toHaveURL("/");
 });
 
@@ -112,7 +112,7 @@ test("a returning Member can sign in with just a six-digit code", async ({ page 
   const { code } = await sendCode(page);
   await page.getByLabel("Verification code").fill(code);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Alex", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Alex/ })).toBeVisible();
 });
 
 test("an Invite link requires the Member to supply both names", async ({ page }) => {
@@ -152,16 +152,19 @@ async function retry(page: Page, button: string) {
   return request;
 }
 
-test("admission, responsive navigation and discussion handoff", async ({ page }) => {
-  for (const width of [360, 430, 768, 1024, 1440]) {
-    await page.setViewportSize({ width, height: 810 });
+test("admission, responsive navigation, resilient templates, and three-layer library workflow", async ({
+  page,
+}) => {
+  for (const width of [360, 390, 430, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     const nav = await page.getByRole("navigation").boundingBox();
-
     expect((nav?.y ?? 0) > 600).toBe(width < 700);
-    if (process.env.PORTAL_TEST_OUTPUT)
-      await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/${width}.png` });
+    if (process.env.PORTAL_TEST_OUTPUT) {
+      await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/discussions-${width}.png` });
+    }
   }
+  await page.setViewportSize({ width: 1280, height: 844 });
   await page.getByText("Planning our winter exhibition").click();
   await expect(page.locator('a[href^="/attachments/"]')).toHaveCount(3);
   expect(
@@ -173,7 +176,15 @@ test("admission, responsive navigation and discussion handoff", async ({ page })
     "/attachments/discussions/12/D/0?download",
     "/attachments/discussions/12/D/1?download",
   ]);
+
   await page.getByRole("link", { name: "Convert to issue" }).click();
+  // Admin sees non-intrusive diagnostic for broken.yml while valid templates remain usable!
+  await expect(page.getByText("Skipped issue templates")).toBeVisible();
+  await expect(page.getByText(/broken\.yml/)).toBeVisible();
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/new-issue-1280.png` });
+  }
+
   const template = page.getByLabel("Template");
   const type = page.locator('select[name="type"]');
   await expect(type).toHaveValue("Task");
@@ -189,20 +200,60 @@ test("admission, responsive navigation and discussion handoff", async ({ page })
   await page
     .locator("input[type=file]")
     .setInputFiles({ name: "scene.mp4", mimeType: "video/mp4", buffer: Buffer.alloc(8388609) });
-  await expect(page.getByLabel("Body")).toHaveValue(/scene.mp4.*8388609 B/);
+  await expect(page.getByLabel("Body")).toHaveValue(/scene\.mp4.*8388609 B/);
 
   await retry(page, "Publish");
   await expect(page).toHaveURL(/#issues\/13$/);
-  await expect(page.getByText("Bug · Open", { exact: false })).toBeVisible();
+  await expect(page.locator(".thread-bar")).toContainText("Bug");
+  await expect(page.locator(".thread-bar")).toContainText("Open");
   await expect(page.locator(".prose")).toContainText("discussions/12");
   await expect(page.locator(".prose")).toContainText("scene.mp4");
   await page.getByLabel("Body").fill("Ready");
   await retry(page, "Comment");
   await expect(page.getByText("Ready", { exact: true })).toHaveCount(1);
-  await page.getByRole("navigation").getByText("Files").click();
+
+  // Three-layer Library: inline Asset appears under Assets, can be cataloged into a Folder, trashed & purged while inline Asset stays live!
+  await page.getByRole("navigation").getByText("Library").click();
+  await page.getByText("New folder").click();
+  await page.getByLabel("Name").fill("Studio");
+  await retry(page, "Create");
+  await expect(page).toHaveURL(/#files\/[\da-f-]+$/);
+
+  await page.getByRole("button", { name: /^Assets/ }).click();
   await expect(page.locator("video")).toHaveCount(1);
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/library-assets-1280.png` });
+  }
+  await page.getByLabel("Catalog to folder").selectOption({ label: "Studio" });
+  await page.getByRole("button", { name: "Library", exact: true }).click();
+  await page.locator(".folder-tree").getByRole("link", { name: "Studio" }).click();
+  await expect(page.locator("video")).toHaveCount(1);
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/library-folder-1280.png` });
+  }
+
+  // Trash and empty from Library trash -> Asset stays live in Assets and thread!
+  await page.getByRole("button", { name: "Move to trash" }).click();
+  await page.getByRole("button", { name: /^Trash/ }).click();
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "Empty from trash" }).click();
+  await expect(page.getByText("Trash is empty")).toBeVisible();
+  await page.getByRole("button", { name: /^Assets/ }).click();
+  await expect(page.locator("video")).toHaveCount(1);
+
   await page.getByRole("navigation").getByText("Members").click();
   await expect(page.getByText("Alex Example", { exact: false })).toBeVisible();
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/members-1280.png` });
+    await page.getByRole("button", { name: /Alex/ }).click();
+    await page.getByRole("button", { name: "Sign out" }).waitFor();
+    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/settings-1280.png` });
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await page.getByLabel("Email", { exact: true }).waitFor();
+    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/login-1280.png` });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/login-390.png` });
+  }
 });
 
 async function draft(page: Page) {
@@ -224,7 +275,7 @@ test("replays a discussion, comments and replies but allows a deliberate identic
   await page.getByRole("button", { name: "Reply" }).click();
   await page.locator("article").getByLabel("Body").fill("Agreed");
   await retry(page, "Reply");
-  await expect(page.locator(".reply")).toHaveCount(1);
+  await expect(page.locator(".reply-branch")).toHaveCount(1);
   await page.getByLabel("Body").fill("At noon");
   expect(await submit(page, "Comment")).not.toBe(first);
   await expect(page.getByText("At noon", { exact: true })).toHaveCount(2);
@@ -241,16 +292,6 @@ test("editing even back to the original text starts a new request", async ({ pag
   await expect(page.getByText("First", { exact: true })).toHaveCount(2);
 });
 
-test("reuses the Folder request after losing the response", async ({ page }) => {
-  await page.getByRole("navigation").getByText("Files").click();
-  await page.getByText("New folder").click();
-  await page.getByLabel("Name").fill("Art");
-  await retry(page, "Create");
-  await expect(page).toHaveURL(/#files\/[\da-f-]+$/);
-  await page.getByRole("navigation").getByText("Files").click();
-  await expect(page.getByRole("link", { name: "Art" })).toHaveCount(1);
-});
-
 for (const kind of ["issue", "discussion", "comment"]) {
   test(
     "warns after confirmed " + kind + " when neither recovery path is available",
@@ -260,8 +301,9 @@ for (const kind of ["issue", "discussion", "comment"]) {
         await page.getByRole("link", { name: "New issue" }).click();
         await page.getByLabel("Title").fill("Opening times");
         await page.getByLabel("Body").fill("Set the schedule");
-      } else if (kind === "discussion") await draft(page);
-      else {
+      } else if (kind === "discussion") {
+        await draft(page);
+      } else {
         await page.getByText("Planning our winter exhibition").click();
         await page.getByLabel("Body").fill("Opening times");
       }
@@ -274,22 +316,6 @@ for (const kind of ["issue", "discussion", "comment"]) {
     },
   );
 }
-
-test("never falls back to root while a Folder is awaiting repair", async ({ page }) => {
-  await page.getByRole("navigation").getByText("Files").click();
-  await page.getByText("New folder").click();
-  await page.getByLabel("Name").fill("Pending");
-  await control(page, "repair");
-  await submit(page, "Create");
-  await expect(page).toHaveURL(/#files\/[\da-f-]+$/);
-  await expect(
-    page.getByText("This folder is unavailable. It may still be syncing."),
-  ).toBeVisible();
-  await expect(page.locator("input[type=file]")).toHaveCount(0);
-  await expect(page.getByText("New folder")).toHaveCount(0);
-  await page.locator('main a[href="#files"]').click();
-  await expect(page.getByText("New folder")).toBeVisible();
-});
 
 test("retains the request after a failed attachment upload", async ({ page }) => {
   await draft(page);

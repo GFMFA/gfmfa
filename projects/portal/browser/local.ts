@@ -5,7 +5,15 @@ import { boundary } from "../test/boundary.ts";
 function setup(db: D1Database) {
   const f = boundary(db);
   globalThis.fetch = f.fetch;
-  f.github.handler.templates = true;
+  f.github.handler.templateFiles = {
+    "Bug.yml":
+      "name: Bug\ntype: Bug\nbody:\n  - type: textarea\n    attributes: {label: Body}\n    validations: {required: true}",
+    "Feature.yml":
+      "name: Feature\ntype: Feature\nbody:\n  - type: textarea\n    attributes: {label: Body}\n    validations: {required: true}",
+    "Task.yml":
+      "name: Task\ntype: Task\nbody:\n  - type: textarea\n    attributes: {label: Body}\n    validations: {required: true}",
+    "broken.yml": "name: Broken\nbody: [",
+  };
   f.drive.controls.interruptChunk = true;
   const category = { name: "General", id: "general", slug: "general" };
   const root = {

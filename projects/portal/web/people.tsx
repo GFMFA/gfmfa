@@ -20,6 +20,7 @@ async function save(path: string, data: unknown) {
   await api(path, data);
   refresh();
 }
+
 function Role({ value = "member" }: { value?: string }) {
   return (
     <label>
@@ -31,6 +32,7 @@ function Role({ value = "member" }: { value?: string }) {
     </label>
   );
 }
+
 function Admin({ data }: { data: Directory }) {
   const [url, set] = useState("");
   const invites =
@@ -38,7 +40,7 @@ function Admin({ data }: { data: Directory }) {
       "/invites",
     );
   return (
-    <>
+    <div className="row" style={{ alignItems: "flex-start" }}>
       <details>
         <summary>{t("Invite members")}</summary>
         <Form
@@ -53,7 +55,9 @@ function Admin({ data }: { data: Directory }) {
             set(result.url);
           }}
         >
-          <p>{t("Leave email blank for a shared link. Admin invites require an email.")}</p>
+          <p className="meta">
+            {t("Leave email blank for a shared link. Admin invites require an email.")}
+          </p>
           <Field name="email" label="Email" type="email" />
           <Role />
           <label>
@@ -68,7 +72,9 @@ function Admin({ data }: { data: Directory }) {
           </label>
           <Field name="uses" value="1" label="Uses" type="number" required />
           <Field name="days" value="7" type="number" label="Expires in days" required />
-          <button type="submit">{t("Create invite")}</button>
+          <button className="primary" type="submit">
+            {t("Create invite")}
+          </button>
           {url && (
             <>
               <input readOnly value={url} onFocus={(e) => e.target.select()} />
@@ -82,7 +88,8 @@ function Admin({ data }: { data: Directory }) {
           ?.filter((i) => !i.revoked && i.remaining && i.expires > Date.now() / 1000)
           .map((i) => (
             <div className="row" key={i.id}>
-              {i.email ?? i.id.slice(0, 8)} · {i.remaining}
+              <span>{i.email ?? i.id.slice(0, 8)}</span>
+              <span className="meta tabular">{i.remaining}</span>
               <button type="button" onClick={() => run(() => save(`/invites/${i.id}`, {}))}>
                 {t("Revoke")}
               </button>
@@ -91,118 +98,154 @@ function Admin({ data }: { data: Directory }) {
       </details>
       <details>
         <summary>{t("Manage groups")}</summary>
-        {[...data.groups, { id: "", name: "", slug: "" }].map((g) => (
+        {[...data.groups, { id: "", name: "" }].map((g) => (
           <Form
             key={g.id}
-            submit={async (f) =>
-              save("/groups", { id: g.id || undefined, ...Object.fromEntries(f) })
-            }
+            submit={async (f) => save("/groups", { id: g.id || undefined, name: f.get("name") })}
           >
             <Field name="name" label="Name" value={g.name} required />
-            <Field name="slug" label="GitHub team slug" value={g.slug} />
-            <button type="submit">{t(g.id ? "Save" : "Create")}</button>
-            {g.id && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (confirm(t("Delete this group?")))
-                    run(() => save(`/groups/${g.id}/delete`, {}));
-                }}
-              >
-                {t("Delete")}
+            <div className="row">
+              <button className="primary" type="submit">
+                {t(g.id ? "Save" : "Create")}
               </button>
-            )}
+              {g.id && (
+                <button
+                  type="button"
+                  className="danger"
+                  onClick={() => {
+                    if (confirm(t("Delete this group?"))) {
+                      run(() => save(`/groups/${g.id}/delete`, {}));
+                    }
+                  }}
+                >
+                  {t("Delete")}
+                </button>
+              )}
+            </div>
           </Form>
         ))}
       </details>
-    </>
+    </div>
   );
 }
+
 export function DirectoryPage({ me }: { me: Person }) {
   const data = useData<Directory>("/members");
   const [group, pick] = useState("");
   if (!data) return <Loading />;
-  const admin = me.role === "admin";
+  const isAdmin = me.role === "admin";
   const rank = (member: string, group_id: string) =>
     data.roster.find((r) => r.member === member && r.group_id === group_id)?.rank;
-  const managed = data.groups.filter((g) => admin || rank(me.id, g.id) === "lead");
+  const managed = data.groups.filter((g) => isAdmin || rank(me.id, g.id) === "lead");
+
   return (
     <>
       <Heading label="Members" />
-      {admin && <Admin data={data} />}
-      <div className="filters">
-        {[{ id: "", name: t("All") }, ...data.groups].map((g) => (
-          <button type="button" aria-pressed={group === g.id} key={g.id} onClick={() => pick(g.id)}>
-            {g.name}
-          </button>
-        ))}
+      {isAdmin && <Admin data={data} />}
+      {data.groups.length > 0 && (
+        <div className="segmented">
+          {[{ id: "", name: t("All") }, ...data.groups].map((g) => (
+            <button
+              type="button"
+              aria-pressed={group === g.id}
+              key={g.id}
+              onClick={() => pick(g.id)}
+            >
+              {g.name}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="sheet">
+        {data.members
+          .filter((p) => !group || rank(p.id, group))
+          .map((p) => (
+            <article className="member-row" key={p.id}>
+              <div className="row" style={{ marginTop: 0 }}>
+                <Avatar person={p} />
+                <div className="grow">
+                  <div className="row" style={{ margin: 0 }}>
+                    <strong>{p.name}</strong>
+                    <span className="meta">{p.real}</span>
+                    {p.login && <span className="meta">@{p.login}</span>}
+                    {p.role === "admin" && <span className="status-open">{t("Admin")}</span>}
+                  </div>
+                  {p.summary && <p style={{ marginTop: 4 }}>{p.summary}</p>}
+                  <div className="entry-meta">
+                    <span>{p.email}</span>
+                    {p.phone && <span>{p.phone}</span>}
+                    {p.contact && <span>{p.contact}</span>}
+                    {data.groups
+                      .filter((g) => rank(p.id, g.id))
+                      .map((g) => (
+                        <span key={g.id}>
+                          {g.name}
+                          {rank(p.id, g.id) === "lead" ? ` (${t("Lead")})` : ""}
+                        </span>
+                      ))}
+                  </div>
+                </div>
+              </div>
+              {(managed.length > 0 || isAdmin) && (
+                <details>
+                  <summary>{t("Manage")}</summary>
+                  {managed
+                    .filter((g) => isAdmin || rank(p.id, g.id) !== "lead")
+                    .map((g) => (
+                      <label key={g.id} style={{ marginTop: 10, maxWidth: 280 }}>
+                        {g.name}
+                        <select
+                          value={rank(p.id, g.id) ?? "remove"}
+                          onChange={(e) =>
+                            run(() =>
+                              save(`/groups/${g.id}/roster`, {
+                                member: p.id,
+                                rank: e.target.value,
+                              }),
+                            )
+                          }
+                        >
+                          <option value="remove">{t("No membership")}</option>
+                          <option value="member">{t("Member")}</option>
+                          {isAdmin && <option value="lead">{t("Lead")}</option>}
+                        </select>
+                      </label>
+                    ))}
+                  {isAdmin && p.id !== me.id && (
+                    <Form submit={async (f) => save(`/members/${p.id}`, { role: f.get("role") })}>
+                      <Role value={p.role} />
+                      <div className="row">
+                        <button className="primary" type="submit">
+                          {t("Save")}
+                        </button>
+                        <button
+                          type="button"
+                          className="danger"
+                          onClick={() => {
+                            if (confirm(t("Deactivate this member and revoke all sessions?"))) {
+                              run(() => save(`/members/${p.id}`, { disable: true }));
+                            }
+                          }}
+                        >
+                          {t("Deactivate")}
+                        </button>
+                      </div>
+                    </Form>
+                  )}
+                </details>
+              )}
+            </article>
+          ))}
       </div>
-      {data.members
-        .filter((p) => !group || rank(p.id, group))
-        .map((p) => (
-          <article key={p.id}>
-            <div className="row">
-              <Avatar person={p} />
-              <strong>{p.name}</strong>
-              {p.real} {p.login && `@${p.login}`} {p.role === "admin" && t("Admin")}
-            </div>
-            <p>{p.summary}</p>
-            <small>{[p.email, p.phone, p.contact].filter(Boolean).join(" · ")}</small>
-            {data.groups
-              .filter((g) => rank(p.id, g.id))
-              .map((g) => (
-                <span className="tag" key={g.id}>
-                  {g.name} {rank(p.id, g.id) === "lead" && t("Lead")}
-                </span>
-              ))}
-            {(managed.length > 0 || admin) && (
-              <details>
-                <summary>{t("Manage")}</summary>
-                {managed
-                  .filter((g) => admin || rank(p.id, g.id) !== "lead")
-                  .map((g) => (
-                    <label key={g.id}>
-                      {g.name}
-                      <select
-                        value={rank(p.id, g.id) ?? "remove"}
-                        onChange={(e) =>
-                          run(() =>
-                            save(`/groups/${g.id}/roster`, { member: p.id, rank: e.target.value }),
-                          )
-                        }
-                      >
-                        <option value="remove">{t("No membership")}</option>
-                        <option value="member">{t("Member")}</option>
-                        {admin && <option value="lead">{t("Lead")}</option>}
-                      </select>
-                    </label>
-                  ))}
-                {admin && p.id !== me.id && (
-                  <Form submit={async (f) => save(`/members/${p.id}`, { role: f.get("role") })}>
-                    <Role value={p.role} />
-                    <button type="submit">{t("Save")}</button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (confirm(t("Deactivate this member and revoke all sessions?")))
-                          run(() => save(`/members/${p.id}`, { disable: true }));
-                      }}
-                    >
-                      {t("Deactivate")}
-                    </button>
-                  </Form>
-                )}
-              </details>
-            )}
-          </article>
-        ))}
     </>
   );
 }
+
 export function Profile() {
   const me = useData<Person>("/me");
-  const identity = useData<{ login?: string; access: string; avatar?: string }>("/identity");
+  const identity = useData<{ login?: string; avatar?: string }>("/identity");
   if (!me || !identity) return <Loading />;
+
   return (
     <>
       <Heading label="Settings">
@@ -218,44 +261,43 @@ export function Profile() {
           {t("Sign out")}
         </button>
       </Heading>
-      <div className="row">
-        <Avatar person={{ ...me, github_avatar: identity.avatar }} />
-        <Upload accept="image/*" done={(id) => run(() => save("/avatar", { id }))} />
-        {identity.login && (
-          <button type="button" onClick={() => run(() => save("/avatar", { sync: true }))}>
-            {t("Use GitHub avatar")}
+      <section className="settings-card">
+        <div className="row" style={{ marginTop: 0 }}>
+          <Avatar person={{ ...me, github_avatar: identity.avatar }} />
+          <Upload accept="image/*" done={(id) => run(() => save("/avatar", { id }))} />
+          {identity.login && (
+            <button type="button" onClick={() => run(() => save("/avatar", { sync: true }))}>
+              {t("Use GitHub avatar")}
+            </button>
+          )}
+          <button type="button" onClick={github}>
+            {identity.login ? `@${identity.login}` : t("Connect GitHub")}
           </button>
-        )}
-        <button type="button" onClick={github}>
-          {identity.login ? `@${identity.login}` : t("Connect GitHub")}
-        </button>
-        {t(identity.access === "write" ? "Direct authorship" : "Proxied authorship")}
-      </div>
-      <Form
-        submit={async (f) => {
-          await api("/profile", { ...Object.fromEntries(f), notify: f.get("notify") === "on" });
-          location.reload();
-        }}
-      >
-        <Field name="name" label="Nickname" value={me.name} required />
-        <Field name="real" label="Real name" value={me.real} required />
-        <Field name="summary" label="Role summary" value={me.summary} />
-        <Field name="phone" label="Phone" value={me.phone} />
-        <Field name="contact" label="Contact" value={me.contact} />
-        <label>
-          <input
-            name="notify"
-            type="checkbox"
-            defaultChecked={
-              me.notify === null ? !identity.login || identity.access === "none" : !!me.notify
-            }
-          />
-          {t("Email notifications")}
-        </label>
-        <button className="primary" type="submit">
-          {t("Save")}
-        </button>
-      </Form>
+        </div>
+        {identity.login && <small>{t("Connected to GitHub")}</small>}
+      </section>
+
+      <section className="settings-card">
+        <Form
+          submit={async (f) => {
+            await api("/profile", { ...Object.fromEntries(f), notify: f.get("notify") === "on" });
+            location.reload();
+          }}
+        >
+          <Field name="name" label="Nickname" value={me.name} required />
+          <Field name="real" label="Real name" value={me.real} required />
+          <Field name="summary" label="Role summary" value={me.summary} />
+          <Field name="phone" label="Phone" value={me.phone} />
+          <Field name="contact" label="Contact" value={me.contact} />
+          <label className="inline-check">
+            <input name="notify" type="checkbox" defaultChecked={!!me.notify} />
+            {t("Email notifications")}
+          </label>
+          <button className="primary" type="submit">
+            {t("Save")}
+          </button>
+        </Form>
+      </section>
     </>
   );
 }

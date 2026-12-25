@@ -2,7 +2,7 @@ import { ArrowLeft, Check, MessageSquare, Plus, Search } from "lucide-react";
 import { useEffect, useState } from "react";
 import Markdown from "react-markdown";
 import { nativeMentions } from "../src/codec.ts";
-import type { Form as Template } from "../src/forms.ts";
+import type { Form as Template, TemplateDiagnostic } from "../src/forms.ts";
 import { Status } from "./boards.tsx";
 import { Editor, Media } from "./files.tsx";
 import {
@@ -34,6 +34,7 @@ type Term = {
 type Options = {
   forms: Template[];
   blank: boolean;
+  diagnostics?: TemplateDiagnostic[];
   labels: { nodes: Term[] };
   issueTypes: { nodes: Term[] };
   discussionCategories: { nodes: Term[] };
@@ -46,8 +47,6 @@ type Post = {
   updatedAt: string;
   replies?: Post[];
   isAnswer?: boolean;
-  upvoteCount?: number;
-  reactionGroups?: { content: string; users: { totalCount: number } }[];
 };
 type Thread = Post & {
   title: string;
@@ -66,12 +65,14 @@ type Thread = Post & {
   assignees: Person[];
   url: string;
 };
+
 const date = (s: string) =>
   new Date(s).toLocaleDateString(document.documentElement.lang, {
     day: "numeric",
     month: "short",
     year: "numeric",
   });
+
 export function Threads({
   kind,
   detail,
@@ -84,11 +85,13 @@ export function Threads({
   const people = useData<Directory>("/members");
   const options = useData<Options>("/options");
   if (!people || !options) return <Loading />;
-  if (detail === "new")
+  if (detail === "new") {
     return <New kind={kind} source={source} people={people} options={options} />;
+  }
   if (detail) return <Read kind={kind} detail={detail} people={people} />;
   return <Browse kind={kind} people={people} options={options} />;
 }
+
 function Browse({ kind, people, options }: { kind: Kind; people: Directory; options: Options }) {
   const issue = kind === "issues";
   const [items, set] = useState<Thread[]>();
@@ -97,6 +100,7 @@ function Browse({ kind, people, options }: { kind: Kind; people: Directory; opti
   const [label, tag] = useState("");
   const [person, assign] = useState("");
   const [status, state] = useState("OPEN");
+
   useEffect(() => {
     let active = true;
     async function load() {
@@ -116,6 +120,7 @@ function Browse({ kind, people, options }: { kind: Kind; people: Directory; opti
       active = false;
     };
   }, [kind]);
+
   const terms = issue ? options.issueTypes : options.discussionCategories;
   const visible = items?.filter(
     (item) =>
@@ -125,15 +130,16 @@ function Browse({ kind, people, options }: { kind: Kind; people: Directory; opti
       (!person || item.assignees.some((a) => a.id === person)) &&
       `${item.title} ${item.body}`.toLowerCase().includes(query.toLowerCase()),
   );
+
   return (
     <>
       <Heading label={issue ? "Issues" : "Discussions"}>
         <a className="primary" href={`#${kind}/new`}>
-          <Plus size={18} />
+          <Plus size={17} />
           {t(issue ? "New issue" : "New discussion")}
         </a>
       </Heading>
-      <div className="filters">
+      <div className="segmented">
         {[{ name: "", id: "all", description: "" }, ...terms.nodes].map((f) => (
           <button
             type="button"
@@ -148,7 +154,7 @@ function Browse({ kind, people, options }: { kind: Kind; people: Directory; opti
       </div>
       <div className="tools">
         <label className="search">
-          <Search size={17} />
+          <Search size={16} />
           <input placeholder={t("Search")} value={query} onChange={(e) => search(e.target.value)} />
         </label>
         {issue && (
@@ -182,33 +188,43 @@ function Browse({ kind, people, options }: { kind: Kind; people: Directory; opti
       </div>
       {!visible ? (
         <Loading />
-      ) : !visible.length ? (
-        <p>{t("No matching threads")}</p>
       ) : (
-        visible.map((item) => (
-          <a key={item.id} className="entry" href={`#${kind}/${item.number}`}>
-            <Avatar person={item.author ?? {}} />
-            <div className="grow">
-              <strong>{item.title}</strong>
-              <small>
-                {item.author?.name ?? item.author?.login} · {date(item.updatedAt)} ·{" "}
-                {term((item.issueType ?? item.category)?.name)}{" "}
-                {item.labels.nodes.map((l) => (
-                  <span className="tag" key={l.name}>
-                    {term(l.name)}
-                  </span>
-                ))}
-              </small>
-            </div>
-            {item.isAnswered && <Check />}
-            <MessageSquare size={17} />
-            {item.count}
-          </a>
-        ))
+        <div className="sheet">
+          {!visible.length ? (
+            <p className="empty-state">{t("No matching threads")}</p>
+          ) : (
+            visible.map((item) => (
+              <a key={item.id} className="entry" href={`#${kind}/${item.number}`}>
+                <Avatar person={item.author ?? {}} />
+                <div className="grow">
+                  <span className="entry-title">{item.title}</span>
+                  <div className="entry-meta">
+                    <span className="tabular">#{item.number}</span>
+                    <span>{item.author?.name ?? item.author?.login}</span>
+                    <span className="tabular">{date(item.updatedAt)}</span>
+                    <span>{term((item.issueType ?? item.category)?.name)}</span>
+                    {item.labels.nodes.map((l) => (
+                      <span key={l.name}>{term(l.name)}</span>
+                    ))}
+                    {item.assignees.length > 0 && (
+                      <span>{item.assignees.map((a) => a.name).join(", ")}</span>
+                    )}
+                  </div>
+                </div>
+                {item.isAnswered && <Check size={16} className="status-open" />}
+                <span className="entry-count">
+                  <MessageSquare size={15} />
+                  {item.count}
+                </span>
+              </a>
+            ))
+          )}
+        </div>
       )}
     </>
   );
 }
+
 function Assignees({ people, selected = [] }: { people: Directory; selected?: Person[] }) {
   return (
     <label>
@@ -223,6 +239,23 @@ function Assignees({ people, selected = [] }: { people: Directory; selected?: Pe
     </label>
   );
 }
+
+function TemplateDiagnostics({ diagnostics }: { diagnostics?: TemplateDiagnostic[] }) {
+  if (!diagnostics?.length) return null;
+  return (
+    <aside className="notice" role="status">
+      <strong>{t("Skipped issue templates")}</strong>
+      <ul>
+        {diagnostics.map((d) => (
+          <li key={d.file}>
+            {d.file}: {d.reason}
+          </li>
+        ))}
+      </ul>
+    </aside>
+  );
+}
+
 function New({
   kind,
   source,
@@ -235,44 +268,60 @@ function New({
   options: Options;
 }) {
   const issue = kind === "issues";
-  const [index, select] = useState(() =>
-    issue ? options.forms.findIndex((form) => form.type === "Task") : -1,
-  );
+  const [index, select] = useState(() => {
+    if (!issue) return -1;
+    const taskIdx = options.forms.findIndex((form) => form.type === "Task");
+    if (taskIdx >= 0) return taskIdx;
+    return !options.blank && options.forms.length ? 0 : -1;
+  });
   const original = useData<Thread>(source ? `/discussions/${source}` : "/me");
   if (source && !original) return <Loading />;
   const ref = source ? (original?.url ?? "") : "";
   const form = options.forms[index];
   const first = form?.fields.findIndex((f) => ["input", "textarea"].includes(f.kind));
+
   const header = (
     <>
+      <a className="back-link" href={`#${kind}`}>
+        <ArrowLeft size={15} />
+        {t(issue ? "Issues" : "Discussions")}
+      </a>
       <Heading label={issue ? "New issue" : "New discussion"} />
       {issue && (
-        <p>
+        <p className="meta">
           <a href="#discussions/new">{t("Still exploring? Start a discussion")}</a>
         </p>
       )}
+      {issue && <TemplateDiagnostics diagnostics={options.diagnostics} />}
       {issue && options.forms.length > 0 && (
-        <select
-          aria-label={t("Template")}
-          value={index}
-          onChange={(e) => select(Number(e.target.value))}
-        >
-          {!options.blank && index === -1 && (
-            <option value="-1" disabled>
-              {t("Choose a template")}
-            </option>
-          )}
-          {options.forms.map((f, i) => (
-            <option value={i} key={f.name}>
-              {f.name}
-            </option>
-          ))}
-          {options.blank && <option value="-1">{t("Free form")}</option>}
-        </select>
+        <div className="row">
+          <label>
+            {t("Template")}
+            <select
+              aria-label={t("Template")}
+              value={index}
+              onChange={(e) => select(Number(e.target.value))}
+            >
+              {!options.blank && index === -1 && (
+                <option value="-1" disabled>
+                  {t("Choose a template")}
+                </option>
+              )}
+              {options.forms.map((f, i) => (
+                <option value={i} key={f.name}>
+                  {f.name}
+                </option>
+              ))}
+              {options.blank && <option value="-1">{t("Free form")}</option>}
+            </select>
+          </label>
+        </div>
       )}
     </>
   );
+
   if (issue && !form && !options.blank) return header;
+
   return (
     <>
       {header}
@@ -323,10 +372,10 @@ function New({
             const name = `field${i}`;
             const value = i === first && ref ? ref : f.value;
             if (f.kind === "markdown") return <p key={name}>{f.label}</p>;
-            if (f.kind === "textarea")
+            if (f.kind === "textarea") {
               return (
                 <div key={name}>
-                  <small>{f.description}</small>
+                  {f.description && <small>{f.description}</small>}
                   <Editor
                     people={people}
                     name={name}
@@ -336,12 +385,13 @@ function New({
                   />
                 </div>
               );
-            if (f.kind === "checkboxes")
+            }
+            if (f.kind === "checkboxes") {
               return (
                 <fieldset key={name}>
                   <legend>{f.label}</legend>
                   {f.options.map((o) => (
-                    <label key={o}>
+                    <label className="inline-check" key={o}>
                       <input
                         type="checkbox"
                         name={name}
@@ -353,10 +403,11 @@ function New({
                   ))}
                 </fieldset>
               );
+            }
             return (
               <label htmlFor={name} key={name}>
                 {f.label}
-                <small>{f.description}</small>
+                {f.description && <small>{f.description}</small>}
                 {f.kind === "input" ? (
                   <input
                     id={name}
@@ -367,7 +418,7 @@ function New({
                   />
                 ) : (
                   <select id={name} multiple={f.multiple} name={name} required={f.required}>
-                    {!f.multiple && <option value="">—</option>}
+                    {!f.multiple && <option value="">-</option>}
                     {f.options.map((o) => (
                       <option key={o}>{o}</option>
                     ))}
@@ -397,6 +448,7 @@ function New({
     </>
   );
 }
+
 function Body({ post, path, people }: { post: Post; path: string; people: Directory }) {
   const attachments = new Map<string, number>();
   const media = (src: string, name: string) => {
@@ -427,39 +479,30 @@ function Body({ post, path, people }: { post: Post; path: string; people: Direct
     </div>
   );
 }
-const icons: Record<string, string> = {
-  THUMBS_UP: "👍",
-  THUMBS_DOWN: "👎",
-  LAUGH: "😄",
-  HOORAY: "🎉",
-  CONFUSED: "😕",
-  HEART: "❤️",
-  ROCKET: "🚀",
-  EYES: "👀",
-};
+
 function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Directory }) {
   const path = `/${kind}/${detail}`;
   const item = useData<Thread>(path);
-  const identity = useData<{ access: string }>("/identity");
   const issue = kind === "issues";
   const [editing, edit] = useState("");
   const [replying, reply] = useState("");
   if (!item) return <Loading />;
+
   async function change(data: object) {
     await api(path, data);
     refresh();
   }
-  const direct = identity?.access === "write";
+
   function render(post: Post, level: number) {
     const act = (action: string, extra = {}) =>
       run(() => change({ node: post.id, action, ...extra }));
     return (
-      <article key={post.id}>
-        <div className="row">
-          <Avatar person={post.author ?? {}} />
+      <article className="post" key={post.id}>
+        <div className="post-head">
+          <Avatar person={post.author ?? {}} small />
           <strong>{post.author?.name ?? post.author?.login}</strong>
-          <small>{date(post.updatedAt)}</small>
-          {post.isAnswer && <span className="tag">{t("Answer")}</span>}
+          <small className="tabular">{date(post.updatedAt)}</small>
+          {post.isAnswer && <span className="status-open">{t("Answer")}</span>}
         </div>
         {editing === post.id ? (
           <Form
@@ -469,7 +512,14 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
           >
             {level === 0 && <Field name="title" label="Title" value={item?.title} required />}
             <Editor initial={post.body} people={people} />
-            <button type="submit">{t("Save")}</button>
+            <div className="row">
+              <button className="primary" type="submit">
+                {t("Save")}
+              </button>
+              <button type="button" onClick={() => edit("")}>
+                {t("Cancel")}
+              </button>
+            </div>
           </Form>
         ) : (
           <Body post={post} path={path} people={people} />
@@ -478,18 +528,19 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
           <div className="row">
             {post.canEdit && (
               <>
-                <button type="button" onClick={() => edit(editing ? "" : post.id)}>
+                <button type="button" onClick={() => edit(editing === post.id ? "" : post.id)}>
                   {t("Edit")}
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    if (confirm(t("Delete this post?")))
+                    if (confirm(t("Delete this post?"))) {
                       run(async () => {
                         await api(path, { action: "delete", node: post.id });
                         if (level) refresh();
                         else go(kind);
                       });
+                    }
                   }}
                 >
                   {t("Delete")}
@@ -497,7 +548,7 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
               </>
             )}
             {!issue && level === 1 && (
-              <button type="button" onClick={() => reply(replying ? "" : post.id)}>
+              <button type="button" onClick={() => reply(replying === post.id ? "" : post.id)}>
                 {t("Reply")}
               </button>
             )}
@@ -505,44 +556,6 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
               <button type="button" onClick={() => act("answer", { remove: post.isAnswer })}>
                 {t(post.isAnswer ? "Unmark answer" : "Mark answer")}
               </button>
-            )}
-            {direct && !issue && (
-              <>
-                <button type="button" onClick={() => act("vote")}>
-                  ↑ {post.upvoteCount}
-                </button>
-                <button type="button" onClick={() => act("vote", { remove: true })}>
-                  {t("Undo vote")}
-                </button>
-              </>
-            )}
-            {post.reactionGroups
-              ?.filter((g) => g.users.totalCount)
-              .map((g) => (
-                <span key={g.content}>
-                  {icons[g.content]} {g.users.totalCount}
-                </span>
-              ))}
-            {direct && (
-              <select
-                aria-label={t("Reaction")}
-                value=""
-                onChange={(e) =>
-                  act("reaction", {
-                    reaction: e.target.value.slice(1),
-                    remove: e.target.value.startsWith("-"),
-                  })
-                }
-              >
-                <option value="">{t("Reaction")}</option>
-                {Object.entries(icons).flatMap(([name, emoji]) =>
-                  ["+", "-"].map((sign) => (
-                    <option key={sign + name} value={sign + name}>
-                      {sign} {emoji}
-                    </option>
-                  )),
-                )}
-              </select>
             )}
           </div>
         )}
@@ -553,66 +566,84 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
             }
           >
             <Editor people={people} />
-            <button type="submit">{t("Reply")}</button>
+            <button className="primary" type="submit">
+              {t("Reply")}
+            </button>
           </Form>
         )}
         {post.replies?.map((r) => (
-          <div className="reply" key={r.id}>
+          <div className="reply-branch" key={r.id}>
             {render(r, 2)}
           </div>
         ))}
       </article>
     );
   }
+
   return (
     <>
-      <a href={`#${kind}`}>
-        <ArrowLeft size={16} />
+      <a className="back-link" href={`#${kind}`}>
+        <ArrowLeft size={15} />
         {t(issue ? "Issues" : "Discussions")}
       </a>
       <h1>{item.title}</h1>
+      <div className="thread-bar">
+        <span className="meta tabular">#{item.number}</span>
+        {issue ? (
+          <>
+            <span className={item.state === "OPEN" ? "status-open" : "status-closed"}>
+              {t(item.state === "OPEN" ? "Open" : "Closed")}
+            </span>
+            <span>{term(item.issueType?.name)}</span>
+            {item.assignees.length > 0 && (
+              <span className="meta">
+                {t("Assignee")}: {item.assignees.map((p) => p.name).join(", ")}
+              </span>
+            )}
+          </>
+        ) : (
+          <>
+            <span>{term(item.category?.name)}</span>
+            {!item.poll && <a href={`#issues/new/${detail}`}>{t("Convert to issue")}</a>}
+          </>
+        )}
+      </div>
       {item.poll && (
-        <section>
+        <section className="sheet member-row">
           <p>{item.poll.question}</p>
           {item.poll.options.nodes.map((o) => (
-            <div key={o.id}>
-              {o.option} · {o.totalVoteCount}
+            <div className="row" key={o.id}>
+              <span>{o.option}</span>
+              <span className="meta tabular">{o.totalVoteCount}</span>
             </div>
           ))}
         </section>
       )}
-      {!issue && !item.poll && <a href={`#issues/new/${detail}`}>{t("Convert to issue")}</a>}
-      {issue && (
-        <>
-          <p>
-            {term(item.issueType?.name)} · {t(item.state === "OPEN" ? "Open" : "Closed")} ·{" "}
-            {item.assignees.map((p) => p.name).join(", ")}
-          </p>
-          {item.canEdit && (
-            <div className="row">
-              <button
-                type="button"
-                onClick={() =>
-                  run(() =>
-                    change({ action: "state", state: item.state === "OPEN" ? "CLOSED" : "OPEN" }),
-                  )
-                }
-              >
-                {t(item.state === "OPEN" ? "Close issue" : "Reopen")}
+      {issue && item.canEdit && (
+        <div className="row">
+          <button
+            type="button"
+            onClick={() =>
+              run(() =>
+                change({ action: "state", state: item.state === "OPEN" ? "CLOSED" : "OPEN" }),
+              )
+            }
+          >
+            {t(item.state === "OPEN" ? "Close issue" : "Reopen")}
+          </button>
+          <details>
+            <summary>{t("Assignee")}</summary>
+            <Form
+              submit={async (f) => change({ action: "assign", assigned: f.getAll("assigned") })}
+            >
+              <Assignees selected={item.assignees} people={people} />
+              <button className="primary" type="submit">
+                {t("Save")}
               </button>
-              <details>
-                <summary>{t("Assignee")}</summary>
-                <Form
-                  submit={async (f) => change({ action: "assign", assigned: f.getAll("assigned") })}
-                >
-                  <Assignees selected={item.assignees} people={people} />
-                  <button type="submit">{t("Save")}</button>
-                </Form>
-              </details>
-              <Status number={item.number} />
-            </div>
-          )}
-        </>
+            </Form>
+          </details>
+          <Status number={item.number} />
+        </div>
       )}
       {render(item, 0)}
       {item.comments.map((p) => render(p, 1))}
