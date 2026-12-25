@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { data, Evaluator, Lexer, Parser } from "@actions/expressions";
 import { parse } from "yaml";
@@ -122,7 +125,34 @@ test("deployment checks the exact main ref before exposing production secrets", 
   assert.equal(guard["working-directory"], ".");
   assert.ok(enabled(guard.if, { github }, true));
   assert.ok(!guard["continue-on-error"]);
-  assert.doesNotMatch(JSON.stringify([deploy.env, guard]), /secrets\./);
+  assert.doesNotMatch(JSON.stringify([workflow.env, deploy.env, guard]), /secrets\./);
+});
+
+test("the deployment build rejects a Worker not bound to the migration database", (t) => {
+  const build = deploy.steps.find((step: Step) => step.run?.includes("pnpm exec cf build"));
+  assert.equal(build.env?.PORTAL_DB, `\${{ secrets.PORTAL_DB }}`);
+  const [before, after] = build.run.split("pnpm exec cf build");
+  assert.match(before, /^test -n "\$PORTAL_DB"$/m);
+  const check = after.match(/^\nnode <<'NODE'\n([\s\S]+)\nNODE\s*$/);
+  assert.ok(check);
+
+  const cwd = mkdtempSync(join(tmpdir(), "gfmfa-portal-build-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const dir = join(cwd, ".cloudflare/output/v1/workers/default");
+  mkdirSync(dir, { recursive: true });
+  const env = { PORTAL_DB: "target-db", PORTAL_DOMAIN: "private.example" };
+  for (const [DB, status] of [
+    [{ type: "d1", id: env.PORTAL_DB }, 0],
+    [{ type: "d1" }, 1],
+    [{ type: "d1", id: "old-db" }, 1],
+    [{ type: "kv", id: env.PORTAL_DB }, 1],
+  ] as const) {
+    const worker = { env: { DB }, domains: [env.PORTAL_DOMAIN] };
+    writeFileSync(join(dir, "worker.config.json"), JSON.stringify(worker));
+    const result = spawnSync(process.execPath, [], { cwd, env, input: check[1], encoding: "utf8" });
+    assert.equal(result.status, status, JSON.stringify(DB));
+    assert.doesNotMatch(result.stdout + result.stderr, /target-db|old-db|private\.example/);
+  }
 });
 
 test("deployment masks the prepared hostname, gates the build and cleans up on failure", () => {

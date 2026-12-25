@@ -50,7 +50,7 @@ On success, `$merged` contains the normalized Worker secret bindings and `$hostn
 
 ## Deploy the sandbox
 
-Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `PORTAL_WORKER`, and `PORTAL_DB` for the sandbox. Build the prebuilt output, verify Custom Domain routing, and dry-run before applying migrations and deploying:
+Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `PORTAL_WORKER`, and `PORTAL_DB` for the sandbox. Build the prebuilt output, verify Custom Domain routing and the D1 binding, and dry-run before applying migrations and deploying:
 
 ```powershell
 $env:SANDBOX_CONFIG = $merged
@@ -64,6 +64,9 @@ $worker = Get-Content -Raw -LiteralPath '.cloudflare/output/v1/workers/default/w
 if ($worker.domains.Count -ne 1 -or $worker.domains[0] -cne $env:PORTAL_DOMAIN -or
     $false -ne $worker.workersDev -or $false -ne $worker.previewUrls) {
   throw "Unexpected Worker routing"
+}
+if (!$env:PORTAL_DB -or $worker.env.DB.type -cne 'd1' -or $worker.env.DB.id -cne $env:PORTAL_DB) {
+  throw "Unexpected Worker D1 binding"
 }
 pnpm exec cf deploy --prebuilt --dry-run --secrets-file "$env:SANDBOX_CONFIG"
 ```
