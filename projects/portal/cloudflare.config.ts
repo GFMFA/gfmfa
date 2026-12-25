@@ -2,8 +2,14 @@ import { bindings, defineConfig, triggers } from "cf/config";
 import { runtime } from "./runtime.ts";
 
 const name = process.env.PORTAL_WORKER ?? "portal";
-const hostname = process.env.PORTAL_DOMAIN;
+const hostname = process.env.PORTAL_DOMAIN?.trim();
+const databaseId = process.env.PORTAL_DB?.trim() || undefined;
 const queue = `${name}-events`;
+
+if (hostname && !databaseId) {
+  throw new Error("PORTAL_DB is required when PORTAL_DOMAIN is set");
+}
+
 export default defineConfig({
   worker: {
     ...runtime,
@@ -30,7 +36,7 @@ export default defineConfig({
       DRIVE_SECRET: bindings.secret(),
       MAX_BYTES: bindings.secret(),
       LOCALE: bindings.secret(),
-      DB: bindings.d1({ id: process.env.PORTAL_DB }),
+      DB: bindings.d1({ id: databaseId }),
       EMAIL: bindings.sendEmail(),
       EVENTS: bindings.queue({ name: queue }),
     },
