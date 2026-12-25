@@ -140,17 +140,20 @@ function Login() {
 }
 
 function Workspace({ me }: { me: Person }) {
-  const [route, update] = useState({ hash: location.hash, version: 0 });
+  const [route, update] = useState({ hash: location.hash, refreshVersion: 0 });
   useEffect(() => {
-    const change = () => {
-      update((prev) => ({ hash: location.hash, version: prev.version + 1 }));
+    const onHash = () => {
+      update((prev) => ({ ...prev, hash: location.hash }));
       window.scrollTo(0, 0);
     };
-    window.addEventListener("hashchange", change);
-    window.addEventListener("refresh", change);
+    const onRefresh = () => {
+      update((prev) => ({ hash: location.hash, refreshVersion: prev.refreshVersion + 1 }));
+    };
+    window.addEventListener("hashchange", onHash);
+    window.addEventListener("refresh", onRefresh);
     return () => {
-      window.removeEventListener("hashchange", change);
-      window.removeEventListener("refresh", change);
+      window.removeEventListener("hashchange", onHash);
+      window.removeEventListener("refresh", onRefresh);
     };
   }, []);
   const [page, detail, source] = (route.hash.slice(1) || "discussions").split("/");
@@ -160,6 +163,7 @@ function Workspace({ me }: { me: Person }) {
       : page === "settings"
         ? ""
         : "discussions";
+  const mainKey = page === "files" ? "files" : `${route.hash}:${route.refreshVersion}`;
 
   return (
     <>
@@ -181,7 +185,7 @@ function Workspace({ me }: { me: Person }) {
           <span>{me.name}</span>
         </button>
       </header>
-      <main className="workspace" key={route.version}>
+      <main className="workspace" key={mainKey}>
         {page === "members" ? (
           <DirectoryPage me={me} />
         ) : page === "settings" ? (

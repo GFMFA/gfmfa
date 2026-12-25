@@ -1,3 +1,4 @@
+import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { Upload } from "./media.tsx";
 import {
@@ -40,90 +41,103 @@ function Admin({ data }: { data: Directory }) {
       "/invites",
     );
   return (
-    <div className="row" style={{ alignItems: "flex-start" }}>
-      <details>
-        <summary>{t("Invite members")}</summary>
-        <Form
-          submit={async (f) => {
-            const result = await api<{ url: string }>("/invites", {
-              email: f.get("email") || undefined,
-              role: f.get("role"),
-              groups: f.getAll("groups"),
-              uses: Number(f.get("uses")),
-              days: Number(f.get("days")),
-            });
-            set(result.url);
-          }}
-        >
-          <p className="meta">
-            {t("Leave email blank for a shared link. Admin invites require an email.")}
-          </p>
-          <Field name="email" label="Email" type="email" />
-          <Role />
-          <label>
-            {t("Groups")}
-            <select name="groups" multiple>
-              {data.groups.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <Field name="uses" value="1" label="Uses" type="number" required />
-          <Field name="days" value="7" type="number" label="Expires in days" required />
-          <button className="primary" type="submit">
-            {t("Create invite")}
-          </button>
-          {url && (
-            <>
-              <input readOnly value={url} onFocus={(e) => e.target.select()} />
-              <button type="button" onClick={refresh}>
-                {t("Done")}
-              </button>
-            </>
-          )}
-        </Form>
-        {invites
-          ?.filter((i) => !i.revoked && i.remaining && i.expires > Date.now() / 1000)
-          .map((i) => (
-            <div className="row" key={i.id}>
-              <span>{i.email ?? i.id.slice(0, 8)}</span>
-              <span className="meta tabular">{i.remaining}</span>
-              <button type="button" onClick={() => run(() => save(`/invites/${i.id}`, {}))}>
-                {t("Revoke")}
-              </button>
-            </div>
-          ))}
-      </details>
-      <details>
-        <summary>{t("Manage groups")}</summary>
-        {[...data.groups, { id: "", name: "" }].map((g) => (
+    <div className="admin-panels">
+      <details className="disclosure-panel">
+        <summary>
+          {t("Invite members")}
+          <ChevronDown size={16} className="disclosure-chevron" aria-hidden="true" />
+        </summary>
+        <div className="disclosure-body">
           <Form
-            key={g.id}
-            submit={async (f) => save("/groups", { id: g.id || undefined, name: f.get("name") })}
+            submit={async (f) => {
+              const result = await api<{ url: string }>("/invites", {
+                email: f.get("email") || undefined,
+                role: f.get("role"),
+                groups: f.getAll("groups"),
+                uses: Number(f.get("uses")),
+                days: Number(f.get("days")),
+              });
+              set(result.url);
+            }}
           >
-            <Field name="name" label="Name" value={g.name} required />
-            <div className="row">
-              <button className="primary" type="submit">
-                {t(g.id ? "Save" : "Create")}
-              </button>
-              {g.id && (
-                <button
-                  type="button"
-                  className="danger"
-                  onClick={() => {
-                    if (confirm(t("Delete this group?"))) {
-                      run(() => save(`/groups/${g.id}/delete`, {}));
-                    }
-                  }}
-                >
-                  {t("Delete")}
+            <p className="meta">
+              {t("Leave email blank for a shared link. Admin invites require an email.")}
+            </p>
+            <Field name="email" label="Email" type="email" />
+            <Role />
+            {data.groups.length > 0 && (
+              <fieldset className="chip-group">
+                <legend>{t("Groups")}</legend>
+                <div className="chips">
+                  {data.groups.map((g) => (
+                    <label className="chip" key={g.id}>
+                      <input type="checkbox" name="groups" value={g.id} />
+                      <span>{g.name}</span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            )}
+            <Field name="uses" value="1" label="Uses" type="number" required />
+            <Field name="days" value="7" type="number" label="Expires in days" required />
+            <button className="primary" type="submit">
+              {t("Create invite")}
+            </button>
+            {url && (
+              <>
+                <input readOnly value={url} onFocus={(e) => e.target.select()} />
+                <button type="button" onClick={refresh}>
+                  {t("Done")}
                 </button>
-              )}
-            </div>
+              </>
+            )}
           </Form>
-        ))}
+          {invites
+            ?.filter((i) => !i.revoked && i.remaining && i.expires > Date.now() / 1000)
+            .map((i) => (
+              <div className="row" key={i.id}>
+                <span>{i.email ?? i.id.slice(0, 8)}</span>
+                <span className="meta tabular">{i.remaining}</span>
+                <button type="button" onClick={() => run(() => save(`/invites/${i.id}`, {}))}>
+                  {t("Revoke")}
+                </button>
+              </div>
+            ))}
+        </div>
+      </details>
+      <details className="disclosure-panel">
+        <summary>
+          {t("Manage groups")}
+          <ChevronDown size={16} className="disclosure-chevron" aria-hidden="true" />
+        </summary>
+        <div className="disclosure-body">
+          {[...data.groups, { id: "", name: "" }].map((g) => (
+            <Form
+              key={g.id}
+              submit={async (f) => save("/groups", { id: g.id || undefined, name: f.get("name") })}
+            >
+              <Field name="name" label="Name" value={g.name} required />
+              <div className="row">
+                <button className="primary" type="submit">
+                  {t(g.id ? "Save" : "Create")}
+                </button>
+                {g.id && (
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={() => {
+                      if (confirm(t("Delete this group?"))) {
+                        run(() => save(`/groups/${g.id}/delete`, {}));
+                      }
+                    }}
+                  >
+                    {t("Delete")}
+                  </button>
+                )}
+              </div>
+            </Form>
+          ))}
+        </div>
       </details>
     </div>
   );
@@ -171,7 +185,7 @@ export function DirectoryPage({ me }: { me: Person }) {
                       <strong>{p.name}</strong>
                       <span className="meta">{p.real}</span>
                       {p.login && <span className="meta">@{p.login}</span>}
-                      {p.role === "admin" && <span className="status-open">{t("Admin")}</span>}
+                      {p.role === "admin" && <span className="badge badge-role">{t("Admin")}</span>}
                     </div>
                     {p.summary && <p style={{ marginTop: 4 }}>{p.summary}</p>}
                     <div className="entry-meta">
@@ -181,7 +195,7 @@ export function DirectoryPage({ me }: { me: Person }) {
                       {data.groups
                         .filter((g) => rank(p.id, g.id))
                         .map((g) => (
-                          <span key={g.id}>
+                          <span className="badge badge-kind" key={g.id}>
                             {g.name}
                             {rank(p.id, g.id) === "lead" ? ` (${t("Lead")})` : ""}
                           </span>

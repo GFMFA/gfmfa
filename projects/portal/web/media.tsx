@@ -46,13 +46,15 @@ async function uploadAsset(file: File, progress: (n: number) => void) {
 export function Upload({
   done,
   accept,
+  primary = false,
 }: {
   done: (id: string, file: File) => void;
   accept?: string;
+  primary?: boolean;
 }) {
   const [progress, set] = useState<number>();
   return (
-    <label className="upload">
+    <label className={primary ? "upload primary" : "upload"}>
       <Paperclip size={16} />
       {progress === undefined ? t("Upload") : `${progress}%`}
       <input
@@ -160,12 +162,14 @@ export function Media({
   mime,
   assetId,
   writableFolders,
+  actionLabel,
 }: {
   src: string;
   name: string;
   mime?: string;
   assetId?: string;
   writableFolders?: FolderOption[];
+  actionLabel?: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [type, set] = useState(mime ?? "");
@@ -213,7 +217,7 @@ export function Media({
       <div className="row" style={{ margin: 0 }}>
         <a className="preview-link" href={`${src}?download`} download={name}>
           <Download size={15} />
-          {name}
+          {actionLabel ?? name}
         </a>
         {assetId && writableFolders && writableFolders.length > 0 && (
           <>
@@ -237,7 +241,7 @@ export function Media({
               ))}
             </select>
             {cataloged && (
-              <span className="status-open row-inline" role="status">
+              <span className="badge badge-open" role="status">
                 <Check size={14} />
                 {t("Cataloged")}
               </span>

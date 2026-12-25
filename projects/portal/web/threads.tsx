@@ -203,9 +203,15 @@ function Browse({ kind, people, options }: { kind: Kind; people: Directory; opti
                     <span className="tabular">#{item.number}</span>
                     <span>{item.author?.name ?? item.author?.login}</span>
                     <span className="tabular">{date(item.updatedAt)}</span>
-                    <span>{term((item.issueType ?? item.category)?.name)}</span>
+                    {(item.issueType ?? item.category)?.name && (
+                      <span className="badge badge-kind">
+                        {term((item.issueType ?? item.category)?.name)}
+                      </span>
+                    )}
                     {item.labels.nodes.map((l) => (
-                      <span key={l.name}>{term(l.name)}</span>
+                      <span className="badge badge-label" key={l.name}>
+                        {term(l.name)}
+                      </span>
                     ))}
                     {item.assignees.length > 0 && (
                       <span>{item.assignees.map((a) => a.name).join(", ")}</span>
@@ -227,17 +233,24 @@ function Browse({ kind, people, options }: { kind: Kind; people: Directory; opti
 }
 
 function Assignees({ people, selected = [] }: { people: Directory; selected?: Person[] }) {
+  const selectedIds = new Set(selected.map((p) => p.id));
   return (
-    <label>
-      {t("Assignee")}
-      <select name="assigned" multiple defaultValue={selected.map((p) => p.id)}>
+    <fieldset className="chip-group">
+      <legend>{t("Assignee")}</legend>
+      <div className="chips">
         {people.members.map((m) => (
-          <option key={m.id} value={m.id}>
-            {m.name}
-          </option>
+          <label className="chip" key={m.id}>
+            <input
+              type="checkbox"
+              name="assigned"
+              value={m.id}
+              defaultChecked={selectedIds.has(m.id)}
+            />
+            <span>{m.name}</span>
+          </label>
         ))}
-      </select>
-    </label>
+      </div>
+    </fieldset>
   );
 }
 
@@ -431,16 +444,19 @@ function New({
         ) : (
           <Editor people={people} initial={ref} />
         )}
-        <label>
-          {t("Label")}
-          <select multiple name="labels">
-            {options.labels.nodes.map((l) => (
-              <option key={l.name} value={l.name}>
-                {term(l.name)}
-              </option>
-            ))}
-          </select>
-        </label>
+        {options.labels.nodes.length > 0 && (
+          <fieldset className="chip-group">
+            <legend>{t("Label")}</legend>
+            <div className="chips">
+              {options.labels.nodes.map((l) => (
+                <label className="chip" key={l.name}>
+                  <input type="checkbox" name="labels" value={l.name} />
+                  <span>{term(l.name)}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
         {issue && <Assignees people={people} />}
         <button className="primary" type="submit">
           {t("Publish")}
@@ -521,7 +537,7 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
           <Avatar person={contribution.author ?? {}} small />
           <strong>{contribution.author?.name ?? contribution.author?.login}</strong>
           <small className="tabular">{date(contribution.updatedAt)}</small>
-          {contribution.isAnswer && <span className="status-open">{t("Answer")}</span>}
+          {contribution.isAnswer && <span className="badge badge-open">{t("Answer")}</span>}
         </div>
         {editing === contribution.id ? (
           <Form
@@ -624,10 +640,17 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
         <span className="meta tabular">#{item.number}</span>
         {issue ? (
           <>
-            <span className={item.state === "OPEN" ? "status-open" : "status-closed"}>
+            <span className={item.state === "OPEN" ? "badge badge-open" : "badge badge-closed"}>
               {t(item.state === "OPEN" ? "Open" : "Closed")}
             </span>
-            <span>{term(item.issueType?.name)}</span>
+            {item.issueType?.name && (
+              <span className="badge badge-kind">{term(item.issueType.name)}</span>
+            )}
+            {item.labels.nodes.map((l) => (
+              <span className="badge badge-label" key={l.name}>
+                {term(l.name)}
+              </span>
+            ))}
             {item.assignees.length > 0 && (
               <span className="meta">
                 {t("Assignee")}: {item.assignees.map((p) => p.name).join(", ")}
@@ -636,7 +659,14 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
           </>
         ) : (
           <>
-            <span>{term(item.category?.name)}</span>
+            {item.category?.name && (
+              <span className="badge badge-kind">{term(item.category.name)}</span>
+            )}
+            {item.labels.nodes.map((l) => (
+              <span className="badge badge-label" key={l.name}>
+                {term(l.name)}
+              </span>
+            ))}
             {!item.poll && item.canEdit && (
               <a href={`#issues/new/${detail}`}>{t("Convert to issue")}</a>
             )}

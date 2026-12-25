@@ -1,5 +1,5 @@
-import { ArrowLeft, Check, Folder, RotateCcw, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { ArrowLeft, Check, Folder, FolderInput, RotateCcw, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Media, Upload } from "./media.tsx";
 import {
   api,
@@ -10,10 +10,9 @@ import {
   Heading,
   Loading,
   type Person,
-  refresh,
   run,
   t,
-  useData,
+  warn,
 } from "./shared.tsx";
 
 export type FolderItem = {
@@ -94,23 +93,35 @@ function EntryRow({
   entry,
   folders,
   canManage,
+  onReload,
 }: {
   entry: LibraryEntry;
   folders: FolderItem[];
   canManage: boolean;
+  onReload: () => Promise<void>;
 }) {
   const [renaming, setRenaming] = useState(false);
   return (
     <article className="entry-card">
-      <Media src={`/assets/${entry.asset_id}`} name={entry.name} mime={entry.mime} />
-      <div className="row">
+      <div className="entry-head">
+        <strong className="entry-title">{entry.name}</strong>
         <span className="meta tabular">{formatBytes(entry.size)}</span>
-        {canManage && !renaming && (
-          <>
-            <button type="button" onClick={() => setRenaming(true)}>
-              {t("Rename")}
-            </button>
-            {folders.length > 1 && (
+      </div>
+      <Media
+        src={`/assets/${entry.asset_id}`}
+        name={entry.name}
+        mime={entry.mime}
+        actionLabel={t("Download")}
+      />
+      {canManage && !renaming && (
+        <div className="entry-actions">
+          <button type="button" onClick={() => setRenaming(true)}>
+            {t("Rename")}
+          </button>
+          {folders.length > 1 && (
+            <label className="inline-control">
+              <FolderInput size={15} aria-hidden="true" />
+              <span>{t("Move to folder")}</span>
               <select
                 aria-label={t("Move to folder")}
                 value={entry.folder_id}
@@ -119,7 +130,7 @@ function EntryRow({
                   if (folderId === entry.folder_id) return;
                   run(async () => {
                     await api(`/library/entries/${entry.id}`, { folderId });
-                    refresh();
+                    await onReload();
                   });
                 }}
               >
@@ -129,28 +140,28 @@ function EntryRow({
                   </option>
                 ))}
               </select>
-            )}
-            <button
-              type="button"
-              onClick={() =>
-                run(async () => {
-                  await api(`/library/entries/${entry.id}`, { trash: true });
-                  refresh();
-                })
-              }
-            >
-              <Trash2 size={15} />
-              {t("Move to trash")}
-            </button>
-          </>
-        )}
-      </div>
+            </label>
+          )}
+          <button
+            type="button"
+            onClick={() =>
+              run(async () => {
+                await api(`/library/entries/${entry.id}`, { trash: true });
+                await onReload();
+              })
+            }
+          >
+            <Trash2 size={15} />
+            {t("Move to trash")}
+          </button>
+        </div>
+      )}
       {renaming && (
         <Form
           submit={async (f) => {
             await api(`/library/entries/${entry.id}`, { name: f.get("name") });
             setRenaming(false);
-            refresh();
+            await onReload();
           }}
         >
           <Field label="Name" name="name" value={entry.name} required />
@@ -168,7 +179,15 @@ function EntryRow({
   );
 }
 
-function TrashView({ entries, folders }: { entries: LibraryEntry[]; folders: FolderItem[] }) {
+function TrashView({
+  entries,
+  folders,
+  onReload,
+}: {
+  entries: LibraryEntry[];
+  folders: FolderItem[];
+  onReload: () => Promise<void>;
+}) {
   if (!entries.length) {
     return (
       <div className="sheet">
@@ -184,16 +203,20 @@ function TrashView({ entries, folders }: { entries: LibraryEntry[]; folders: Fol
     <div className="sheet">
       {entries.map((entry) => (
         <article className="entry-card" key={entry.id}>
-          <strong>{entry.name}</strong>
-          <div className="row">
-            <span className="meta">{folderName(entry.folder_id)}</span>
-            <span className="meta tabular">{formatBytes(entry.size)}</span>
+          <div className="entry-head">
+            <strong className="entry-title">{entry.name}</strong>
+            <div className="entry-head-meta">
+              <span className="badge badge-kind">{folderName(entry.folder_id)}</span>
+              <span className="meta tabular">{formatBytes(entry.size)}</span>
+            </div>
+          </div>
+          <div className="entry-actions">
             <button
               type="button"
               onClick={() =>
                 run(async () => {
                   await api(`/library/entries/${entry.id}`, { restore: true });
-                  refresh();
+                  await onReload();
                 })
               }
             >
@@ -213,7 +236,7 @@ function TrashView({ entries, folders }: { entries: LibraryEntry[]; folders: Fol
                 ) {
                   run(async () => {
                     await api(`/library/entries/${entry.id}`, { purge: true });
-                    refresh();
+                    await onReload();
                   });
                 }
               }}
@@ -231,10 +254,12 @@ function AssetsView({
   assets,
   writableFolders,
   isAdmin,
+  onReload,
 }: {
   assets: AssetItem[];
   writableFolders: FolderItem[];
   isAdmin: boolean;
+  onReload: () => Promise<void>;
 }) {
   const [cataloged, setCataloged] = useState<Record<string, boolean>>({});
   if (!assets.length) {
@@ -246,67 +271,92 @@ function AssetsView({
   }
   return (
     <div className="sheet">
-      {assets.map((asset) => (
-        <article className="entry-card" key={asset.id}>
-          <Media src={`/assets/${asset.id}`} name={asset.name} mime={asset.mime} />
-          <div className="row">
-            <span className="meta tabular">{formatBytes(asset.size)}</span>
-            {writableFolders.length > 0 && (
-              <select
-                aria-label={t("Catalog to folder")}
-                value=""
-                onChange={(e) => {
-                  const folderId = e.target.value;
-                  if (!folderId) return;
-                  run(async () => {
-                    await api("/library/entries", {
-                      assetId: asset.id,
-                      folderId,
-                      name: asset.name,
-                    });
-                    setCataloged((prev) => ({ ...prev, [asset.id]: true }));
-                  });
-                }}
-              >
-                <option value="">{t("Catalog to folder")}</option>
-                {writableFolders.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.id === "root" ? t("Library") : f.name}
-                  </option>
-                ))}
-              </select>
+      {assets.map((asset) => {
+        const isActive = asset.status === "active";
+        return (
+          <article className="entry-card" key={asset.id}>
+            <div className="entry-head">
+              <strong className="entry-title">{asset.name}</strong>
+              <div className="entry-head-meta">
+                <span className="meta tabular">{formatBytes(asset.size)}</span>
+                {!isActive && (
+                  <span className="badge badge-warn" role="status">
+                    {t("Purging")}
+                  </span>
+                )}
+              </div>
+            </div>
+            {isActive && (
+              <>
+                <Media
+                  src={`/assets/${asset.id}`}
+                  name={asset.name}
+                  mime={asset.mime}
+                  actionLabel={t("Download")}
+                />
+                {(writableFolders.length > 0 || isAdmin) && (
+                  <div className="entry-actions">
+                    {writableFolders.length > 0 && (
+                      <select
+                        aria-label={t("Catalog to folder")}
+                        value=""
+                        onChange={(e) => {
+                          const folderId = e.target.value;
+                          if (!folderId) return;
+                          run(async () => {
+                            await api("/library/entries", {
+                              assetId: asset.id,
+                              folderId,
+                              name: asset.name,
+                            });
+                            await onReload();
+                            setCataloged((prev) => ({ ...prev, [asset.id]: true }));
+                          });
+                        }}
+                      >
+                        <option value="">{t("Catalog to folder")}</option>
+                        {writableFolders.map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.id === "root" ? t("Library") : f.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {cataloged[asset.id] && (
+                      <span className="badge badge-open" role="status">
+                        <Check size={14} />
+                        {t("Cataloged")}
+                      </span>
+                    )}
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        className="danger"
+                        onClick={() => {
+                          if (
+                            confirm(
+                              t(
+                                "Destroy this asset permanently? All stored bytes and library links will be removed.",
+                              ),
+                            )
+                          ) {
+                            run(async () => {
+                              await api(`/assets/${asset.id}/purge`, {});
+                              await onReload();
+                            });
+                          }
+                        }}
+                      >
+                        {t("Destroy asset")}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </>
             )}
-            {cataloged[asset.id] && (
-              <span className="status-open row-inline" role="status">
-                <Check size={14} />
-                {t("Cataloged")}
-              </span>
-            )}
-            {isAdmin && asset.status === "active" && (
-              <button
-                type="button"
-                className="danger"
-                onClick={() => {
-                  if (
-                    confirm(
-                      t(
-                        "Destroy this asset permanently? All stored bytes and library links will be removed.",
-                      ),
-                    )
-                  ) {
-                    run(async () => {
-                      await api(`/assets/${asset.id}/purge`, {});
-                      refresh();
-                    });
-                  }
-                }}
-              >
-                {t("Destroy asset")}
-              </button>
-            )}
-          </div>
-        </article>
-      ))}
+          </article>
+        );
+      })}
     </div>
   );
 }
@@ -318,6 +368,7 @@ function LibraryView({
   writableFolders,
   isAdmin,
   canCreateSubfolder,
+  onReload,
 }: {
   lib: LibraryPayload;
   dir: Directory;
@@ -325,7 +376,9 @@ function LibraryView({
   writableFolders: FolderItem[];
   isAdmin: boolean;
   canCreateSubfolder: boolean;
+  onReload: () => Promise<void>;
 }) {
+  const renameDetailsRef = useRef<HTMLDetailsElement>(null);
   const folderEntries = lib.entries.filter(
     (e) => e.trashed_at === null && e.folder_id === activeFolder.id,
   );
@@ -336,12 +389,12 @@ function LibraryView({
   return (
     <div className="library-shell">
       <aside className="library-sidebar">
-        <h3>{t("Folder")}</h3>
+        <h3>{t("Folders")}</h3>
         <div className="folder-tree">
           <FolderTree folders={lib.folders} parentId={null} activeId={activeFolder.id} depth={0} />
         </div>
         {canCreateSubfolder && (
-          <details>
+          <details key={activeFolder.id}>
             <summary>{t("New folder")}</summary>
             <Form
               submit={async (f, requestId) => {
@@ -351,6 +404,7 @@ function LibraryView({
                   parent: activeFolder.id,
                   group: isAdmin ? f.get("group") || null : activeFolder.owner_group_id,
                 });
+                await onReload();
                 go(`files/${result.id}`);
               }}
             >
@@ -391,7 +445,11 @@ function LibraryView({
           <h2>{activeFolder.id === "root" ? t("Library") : activeFolder.name}</h2>
           {!!activeFolder.canManage && (
             <div className="row" style={{ margin: 0 }}>
-              <details style={{ margin: 0 }}>
+              <details
+                key={`${activeFolder.id}:${activeFolder.name}`}
+                ref={renameDetailsRef}
+                style={{ margin: 0 }}
+              >
                 <summary>{t("Rename")}</summary>
                 <Form
                   submit={async (f) => {
@@ -399,7 +457,8 @@ function LibraryView({
                       name: f.get("name"),
                       ...(isAdmin ? { group: f.get("group") || null } : {}),
                     });
-                    refresh();
+                    await onReload();
+                    if (renameDetailsRef.current) renameDetailsRef.current.open = false;
                   }}
                 >
                   <Field label="Name" name="name" value={activeFolder.name} required />
@@ -426,6 +485,7 @@ function LibraryView({
                 onClick={() =>
                   run(async () => {
                     await api(`/folders/${activeFolder.id}/delete`, {});
+                    await onReload();
                     go(activeFolder.parent === "root" ? "files" : `files/${activeFolder.parent}`);
                   })
                 }
@@ -449,6 +509,7 @@ function LibraryView({
               entry={entry}
               folders={writableFolders}
               canManage={!!entry.canManage}
+              onReload={onReload}
             />
           ))}
           {!childFolders.length && !folderEntries.length && (
@@ -461,8 +522,36 @@ function LibraryView({
 }
 
 export function Files({ me, folder }: { me: Person; folder?: string }) {
-  const lib = useData<LibraryPayload>("/files");
-  const dir = useData<Directory>("/members");
+  const [lib, setLib] = useState<LibraryPayload>();
+  const [dir, setDir] = useState<Directory>();
+  const seq = useRef(0);
+
+  const loadLibrary = useCallback(async () => {
+    const ticket = ++seq.current;
+    const next = await api<LibraryPayload>("/files");
+    if (seq.current === ticket) setLib(next);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const sync = () => {
+      const ticket = ++seq.current;
+      Promise.all([api<LibraryPayload>("/files"), api<Directory>("/members")])
+        .then(([nextLib, nextDir]) => {
+          if (!active || seq.current !== ticket) return;
+          setLib(nextLib);
+          setDir(nextDir);
+        })
+        .catch(warn);
+    };
+    sync();
+    window.addEventListener("refresh", sync);
+    return () => {
+      active = false;
+      window.removeEventListener("refresh", sync);
+    };
+  }, []);
+
   if (!lib || !dir) return <Loading />;
 
   const section: "library" | "trash" | "assets" =
@@ -500,6 +589,7 @@ export function Files({ me, folder }: { me: Person; folder?: string }) {
       <Heading label="Library">
         {section === "library" && !!activeFolder?.canWrite && (
           <Upload
+            primary
             done={(assetId, file) =>
               run(async () => {
                 await api("/library/entries", {
@@ -507,7 +597,7 @@ export function Files({ me, folder }: { me: Person; folder?: string }) {
                   folderId: activeFolder.id,
                   name: file.name,
                 });
-                refresh();
+                await loadLibrary();
               })
             }
           />
@@ -537,13 +627,21 @@ export function Files({ me, folder }: { me: Person; folder?: string }) {
           writableFolders={writableFolders}
           isAdmin={isAdmin}
           canCreateSubfolder={canCreateSubfolder}
+          onReload={loadLibrary}
         />
       )}
 
-      {section === "trash" && <TrashView entries={trashedEntries} folders={lib.folders} />}
+      {section === "trash" && (
+        <TrashView entries={trashedEntries} folders={lib.folders} onReload={loadLibrary} />
+      )}
 
       {section === "assets" && (
-        <AssetsView assets={lib.assets} writableFolders={writableFolders} isAdmin={isAdmin} />
+        <AssetsView
+          assets={lib.assets}
+          writableFolders={writableFolders}
+          isAdmin={isAdmin}
+          onReload={loadLibrary}
+        />
       )}
     </>
   );

@@ -2,7 +2,7 @@ import { test as base, expect, type Page } from "@playwright/test";
 
 async function control(
   page: Page,
-  action: "reset" | "drop" | "repair" | "warning" | "expire-cooldown",
+  action: "reset" | "drop" | "repair" | "warning" | "expire-cooldown" | "fail-batch",
 ) {
   const response = await page.request.post("/__test/" + action, {
     headers: { "x-portal-test": "1" },
@@ -26,9 +26,14 @@ async function sendCode(page: Page, email = owner) {
   return { code: message.subject.slice(0, 6), url: new URL(message.text.split(" ").at(-1)) };
 }
 
-async function start(page: Page) {
+async function start(page: Page, captureLogin = false) {
   await control(page, "reset");
   await page.goto("/");
+  if (captureLogin && process.env.PORTAL_TEST_OUTPUT) {
+    await page.setViewportSize({ width: 1280, height: 844 });
+    await page.getByLabel("Email", { exact: true }).waitFor();
+    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/login-1280.png` });
+  }
   return sendCode(page);
 }
 
@@ -58,7 +63,7 @@ async function activate(page: Page) {
 base(
   "first admin can complete activation with the same code after a missing profile",
   async ({ page }) => {
-    const { code } = await start(page);
+    const { code } = await start(page, true);
     await page.getByLabel("Verification code").fill(code);
     const verification = page.waitForResponse("**/auth/verify");
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
@@ -165,8 +170,14 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
     }
   }
   await page.setViewportSize({ width: 1280, height: 844 });
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/discussions-1280.png` });
+  }
   await page.getByText("Planning our winter exhibition").click();
   await expect(page.locator('a[href^="/attachments/"]')).toHaveCount(3);
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/thread-detail-1280.png` });
+  }
   expect(
     await page
       .locator('a[href^="/attachments/"]')
@@ -182,7 +193,10 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
   await expect(page.getByText("Skipped issue templates")).toBeVisible();
   await expect(page.getByText(/broken\.yml/)).toBeVisible();
   if (process.env.PORTAL_TEST_OUTPUT) {
-    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/new-issue-1280.png` });
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/new-issue-1280.png`,
+      fullPage: true,
+    });
   }
 
   const template = page.getByLabel("Template");
@@ -201,11 +215,15 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
     .locator("input[type=file]")
     .setInputFiles({ name: "scene.mp4", mimeType: "video/mp4", buffer: Buffer.alloc(8388609) });
   await expect(page.getByLabel("Body")).toHaveValue(/scene\.mp4.*8388609 B/);
+  await page.getByRole("checkbox", { name: "Design" }).check();
+  await page.getByRole("checkbox", { name: "Alex" }).check();
 
   await retry(page, "Publish");
   await expect(page).toHaveURL(/#issues\/13$/);
   await expect(page.locator(".thread-bar")).toContainText("Bug");
   await expect(page.locator(".thread-bar")).toContainText("Open");
+  await expect(page.locator(".thread-bar")).toContainText("Design");
+  await expect(page.locator(".thread-bar")).toContainText("Alex");
   await expect(page.locator(".prose")).toContainText("discussions/12");
   await expect(page.locator(".prose")).toContainText("scene.mp4");
   await page.getByLabel("Catalog to folder").selectOption({ label: "Library" });
@@ -215,6 +233,7 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
   await expect(page.getByText("Ready", { exact: true })).toHaveCount(1);
 
   // Three-layer Library: inline cataloged entry keeps clean Asset filename (not size suffix),
+  // navigating inside Library does not refetch /files or /members,
   // and trashing/purging Library Entries never harms the underlying inline Asset!
   await page.getByRole("navigation").getByText("Library").click();
   await expect(page.locator(".library-main")).toContainText("scene.mp4");
@@ -223,23 +242,44 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
   await page.getByLabel("Name").fill("Studio");
   await retry(page, "Create");
   await expect(page).toHaveURL(/#files\/[\da-f-]+$/);
+  await expect(page.locator(".folder-header h2")).toHaveText("Studio");
 
+  const redundantFetches: string[] = [];
+  const trackFetches = (request: { url: () => string; method: () => string }) => {
+    const { pathname } = new URL(request.url());
+    if (request.method() === "GET" && (pathname === "/files" || pathname === "/members")) {
+      redundantFetches.push(pathname);
+    }
+  };
+  page.on("request", trackFetches);
   await page.getByRole("button", { name: /^Assets/ }).click();
   await expect(page.locator("video")).toHaveCount(1);
+  expect(redundantFetches).toEqual([]);
+  page.off("request", trackFetches);
   if (process.env.PORTAL_TEST_OUTPUT) {
     await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/library-assets-1280.png` });
   }
+
   await page.getByLabel("Catalog to folder").selectOption({ label: "Studio" });
   await expect(page.getByText("Cataloged")).toBeVisible();
+
+  page.on("request", trackFetches);
   await page.getByRole("button", { name: "Library", exact: true }).click();
   await page.locator(".folder-tree").getByRole("link", { name: "Studio" }).click();
+  await expect(page.locator(".folder-header h2")).toHaveText("Studio");
   await expect(page.locator("video")).toHaveCount(1);
+  expect(redundantFetches).toEqual([]);
+  page.off("request", trackFetches);
   if (process.env.PORTAL_TEST_OUTPUT) {
     await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/library-folder-1280.png` });
   }
 
   await page.getByRole("button", { name: "Move to trash" }).click();
   await page.getByRole("button", { name: /^Trash/ }).click();
+  await expect(page.getByRole("button", { name: "Empty from trash" })).toBeVisible();
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/library-trash-1280.png` });
+  }
   page.once("dialog", (d) => d.accept());
   await page.getByRole("button", { name: "Empty from trash" }).click();
   await expect(page.getByText("Trash is empty")).toBeVisible();
@@ -256,11 +296,50 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
   });
   await expect(page.getByText("Folder not found")).toBeVisible();
 
+  await page.getByRole("navigation").getByText("Boards").click();
+  await expect(page.getByRole("heading", { name: "Boards" })).toBeVisible();
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/boards-1280.png` });
+  }
+
   await page.getByRole("navigation").getByText("Members").click();
   await expect(page.getByText("Alex Example", { exact: false })).toBeVisible();
   await expect(page.getByText("Manage", { exact: true })).toHaveCount(0);
   if (process.env.PORTAL_TEST_OUTPUT) {
     await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/members-1280.png` });
+  }
+
+  await page.getByRole("button", { name: /Alex/ }).click();
+  await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/settings-1280.png` });
+  }
+
+  // Interrupted physical purge leaves an Asset in `purging` state: AssetsView must render
+  // its name, size, and Purging badge without requesting /assets/:id or offering catalog/destroy.
+  await page.getByRole("navigation").getByText("Library").click();
+  await page.getByRole("button", { name: /^Assets/ }).click();
+  await expect(page.locator("video")).toHaveCount(1);
+  const failedAssets: number[] = [];
+  page.on("response", (res) => {
+    if (new URL(res.url()).pathname.startsWith("/assets/") && res.status() >= 400) {
+      failedAssets.push(res.status());
+    }
+  });
+  await control(page, "fail-batch");
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "Destroy asset" }).click();
+  await expect(page.getByText("Purging")).toBeVisible();
+  await expect(page.getByText("scene.mp4")).toBeVisible();
+  await expect(page.getByText("8.0 MB")).toBeVisible();
+  await expect(page.locator("video")).toHaveCount(0);
+  await expect(page.getByLabel("Catalog to folder")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Destroy asset" })).toHaveCount(0);
+  expect(failedAssets).toEqual([]);
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/library-assets-purging-1280.png`,
+    });
   }
 });
 

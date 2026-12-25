@@ -22,6 +22,7 @@
   --text-sm: 0.8125rem;
   --radius-sm: 6px;
   --radius-md: 10px;
+  --measure: 40rem;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   color: var(--ink);
   background: var(--canvas);
@@ -58,19 +59,6 @@ a {
   text-decoration: none;
 }
 
-a:hover {
-  text-decoration: underline;
-}
-
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.tabular {
-  font-variant-numeric: tabular-nums;
-}
-
 h1 {
   font-size: clamp(1.7rem, 2.8vw, 2.25rem);
   font-weight: 700;
@@ -98,6 +86,37 @@ small,
   font-size: var(--text-sm);
 }
 
+form {
+  max-width: var(--measure);
+  margin: 20px 0;
+}
+
+fieldset {
+  padding: 0;
+  border: 0;
+  margin: 0;
+  min-width: 0;
+  display: grid;
+  gap: 16px;
+}
+
+label,
+legend,
+summary {
+  font-weight: 600;
+  font-size: var(--text-sm);
+  color: var(--ink);
+}
+
+label {
+  display: grid;
+  gap: 6px;
+}
+
+details {
+  margin: 14px 0;
+}
+
 button,
 input,
 textarea,
@@ -119,100 +138,6 @@ select,
     color 160ms var(--ease);
 }
 
-button,
-.primary,
-.upload,
-summary,
-select {
-  cursor: pointer;
-}
-
-button,
-.primary,
-.upload {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  font-weight: 600;
-  line-height: 1.25;
-}
-
-button:hover,
-select:hover,
-.upload:hover {
-  border-color: var(--accent);
-}
-
-.primary {
-  background: var(--accent);
-  color: #ffffff;
-  border-color: var(--accent);
-}
-
-.primary:hover {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
-  color: #ffffff;
-  text-decoration: none;
-}
-
-.danger {
-  color: var(--danger);
-  border-color: #f3c6c3;
-  background: var(--danger-soft);
-}
-
-.danger:hover {
-  border-color: var(--danger);
-  background: #fde4e2;
-}
-
-button:disabled,
-fieldset:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-form {
-  max-width: 68ch;
-  margin: 20px 0;
-}
-
-fieldset {
-  padding: 0;
-  border: 0;
-  margin: 0;
-  min-width: 0;
-  display: grid;
-  gap: 16px;
-}
-
-fieldset > button {
-  justify-self: start;
-}
-
-label,
-legend,
-summary {
-  font-weight: 600;
-  font-size: var(--text-sm);
-  color: var(--ink);
-}
-
-label {
-  display: grid;
-  gap: 6px;
-}
-
-label.inline-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 500;
-  font-size: var(--text-base);
-}
-
 input,
 textarea,
 select {
@@ -221,22 +146,18 @@ select {
   font-weight: 400;
 }
 
-input[type="checkbox"] {
-  display: inline-block;
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: var(--accent);
-}
-
 textarea {
   resize: vertical;
   min-height: 140px;
   line-height: 1.55;
 }
 
-details {
-  margin: 14px 0;
+button,
+.primary,
+.upload,
+summary,
+select {
+  cursor: pointer;
 }
 
 details summary {
@@ -254,9 +175,36 @@ details summary::-webkit-details-marker {
   display: none;
 }
 
-details[open] > summary {
-  border-color: var(--accent);
-  color: var(--accent-ink);
+button,
+.primary,
+.upload {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+fieldset > button {
+  justify-self: start;
+}
+
+input[type="checkbox"] {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+label.inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+  font-size: var(--text-base);
 }
 
 .upload {
@@ -269,6 +217,61 @@ details[open] > summary {
   position: absolute;
   inset: 0;
   cursor: pointer;
+}
+
+.primary {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+}
+
+.danger {
+  color: var(--danger);
+  border-color: #f3c6c3;
+  background: var(--danger-soft);
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button:hover,
+select:hover,
+.upload:hover {
+  border-color: var(--accent);
+}
+
+.primary:hover,
+.upload.primary:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: #ffffff;
+  text-decoration: none;
+}
+
+.danger:hover {
+  border-color: var(--danger);
+  background: #fde4e2;
+}
+
+button:disabled,
+fieldset:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+details[open] > summary {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
 }
 
 .spin {

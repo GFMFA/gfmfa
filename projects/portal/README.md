@@ -7,7 +7,7 @@ Portal is GFMFA's private collaboration workspace for discussions, issues, proje
 Portal separates data ownership across three systems without cross-system bidirectional sync:
 
 - **GitHub** owns discussions, issues, comments, reply trees, issue states, labels, native issue types, organization project boards, and repository issue form templates.
-- **Cloudflare** (Workers, D1, Queues, Email Sending) owns Members, Tombstones, Groups, Group Leads, Invites, read-only External Identities, Node Sidecar authorship, Assignments, mentions, coalesced email notifications, and Library metadata.
+- **Cloudflare** runs Portal on Workers, D1, Queues, and Email Sending. It owns Members, Tombstones, Groups, Group Leads, Invites, read-only External Identities, Node Sidecar authorship, Assignments, mentions, coalesced email notifications, and Library metadata.
 - **Google Drive** stores raw immutable Asset bytes flat inside one dedicated root directory.
 
 ## Documentation

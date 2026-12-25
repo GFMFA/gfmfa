@@ -56,6 +56,10 @@ export default {
       f.faults.queue = path === "/__test/warning";
       return new Response(null, { status: 204 });
     }
+    if (request.method === "POST" && path === "/__test/fail-batch") {
+      f.faults.failBatch = true;
+      return new Response(null, { status: 204 });
+    }
     const bindings: Bindings = {
       ...env,
       ORIGIN: "http://127.0.0.1:8793",

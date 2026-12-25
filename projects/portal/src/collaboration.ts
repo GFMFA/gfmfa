@@ -402,6 +402,26 @@ async function deleteContribution(
   await mutate(installationToken, op, { id: nodeId });
 }
 
+async function cleanupDeletedSidecars(c: C, rootThread: RootThread, target: Contribution) {
+  try {
+    if (target === rootThread) {
+      await c.env.DB.batch([
+        sql(c, "DELETE FROM sidecars WHERE root=?", rootThread.id),
+        sql(c, "DELETE FROM unread WHERE root=?", rootThread.id),
+      ]);
+      return;
+    }
+    const nodeIds = [target.id, ...(target.replies?.nodes.map((r) => r.id) ?? [])];
+    await sql(
+      c,
+      "DELETE FROM sidecars WHERE node IN (SELECT value FROM json_each(?))",
+      JSON.stringify(nodeIds),
+    ).run();
+  } catch {
+    console.error({ event: "sidecar_cleanup_failed", node: target.id });
+  }
+}
+
 export const collaboration = new Hono<Portal>();
 
 collaboration.get("/options", async (c) => {
@@ -560,6 +580,7 @@ collaboration.post(`${route}/:number`, async (c) => {
       return c.json({ id: rootThread.id, number: rootThread.number });
     case "delete":
       await deleteContribution(installationToken, kind, rootThread, target);
+      await cleanupDeletedSidecars(c, rootThread, target);
       return c.json({});
     case "answer":
       if (!rootThread.category?.isAnswerable || target === rootThread) deny(400);

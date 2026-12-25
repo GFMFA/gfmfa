@@ -27,7 +27,7 @@ Enable the Google Drive API and request offline access with only the `https://ww
 
 ## Reset an early deployment
 
-Resetting a pre-redesign environment onto the consolidated [Day 1 schema](../migrations/0001_portal.sql) starts a clean D1 database and fresh Queue state while keeping existing GitHub discussions, issues, and project boards intact. Existing Portal Members, Assignments, Node Sidecars, and Asset metadata do not migrate in place; Members reactivate on the new baseline and link their External Identities to reclaim native GitHub Contributions.
+Resetting a pre-redesign environment onto the consolidated [Day 1 schema](../migrations/0001_portal.sql) starts a clean D1 database and fresh Queue state while keeping existing GitHub discussions, issues, and project boards intact. Existing Portal Members, Assignments, Node Sidecars, and Asset metadata do not migrate in place. Members reactivate on the new baseline and link their External Identities to reclaim native GitHub Contributions.
 
 1. Set `PORTAL_DEPLOY` to `false` and wait for active workflow runs to finish.
 2. Remove the old Custom Domain or pause incoming traffic, then drain or recreate `<worker>-events` so pre-reset Queue messages with legacy receipt formats do not reach the Day 1 consumer.
@@ -49,7 +49,7 @@ Store both JSON layers outside the checkout in an operator-only directory. Keep 
 
 | Required `PORTAL_CONFIG` field | Value |
 | --- | --- |
-| `ORIGIN`, `OWNER` | Canonical HTTPS origin (`https://<hostname>`) and the email address of the first admin. |
+| `ORIGIN`, `OWNER` | Canonical HTTPS origin formatted as `https://<hostname>`, plus the email address of the first admin. |
 | `FROM`, `SENDER` | Verified sending subdomain address and display name. |
 | `REPO`, `INSTALLATION` | Exact case-sensitive `owner/repo` full name and GitHub App installation ID. |
 | `CLIENT`, `CLIENT_SECRET`, `APP_KEY` | GitHub App client ID, client secret, and RSA private key in PEM format. |
@@ -60,8 +60,8 @@ Use `PORTAL_SETTINGS` only for the two optional runtime overrides below. Unset, 
 
 | Optional `PORTAL_SETTINGS` field | Value |
 | --- | --- |
-| `MAX_BYTES` | Positive base-10 safe integer string setting the maximum size of one Asset in bytes (default `5368709120`). |
-| `LOCALE` | JSON string matching the [locale schema](../src/core.ts) with optional `lang`, `signIn`, `invite`, `code`, `ui` (keys from [src/copy.ts](../src/copy.ts)), and authenticated `taxonomy` map. |
+| `MAX_BYTES` | Positive base-10 safe integer string setting the maximum size of one Asset in bytes, defaulting to `5368709120`. |
+| `LOCALE` | JSON string matching the [locale schema](../src/core.ts) with optional `lang`, `signIn`, `invite`, `code`, `ui` keys from [src/copy.ts](../src/copy.ts), and authenticated `taxonomy` map. |
 
 Load `PORTAL_CONFIG` and `PORTAL_SETTINGS` in a fresh PowerShell session, point `$merged` and `$hostname` to unused absolute paths in the private directory, and run [operator.ts](../operator.ts):
 
@@ -78,7 +78,7 @@ On success, `$merged` contains all 17 Worker bindings with a PKCS#8 RSA key and 
 
 ## Deploy the sandbox
 
-Set the sandbox Cloudflare environment variables (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `PORTAL_WORKER`, `PORTAL_DB`), build the prebuilt output, verify Custom Domain routing, and dry-run before applying migrations and deploying:
+Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `PORTAL_WORKER`, and `PORTAL_DB` for the sandbox. Build the prebuilt output, verify Custom Domain routing, and dry-run before applying migrations and deploying:
 
 ```powershell
 $env:SANDBOX_CONFIG = $merged
@@ -125,17 +125,17 @@ Wait at least 60 seconds after the previous sign-in request for `OWNER`, then ru
 
 Pass one or more targets, such as `pnpm run probe github drive`:
 
-- **GitHub**: verifies [src/codec.ts](../src/codec.ts) serializes mentions to fullwidth `＠local` with zero GitHub `user-mention` anchors in rendered `bodyHTML`, then deletes the temporary issue (accepting closure only on explicit permission denial).
+- **GitHub**: verifies [src/codec.ts](../src/codec.ts) serializes mentions to fullwidth `＠local` with zero GitHub `user-mention` anchors in rendered `bodyHTML`. Cleanup deletes the temporary issue and accepts closure only on explicit permission denial.
 - **Drive**: uploads a 262,145-byte file in two resumable chunks directly under `DRIVE_ROOT`, verifies HTTP `308` with `Range: bytes=0-262143`, confirms `appProperties.portalId` lookup, verifies `parents` equals `[DRIVE_ROOT]` and `trashed` is `false`, and confirms `DELETE` followed by HTTP `404`.
-- **Attachments**: requires `ATTACHMENT_ISSUE` pointing to a sandbox issue whose body contains one private GitHub image. Reads `bodyHTML` via [src/attachments.ts](../src/attachments.ts), waits up to 20 minutes for signed URL expiry (`401`, `403`, or `404`), and verifies a fresh read refreshes the same path to `200` or `206`.
+- **Attachments**: requires `ATTACHMENT_ISSUE` pointing to a sandbox issue whose body contains one private GitHub image. The probe reads `bodyHTML` via [src/attachments.ts](../src/attachments.ts), waits up to 20 minutes for signed URL expiry returning `401`, `403`, or `404`, and verifies a fresh read refreshes the same path to `200` or `206`.
 
 ### Interpret the evidence
 
 | Section | Verified fields and consumer |
 | --- | --- |
-| `deployment` | Mandatory passes: `taxonomy` and `contents` verify [src/upstream.ts](../src/upstream.ts); `driveFileOnly` and `driveRoundTrip` verify flat [src/drive.ts](../src/drive.ts) access under `DRIVE_ROOT`; `origin`, `email`, and manual `inbox` confirm sign-in delivery for [src/auth.ts](../src/auth.ts). Presence flags: `templates` reports whether `.github/ISSUE_TEMPLATE` exists (a 404 after a readable root produces `false` and passes), and `statusBoard` reports whether an open organization Projects v2 board has a `Status` field (`false` also passes). |
+| `deployment` | Mandatory passes: `taxonomy` and `contents` verify [src/upstream.ts](../src/upstream.ts). `driveFileOnly` and `driveRoundTrip` verify flat [src/drive.ts](../src/drive.ts) access under `DRIVE_ROOT`. `origin`, `email`, and manual `inbox` confirm sign-in delivery for [src/auth.ts](../src/auth.ts). Presence flags: `templates` reports whether `.github/ISSUE_TEMPLATE` exists, where a 404 after a readable root produces `false` and passes. `statusBoard` reports whether an open organization Projects v2 board has a `Status` field, where `false` also passes. |
 | `github` | `marker` and `mentionFree` verify non-pinging mention rendering for [src/codec.ts](../src/codec.ts); `closed` records whether cleanup fell back to issue closure. |
-| `drive` | `upload` (`status: 308`, `range: "bytes=0-262143"`, 2xx `completion`) and `asset` (`lookup: true`, `parentMatched: true`, `trashed: false`, 2xx `deleteStatus`, `getStatus: 404`) match [test/drive-fake.ts](../test/drive-fake.ts) and [src/storage.ts](../src/storage.ts). |
+| `drive` | `upload` checks `status: 308`, `range: "bytes=0-262143"`, and 2xx `completion`. `asset` checks `lookup: true`, `parentMatched: true`, `trashed: false`, 2xx `deleteStatus`, and `getStatus: 404`. Both match [test/drive-fake.ts](../test/drive-fake.ts) and [src/storage.ts](../src/storage.ts). |
 | `attachments` | `initial`, `expired`, and `refreshed` match [src/attachments.ts](../src/attachments.ts) and [test/assets.worker.test.ts](../test/assets.worker.test.ts). |
 
 ## Release to production

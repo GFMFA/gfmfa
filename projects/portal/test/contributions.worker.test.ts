@@ -244,3 +244,60 @@ it("commits Assignments atomically with outbox, preserves verbatim Markdown, and
   ).toBe(200);
   expect(f.jobs.at(-1)).toMatchObject({ reason: "edit", node: "I_1" });
 });
+
+it("cleans up D1 sidecars, cascaded assignments, and unread rows after Portal-initiated delete without failing on D1 errors", async () => {
+  const f = await network();
+  const { id: memberId } = await (await f.request("/me", undefined, f.member)).json<{
+    id: string;
+  }>();
+  expect(
+    (await f.request("/issues", { title: "Cleanup", body: "Root", assigned: [memberId] }, f.owner))
+      .status,
+  ).toBe(200);
+  expect(
+    (await f.request("/issues/1", { action: "comment", body: "First comment" }, f.member)).status,
+  ).toBe(200);
+  expect(
+    (await f.request("/issues/1", { action: "comment", body: "Second comment" }, f.member)).status,
+  ).toBe(200);
+  await f.bindings.DB.prepare("INSERT OR IGNORE INTO unread VALUES(?,?)")
+    .bind(memberId, "I_1")
+    .run();
+
+  // Deleting one comment removes only its sidecar and keeps root sidecar, assignments, and unread intact.
+  expect((await f.request("/issues/1", { action: "delete", node: "C_1" }, f.member)).status).toBe(
+    200,
+  );
+  const afterComment = await f.bindings.DB.prepare(
+    "SELECT node FROM sidecars WHERE root='I_1' ORDER BY node",
+  ).all<{ node: string }>();
+  expect(afterComment.results.map((r) => r.node)).toEqual(["C_2", "I_1"]);
+  expect(
+    (await f.bindings.DB.prepare("SELECT member FROM assignments WHERE node='I_1'").all()).results,
+  ).toHaveLength(1);
+  expect(
+    (await f.bindings.DB.prepare("SELECT root FROM unread WHERE root='I_1'").all()).results,
+  ).toHaveLength(1);
+
+  // Deleting the Root Thread removes all sidecars for that root, cascades assignments, and deletes unread.
+  expect((await f.request("/issues/1", { action: "delete" }, f.owner)).status).toBe(200);
+  expect(
+    (await f.bindings.DB.prepare("SELECT node FROM sidecars WHERE root='I_1'").all()).results,
+  ).toHaveLength(0);
+  expect(
+    (await f.bindings.DB.prepare("SELECT member FROM assignments WHERE node='I_1'").all()).results,
+  ).toHaveLength(0);
+  expect(
+    (await f.bindings.DB.prepare("SELECT root FROM unread WHERE root='I_1'").all()).results,
+  ).toHaveLength(0);
+
+  // A D1 error during post-delete cleanup never turns a confirmed GitHub deletion into an error.
+  const secondRes = await f.request("/issues", { title: "Resilient", body: "Root" }, f.owner);
+  expect(secondRes.status).toBe(200);
+  const { number: secondNumber } = await secondRes.json<{ number: number }>();
+  f.faults.failBatch = true;
+  expect((await f.request(`/issues/${secondNumber}`, { action: "delete" }, f.owner)).status).toBe(
+    200,
+  );
+  expect(f.issues).toHaveLength(0);
+});
