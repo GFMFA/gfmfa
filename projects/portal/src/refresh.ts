@@ -3,7 +3,7 @@ import { resolveAuthor } from "./collaboration.ts";
 import { repairConfirmed, retainBatch } from "./confirmations.ts";
 import { type Bindings, now, send } from "./core.ts";
 import type { Job } from "./events.ts";
-import { installation } from "./github.ts";
+import { appBotLogin, installation } from "./github.ts";
 import {
   type Contribution,
   flattenContributions,
@@ -90,13 +90,14 @@ async function deliverNotice(
   }
 }
 
-function resolveEchoActor(
-  job: Job,
-  sidecar: SidecarMeta | undefined,
-  members: readonly Recipient[],
-) {
+async function isPortalAppSender(e: Bindings, job: Job) {
+  if (job.actor || job.senderType !== "Bot" || !job.senderLogin) return false;
+  return job.senderLogin.toLowerCase() === (await appBotLogin(e)).toLowerCase();
+}
+
+function resolveEchoActor(job: Job, sidecar: SidecarMeta | undefined, appSender: boolean) {
   if (job.actor) return job.actor;
-  if (job.sender && members.some((m) => m.github === job.sender)) return undefined;
+  if (!appSender) return undefined;
   if (
     sidecar?.last_actor &&
     sidecar.last_action === job.reason &&
@@ -136,13 +137,13 @@ async function notify(e: Bindings, rootThread: RootThread, job: Job, contributio
     )?.id;
 
   const sidecar = sidecars.find((s) => s.node === contribution.id);
-  const nativeSender = Boolean(job.sender && members.some((m) => m.github === job.sender));
-  if (!job.actor && !nativeSender) {
+  const appSender = await isPortalAppSender(e, job);
+  if (appSender) {
     // Portal already dispatches notifications for its own creations, edits, and state changes.
     if ((job.reason === "created" || job.reason === "opened") && sidecar?.author) {
       return;
     }
-    if (resolveEchoActor(job, sidecar, members) && sidecar?.last_action_at !== null && sidecar) {
+    if (resolveEchoActor(job, sidecar, true) && sidecar?.last_action_at !== null && sidecar) {
       await e.DB.prepare(
         "UPDATE sidecars SET last_action=NULL WHERE node=? AND last_action=? AND last_action_at=?",
       )
@@ -155,7 +156,7 @@ async function notify(e: Bindings, rootThread: RootThread, job: Job, contributio
   const targets = collectTargets(rootThread, job, contribution, owner, assignees);
   const mentions = new Set(nativeMentions(contribution.body, members).targets);
   const postOwner = job.reason === "created" ? owner(contribution) : undefined;
-  const actingMember = resolveEchoActor(job, sidecar, members);
+  const actingMember = resolveEchoActor(job, sidecar, appSender);
   const allowMention = ["created", "opened", "edited"].includes(job.reason);
 
   for (const m of members) {

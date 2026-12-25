@@ -11,6 +11,8 @@ export type Job = {
   targets?: string[];
   receipt?: Receipt;
   sender?: string;
+  senderLogin?: string;
+  senderType?: string;
 };
 
 export async function webhook(c: C) {
@@ -42,7 +44,9 @@ export async function webhook(c: C) {
         number: root.number,
         node: data.comment?.node_id ?? root.node_id,
         reason: data.action,
-        sender: data.sender?.node_id,
+        sender: typeof data.sender?.node_id === "string" ? data.sender.node_id : undefined,
+        senderLogin: typeof data.sender?.login === "string" ? data.sender.login : undefined,
+        senderType: typeof data.sender?.type === "string" ? data.sender.type : undefined,
       });
     }
   } catch (error) {

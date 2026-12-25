@@ -363,10 +363,15 @@ export function githubFake() {
     templates: false,
     templateFiles: undefined as Record<string, string> | undefined,
     mints: 0,
+    appLookups: 0,
     lifetime: 3600 as number | undefined,
   };
 
   async function fetch(url: string, init: RequestInit = {}) {
+    if (url === "https://api.github.com/app") {
+      handler.appLookups++;
+      return Response.json({ slug: "portal" });
+    }
     if (/^https:\/\/api\.github\.com\/app\/installations\/\d+\/access_tokens$/.test(url)) {
       const token = ++handler.mints === 1 ? "ghs_app" : "ghs_app_" + handler.mints;
       const expires_at =

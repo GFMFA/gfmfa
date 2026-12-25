@@ -116,7 +116,17 @@ it("notifies bound Members on native GitHub @login mentions and never notifies o
   await worker.queue(
     {
       messages: [
-        { body: { kind: "issues", number: 2, node: "C_1", sender: "APP", reason: "created" } },
+        {
+          body: {
+            kind: "issues",
+            number: 2,
+            node: "C_1",
+            sender: "BOT_portal",
+            senderLogin: "portal[bot]",
+            senderType: "Bot",
+            reason: "created",
+          },
+        },
       ],
     },
     bindings,
@@ -127,7 +137,17 @@ it("notifies bound Members on native GitHub @login mentions and never notifies o
   await worker.queue(
     {
       messages: [
-        { body: { kind: "issues", number: 2, node: "I_2", sender: "APP", reason: "closed" } },
+        {
+          body: {
+            kind: "issues",
+            number: 2,
+            node: "I_2",
+            sender: "BOT_portal",
+            senderLogin: "portal[bot]",
+            senderType: "Bot",
+            reason: "closed",
+          },
+        },
       ],
     },
     bindings,
@@ -197,7 +217,17 @@ it("suppresses duplicate recipient emails on delayed Portal webhook echoes while
   await worker.queue(
     {
       messages: [
-        { body: { kind: "issues", number: 1, node: "C_1", sender: "APP", reason: "created" } },
+        {
+          body: {
+            kind: "issues",
+            number: 1,
+            node: "C_1",
+            sender: "BOT_portal",
+            senderLogin: "portal[bot]",
+            senderType: "Bot",
+            reason: "created",
+          },
+        },
       ],
     },
     bindings,
@@ -212,7 +242,17 @@ it("suppresses duplicate recipient emails on delayed Portal webhook echoes while
   await worker.queue(
     {
       messages: [
-        { body: { kind: "issues", number: 1, node: "I_1", sender: "APP", reason: "closed" } },
+        {
+          body: {
+            kind: "issues",
+            number: 1,
+            node: "I_1",
+            sender: "BOT_portal",
+            senderLogin: "portal[bot]",
+            senderType: "Bot",
+            reason: "closed",
+          },
+        },
       ],
     },
     bindings,
@@ -229,6 +269,8 @@ it("suppresses duplicate recipient emails on delayed Portal webhook echoes while
             number: 1,
             node: "I_1",
             sender: "U_ext",
+            senderLogin: "outsider",
+            senderType: "User",
             reason: "reopened",
           },
         },
@@ -236,5 +278,97 @@ it("suppresses duplicate recipient emails on delayed Portal webhook echoes while
     },
     bindings,
   );
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(3);
+});
+
+it("does not suppress unbound collaborator or other-bot webhook edits during a pending Portal echo window", async () => {
+  const { request, member, owner, connect, bindings, jobs, mail, issues, handler } =
+    await network();
+  await connect();
+  const me = await (await request("/me", undefined, member)).json<{ id: string; email: string }>();
+
+  async function deliverWebhook(payload: object) {
+    const raw = JSON.stringify(payload);
+    const bytes = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      "raw",
+      bytes.encode(bindings.WEBHOOK),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, bytes.encode(raw)));
+    const res = await worker.fetch(
+      new Request(`${bindings.ORIGIN}/webhook`, {
+        method: "POST",
+        body: raw,
+        headers: {
+          "X-Hub-Signature-256": `sha256=${Array.from(sig, (x) => x.toString(16).padStart(2, "0")).join("")}`,
+          "X-GitHub-Delivery": crypto.randomUUID(),
+          "X-GitHub-Event": "issues",
+        },
+      }),
+      bindings,
+    );
+    expect(res.ok).toBe(true);
+    const job = jobs.at(-1);
+    if (!job) throw Error("Expected queued webhook job");
+    await worker.queue({ messages: [{ body: job }] }, bindings);
+  }
+
+  // Owner creates and edits issue #1 via Portal, leaving a pending 'edited' echo marker.
+  await request("/issues", { title: "Shared", body: "Intro" }, owner);
+  await worker.queue({ messages: [{ body: jobs.at(-1) as (typeof jobs)[number] }] }, bindings);
+  await request("/issues/1", { action: "edit", body: "Portal edit" }, owner);
+  await worker.queue({ messages: [{ body: jobs.at(-1) as (typeof jobs)[number] }] }, bindings);
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(0);
+
+  // Within the 10-minute window, an unbound GitHub collaborator edits issue #1 and mentions @writer.
+  issues[0].body = "Collaborator edit for @writer";
+  await deliverWebhook({
+    repository: { full_name: bindings.REPO },
+    issue: { number: 1, node_id: "I_1" },
+    action: "edited",
+    sender: { node_id: "U_ext", login: "outsider", type: "User" },
+  });
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(1);
+
+  // Member reads issue #1, then another GitHub App bot edits and mentions @writer.
+  await request("/issues/1", undefined, member);
+  issues[0].body = "Other bot edit for @writer";
+  await deliverWebhook({
+    repository: { full_name: bindings.REPO },
+    issue: { number: 1, node_id: "I_1" },
+    action: "edited",
+    sender: { node_id: "BOT_other", login: "other-app[bot]", type: "Bot" },
+  });
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(2);
+
+  // Neither external edit cleared the echo marker: Portal's own delayed edit echo is still suppressed.
+  await request("/issues/1", undefined, member);
+  await deliverWebhook({
+    repository: { full_name: bindings.REPO },
+    issue: { number: 1, node_id: "I_1" },
+    action: "edited",
+    sender: { node_id: "BOT_portal", login: "portal[bot]", type: "Bot" },
+  });
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(2);
+  // App bot identity lookup is cached in D1 across bot webhook deliveries.
+  expect(handler.appLookups).toBe(1);
+
+  // Even when the unbound collaborator mentions the Portal member who last edited the post,
+  // that member is not treated as actingMember and still receives the mention alert.
+  await request("/issues", { title: "Owned", body: "Start" }, member);
+  await worker.queue({ messages: [{ body: jobs.at(-1) as (typeof jobs)[number] }] }, bindings);
+  await request("/issues/2", { action: "edit", body: "Self edit" }, member);
+  await worker.queue({ messages: [{ body: jobs.at(-1) as (typeof jobs)[number] }] }, bindings);
+  await request("/issues/2", undefined, member);
+  issues[1].body = "Collaborator pings @writer";
+  await deliverWebhook({
+    repository: { full_name: bindings.REPO },
+    issue: { number: 2, node_id: "I_2" },
+    action: "edited",
+    sender: { node_id: "U_ext", login: "outsider", type: "User" },
+  });
   expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(3);
 });

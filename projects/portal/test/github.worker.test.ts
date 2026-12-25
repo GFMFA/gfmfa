@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
-import { installation } from "../src/github.ts";
+import { appBotLogin, installation } from "../src/github.ts";
 import worker from "../src/worker.ts";
 import { api } from "./fixture.ts";
 import { network, repo, root } from "./network.ts";
@@ -206,6 +206,22 @@ it.each(["CLIENT", "INSTALLATION"])("binds the installation cache to %s", async 
   expect(fresh).not.toBe(first);
   expect(await installation(changed)).toBe(fresh);
   expect(handler.mints).toBe(2);
+});
+
+it("caches the GitHub App bot login per CLIENT and recovers from corrupt cache entries", async () => {
+  const { bindings, handler } = await network();
+  expect(await appBotLogin(bindings)).toBe("portal[bot]");
+  expect(await appBotLogin(bindings)).toBe("portal[bot]");
+  expect(handler.appLookups).toBe(1);
+
+  await bindings.DB.prepare("UPDATE cache SET value='corrupt' WHERE key='app_bot'").run();
+  expect(await appBotLogin(bindings)).toBe("portal[bot]");
+  expect(handler.appLookups).toBe(2);
+
+  const rotated = { ...bindings, CLIENT: "2" };
+  expect(await appBotLogin(rotated)).toBe("portal[bot]");
+  expect(await appBotLogin(rotated)).toBe("portal[bot]");
+  expect(handler.appLookups).toBe(3);
 });
 
 it("rejects already expired installation tokens from GitHub", async () => {

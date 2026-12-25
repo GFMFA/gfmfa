@@ -13,6 +13,8 @@ const baseurl = (buf: Uint8Array) =>
 
 const installationShape = z.object({ token: z.string().min(1), expires_at: z.string().optional() });
 const cachedInstallation = z.object({ token: z.string().min(1), expires: z.int() });
+const appMetaShape = z.object({ slug: z.string().min(1) });
+const cachedAppBot = z.object({ client: z.string().min(1), login: z.string().min(1) });
 const oauthTokenShape = z.object({ access_token: z.string().min(1) });
 const githubUserShape = z.object({
   node_id: z.string().min(1),
@@ -155,7 +157,7 @@ identity.get("/identity", async (c) =>
 
 type App = Pick<Bindings, "CLIENT" | "APP_KEY" | "INSTALLATION">;
 
-async function mint(e: App) {
+async function signAppJwt(e: Pick<Bindings, "CLIENT" | "APP_KEY">) {
   const encode = (value: unknown) => baseurl(encoder.encode(JSON.stringify(value)));
   const unsigned = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({ iat: now() - 60, exp: now() + 540, iss: e.CLIENT })}`;
   const key = await crypto.subtle.importKey(
@@ -166,9 +168,13 @@ async function mint(e: App) {
     ["sign"],
   );
   const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, encoder.encode(unsigned));
+  return `${unsigned}.${baseurl(new Uint8Array(signature))}`;
+}
+
+async function mint(e: App) {
   const response = await github(
     `/app/installations/${e.INSTALLATION}/access_tokens`,
-    `${unsigned}.${baseurl(new Uint8Array(signature))}`,
+    await signAppJwt(e),
     { method: "POST" },
   );
   if (!response.ok) deny(502);
@@ -180,6 +186,33 @@ async function mint(e: App) {
   const expiry = expires_at === undefined ? limit : Math.floor(Date.parse(expires_at) / 1000);
   if (!Number.isFinite(expiry) || expiry <= issued) deny(502);
   return { token, expires: Math.min(limit, expiry) - 300 };
+}
+
+export async function appBotLogin(e: Pick<Bindings, "CLIENT" | "APP_KEY"> & { DB?: D1Database }) {
+  if (e.DB) {
+    const cached = await e.DB.prepare("SELECT value FROM cache WHERE key='app_bot' AND expires>?")
+      .bind(now())
+      .first<string>("value");
+    if (cached) {
+      try {
+        const entry = cachedAppBot.parse(JSON.parse(cached));
+        if (entry.client === e.CLIENT) return entry.login;
+      } catch {
+        // Damaged cache entry must not prevent a fresh lookup.
+      }
+    }
+  }
+  const response = await github("/app", await signAppJwt(e));
+  if (!response.ok) deny(502);
+  const result = appMetaShape.safeParse(await response.json());
+  if (!result.success) deny(502);
+  const login = `${result.data.slug}[bot]`;
+  if (e.DB) {
+    await e.DB.prepare("INSERT OR REPLACE INTO cache VALUES('app_bot',?,?)")
+      .bind(now() + 86400, JSON.stringify({ client: e.CLIENT, login }))
+      .run();
+  }
+  return login;
 }
 
 export async function installation(e: App & Pick<Bindings, "KEY"> & { DB?: D1Database }) {
