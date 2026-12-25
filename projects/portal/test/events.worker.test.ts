@@ -372,3 +372,40 @@ it("does not suppress unbound collaborator or other-bot webhook edits during a p
   });
   expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(3);
 });
+
+it("skips GitHub App identity lookup for third-party bot webhooks without a Portal echo candidate", async () => {
+  const { request, member, connect, bindings, mail, issues, handler } = await network();
+  await connect();
+  const me = await (await request("/me", undefined, member)).json<{ email: string }>();
+
+  issues.push({
+    ...root,
+    id: "I_bot",
+    number: 1,
+    title: "Automated alert",
+    body: "Please inspect @writer",
+    author: { id: "BOT_other", login: "dependabot[bot]" },
+    url: "https://github.com/demo/work/issues/1",
+    updatedAt: new Date().toISOString(),
+  });
+  await worker.queue(
+    {
+      messages: [
+        {
+          body: {
+            kind: "issues",
+            number: 1,
+            node: "I_bot",
+            sender: "BOT_other",
+            senderLogin: "dependabot[bot]",
+            senderType: "Bot",
+            reason: "opened",
+          },
+        },
+      ],
+    },
+    bindings,
+  );
+  expect(handler.appLookups).toBe(0);
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(1);
+});

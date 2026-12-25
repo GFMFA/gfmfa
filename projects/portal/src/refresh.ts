@@ -95,18 +95,14 @@ async function isPortalAppSender(e: Bindings, job: Job) {
   return job.senderLogin.toLowerCase() === (await appBotLogin(e)).toLowerCase();
 }
 
-function resolveEchoActor(job: Job, sidecar: SidecarMeta | undefined, appSender: boolean) {
-  if (job.actor) return job.actor;
-  if (!appSender) return undefined;
-  if (
-    sidecar?.last_actor &&
-    sidecar.last_action === job.reason &&
-    sidecar.last_action_at !== null &&
-    sidecar.last_action_at >= now() - 600
-  ) {
-    return sidecar.last_actor;
-  }
-  return undefined;
+function hasPendingActionEcho(job: Job, sidecar: SidecarMeta | undefined) {
+  return Boolean(
+    !job.actor &&
+      sidecar?.last_actor &&
+      sidecar.last_action === job.reason &&
+      sidecar.last_action_at !== null &&
+      sidecar.last_action_at >= now() - 600,
+  );
 }
 
 async function notify(e: Bindings, rootThread: RootThread, job: Job, contribution: Contribution) {
@@ -137,26 +133,25 @@ async function notify(e: Bindings, rootThread: RootThread, job: Job, contributio
     )?.id;
 
   const sidecar = sidecars.find((s) => s.node === contribution.id);
-  const appSender = await isPortalAppSender(e, job);
-  if (appSender) {
-    // Portal already dispatches notifications for its own creations, edits, and state changes.
-    if ((job.reason === "created" || job.reason === "opened") && sidecar?.author) {
-      return;
-    }
-    if (resolveEchoActor(job, sidecar, true) && sidecar?.last_action_at !== null && sidecar) {
+  const createdEcho =
+    (job.reason === "created" || job.reason === "opened") && Boolean(sidecar?.author);
+  const actionEcho = hasPendingActionEcho(job, sidecar);
+  // Portal already dispatches notifications for its own creations, edits, and state changes.
+  if ((createdEcho || actionEcho) && (await isPortalAppSender(e, job))) {
+    if (actionEcho && sidecar && sidecar.last_action_at !== null) {
       await e.DB.prepare(
         "UPDATE sidecars SET last_action=NULL WHERE node=? AND last_action=? AND last_action_at=?",
       )
         .bind(sidecar.node, sidecar.last_action, sidecar.last_action_at)
         .run();
-      return;
     }
+    return;
   }
 
   const targets = collectTargets(rootThread, job, contribution, owner, assignees);
   const mentions = new Set(nativeMentions(contribution.body, members).targets);
   const postOwner = job.reason === "created" ? owner(contribution) : undefined;
-  const actingMember = resolveEchoActor(job, sidecar, appSender);
+  const actingMember = job.actor;
   const allowMention = ["created", "opened", "edited"].includes(job.reason);
 
   for (const m of members) {
