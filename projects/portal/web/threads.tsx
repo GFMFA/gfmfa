@@ -4,7 +4,7 @@ import Markdown from "react-markdown";
 import { nativeMentions } from "../src/codec.ts";
 import type { Form as Template, TemplateDiagnostic } from "../src/forms.ts";
 import { Status } from "./boards.tsx";
-import { Editor, Media } from "./files.tsx";
+import { Editor, type FolderItem, Media } from "./files.tsx";
 import {
   Avatar,
   api,
@@ -39,19 +39,19 @@ type Options = {
   issueTypes: { nodes: Term[] };
   discussionCategories: { nodes: Term[] };
 };
-type Post = {
+type ContributionItem = {
   id: string;
   body: string;
   author?: Person;
   canEdit: boolean;
   updatedAt: string;
-  replies?: Post[];
+  replies?: ContributionItem[];
   isAnswer?: boolean;
 };
-type Thread = Post & {
+type Thread = ContributionItem & {
   title: string;
   number: number;
-  comments: Post[];
+  comments: ContributionItem[];
   count: number;
   labels: { nodes: Term[] };
   category?: Term;
@@ -449,17 +449,33 @@ function New({
   );
 }
 
-function Body({ post, path, people }: { post: Post; path: string; people: Directory }) {
+function Body({
+  contribution,
+  path,
+  people,
+  writableFolders,
+}: {
+  contribution: ContributionItem;
+  path: string;
+  people: Directory;
+  writableFolders: FolderItem[];
+}) {
   const attachments = new Map<string, number>();
+  const prefix = `${location.origin}/assets/`;
   const media = (src: string, name: string) => {
-    if (src.startsWith(`${location.origin}/assets/`)) return <Media src={src} name={name} />;
+    if (src.startsWith(prefix)) {
+      const assetId = src.slice(prefix.length).split(/[?#]/, 1)[0];
+      return <Media src={src} name={name} assetId={assetId} writableFolders={writableFolders} />;
+    }
     if (src.startsWith("https://github.com/user-attachments/")) {
       if (!attachments.has(src)) attachments.set(src, attachments.size);
-      return <Media src={`/attachments${path}/${post.id}/${attachments.get(src)}`} name={name} />;
+      return (
+        <Media src={`/attachments${path}/${contribution.id}/${attachments.get(src)}`} name={name} />
+      );
     }
     return null;
   };
-  const { body } = nativeMentions(post.body, people.members);
+  const { body } = nativeMentions(contribution.body, people.members);
   return (
     <div className="prose">
       <Markdown
@@ -483,35 +499,37 @@ function Body({ post, path, people }: { post: Post; path: string; people: Direct
 function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Directory }) {
   const path = `/${kind}/${detail}`;
   const item = useData<Thread>(path);
+  const lib = useData<{ folders: FolderItem[] }>("/files");
   const issue = kind === "issues";
   const [editing, edit] = useState("");
   const [replying, reply] = useState("");
   if (!item) return <Loading />;
+  const writableFolders = lib?.folders.filter((f) => !!f.canWrite) ?? [];
 
   async function change(data: object) {
     await api(path, data);
     refresh();
   }
 
-  function render(post: Post, level: number) {
+  function render(contribution: ContributionItem, level: number) {
     const act = (action: string, extra = {}) =>
-      run(() => change({ node: post.id, action, ...extra }));
+      run(() => change({ node: contribution.id, action, ...extra }));
     return (
-      <article className="post" key={post.id}>
+      <article className="post" key={contribution.id}>
         <div className="post-head">
-          <Avatar person={post.author ?? {}} small />
-          <strong>{post.author?.name ?? post.author?.login}</strong>
-          <small className="tabular">{date(post.updatedAt)}</small>
-          {post.isAnswer && <span className="status-open">{t("Answer")}</span>}
+          <Avatar person={contribution.author ?? {}} small />
+          <strong>{contribution.author?.name ?? contribution.author?.login}</strong>
+          <small className="tabular">{date(contribution.updatedAt)}</small>
+          {contribution.isAnswer && <span className="status-open">{t("Answer")}</span>}
         </div>
-        {editing === post.id ? (
+        {editing === contribution.id ? (
           <Form
             submit={async (f) =>
-              change({ action: "edit", node: post.id, ...Object.fromEntries(f) })
+              change({ action: "edit", node: contribution.id, ...Object.fromEntries(f) })
             }
           >
             {level === 0 && <Field name="title" label="Title" value={item?.title} required />}
-            <Editor initial={post.body} people={people} />
+            <Editor initial={contribution.body} people={people} />
             <div className="row">
               <button className="primary" type="submit">
                 {t("Save")}
@@ -522,13 +540,21 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
             </div>
           </Form>
         ) : (
-          <Body post={post} path={path} people={people} />
+          <Body
+            contribution={contribution}
+            path={path}
+            people={people}
+            writableFolders={writableFolders}
+          />
         )}
         {!item?.poll && (
           <div className="row">
-            {post.canEdit && (
+            {contribution.canEdit && (
               <>
-                <button type="button" onClick={() => edit(editing === post.id ? "" : post.id)}>
+                <button
+                  type="button"
+                  onClick={() => edit(editing === contribution.id ? "" : contribution.id)}
+                >
                   {t("Edit")}
                 </button>
                 <button
@@ -536,7 +562,7 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
                   onClick={() => {
                     if (confirm(t("Delete this post?"))) {
                       run(async () => {
-                        await api(path, { action: "delete", node: post.id });
+                        await api(path, { action: "delete", node: contribution.id });
                         if (level) refresh();
                         else go(kind);
                       });
@@ -548,21 +574,27 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
               </>
             )}
             {!issue && level === 1 && (
-              <button type="button" onClick={() => reply(replying === post.id ? "" : post.id)}>
+              <button
+                type="button"
+                onClick={() => reply(replying === contribution.id ? "" : contribution.id)}
+              >
                 {t("Reply")}
               </button>
             )}
             {item?.canEdit && item.category?.isAnswerable && level > 0 && (
-              <button type="button" onClick={() => act("answer", { remove: post.isAnswer })}>
-                {t(post.isAnswer ? "Unmark answer" : "Mark answer")}
+              <button
+                type="button"
+                onClick={() => act("answer", { remove: contribution.isAnswer })}
+              >
+                {t(contribution.isAnswer ? "Unmark answer" : "Mark answer")}
               </button>
             )}
           </div>
         )}
-        {replying === post.id && (
+        {replying === contribution.id && (
           <Form
             submit={async (f, requestId) =>
-              change({ action: "comment", requestId, node: post.id, body: f.get("body") })
+              change({ action: "comment", requestId, node: contribution.id, body: f.get("body") })
             }
           >
             <Editor people={people} />
@@ -571,7 +603,7 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
             </button>
           </Form>
         )}
-        {post.replies?.map((r) => (
+        {contribution.replies?.map((r) => (
           <div className="reply-branch" key={r.id}>
             {render(r, 2)}
           </div>
@@ -604,7 +636,9 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
         ) : (
           <>
             <span>{term(item.category?.name)}</span>
-            {!item.poll && <a href={`#issues/new/${detail}`}>{t("Convert to issue")}</a>}
+            {!item.poll && item.canEdit && (
+              <a href={`#issues/new/${detail}`}>{t("Convert to issue")}</a>
+            )}
           </>
         )}
       </div>

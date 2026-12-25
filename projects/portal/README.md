@@ -4,18 +4,18 @@ Portal is GFMFA's private collaboration workspace for discussions, issues, proje
 
 ## Architecture
 
-Portal splits ownership across three systems with zero bidirectional sync:
+Portal separates data ownership across three systems without cross-system bidirectional sync:
 
-- **GitHub** owns pure work records: discussions, issues, comments, reply trees, issue states, labels, native issue types, organization project boards, and repository issue form templates. Portal writes clean Member Markdown through a single GitHub App installation credential.
+- **GitHub** owns discussions, issues, comments, reply trees, issue states, labels, native issue types, organization project boards, and repository issue form templates.
 - **Cloudflare** (Workers, D1, Queues, Email Sending) owns Members, Tombstones, Groups, Group Leads, Invites, read-only External Identities, Node Sidecar authorship, Assignments, mentions, coalesced email notifications, and Library metadata.
-- **Google Drive** stores raw immutable Asset bytes flat inside one dedicated root directory, decoupled from Library Folders and Library Entries.
+- **Google Drive** stores raw immutable Asset bytes flat inside one dedicated root directory.
 
 ## Documentation
 
 - [Domain glossary](GLOSSARY.md) defines canonical terms for identity, collaboration, and files.
-- [ADR-0005](docs/adr/0005-single-credential-and-sidecar-coordination.md) records the single GitHub write credential, clean Markdown, and D1 coordination model.
-- [ADR-0006](docs/adr/0006-three-layer-file-model-and-flat-drive-store.md) records the three-layer file architecture and flat Google Drive byte store.
-- [ADR-0007](docs/adr/0007-narrowed-external-write-confirmation.md) records the narrowed external-write confirmation protocol.
+- [ADR-0005](docs/adr/0005-single-credential-and-sidecar-coordination.md) explains the single GitHub write credential, clean Markdown, and D1 coordination model.
+- [ADR-0006](docs/adr/0006-three-layer-file-model-and-flat-drive-store.md) explains the three-layer file model and flat Google Drive byte store.
+- [ADR-0007](docs/adr/0007-narrowed-external-write-confirmation.md) explains the narrowed external-write confirmation protocol.
 - [Operator guide](docs/operations.md) covers provisioning, static backup and clean Day 1 initialization, private configuration, sandbox acceptance, production release, and recovery.
 
 ## Local verification
@@ -25,7 +25,7 @@ Match the Node version in [verify.yml](../../.github/workflows/verify.yml) and t
 | Change | Check | Passing result |
 | --- | --- | --- |
 | Markdown mentions or YAML issue templates | `node --test test/codec.test.ts` | Every codec and template test passes. |
-| Configuration diagnostics or Worker routing | `node --test test/operator.test.ts` | Configuration and routing tests pass with zero secret leakage. |
+| Configuration diagnostics or Worker routing | `node --test test/operator.test.ts` | Configuration and routing tests pass without printing secret values. |
 | Live verification or contract probe logic | `node --test test/probe.test.ts` | Probe selection, evidence, and cleanup tests pass. |
 | Worker behavior or Day 1 D1 schema | `pnpm exec vitest run` | Worker tests pass on fresh D1 databases with the [Day 1 migration](migrations/0001_portal.sql). |
 | Web client or browser flows | Run `pnpm exec playwright install chromium --only-shell` once, then `pnpm run browser`. | Playwright passes [browser journeys](browser/portal.spec.ts) against an isolated loopback Worker and real queue consumer. |

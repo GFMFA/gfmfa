@@ -345,7 +345,7 @@ export function githubFake() {
     if (url.startsWith("https://private-user-images.githubusercontent.com/")) {
       return new Response("ok");
     }
-    const name = url.split("/").at(-1) ?? "";
+    const name = decodeURIComponent(url.split("/").at(-1) ?? "");
     if (handler.templateFiles && Object.hasOwn(handler.templateFiles, name)) {
       return new Response(handler.templateFiles[name]);
     }

@@ -3,19 +3,20 @@ import { z } from "zod";
 import { compose } from "./codec.ts";
 import {
   confirmCreation,
+  dispatchOutboxEntry,
   enqueueNotification,
   prepareSubmission,
   type SubmissionKey,
 } from "./confirmations.ts";
-import { type C, deny, type Portal, sql, title } from "./core.ts";
-import { renderForm } from "./forms.ts";
+import { type C, deny, now, type Portal, sql, title } from "./core.ts";
+import { FormValidationError, renderForm } from "./forms.ts";
 import { installation, mutate } from "./github.ts";
 import {
-  flattenPosts,
+  type Contribution,
+  flattenContributions,
   type Kind,
   list,
-  type Post,
-  type Root,
+  type RootThread,
   taxonomy,
   templates,
   thread,
@@ -45,28 +46,32 @@ export async function loadActors(c: C) {
   ).results;
 }
 
-export function resolveAuthor(post: Post, people: Actor[], record?: SidecarRow) {
+export function resolveAuthor<T extends { id: string; github: string | null }>(
+  contribution: Pick<Contribution, "id" | "author">,
+  people: readonly T[],
+  record?: SidecarRow,
+) {
   return (
-    people.find((a) => a.github && a.github === post.author?.id) ??
+    people.find((a) => a.github && a.github === contribution.author?.id) ??
     people.find((a) => a.id === record?.author)
   );
 }
 
-export async function authorizeMember(c: C, post: Post, people: Actor[]) {
+export async function authorizeMember(c: C, contribution: Contribution, people: Actor[]) {
   const record = await sql(
     c,
     "SELECT node,author FROM sidecars WHERE node=?",
-    post.id,
+    contribution.id,
   ).first<SidecarRow>();
-  const person = resolveAuthor(post, people, record ?? undefined);
+  const person = resolveAuthor(contribution, people, record ?? undefined);
   if (c.var.member.role !== "admin" && person?.id !== c.var.member.id) deny();
   return person;
 }
 
-async function projectThreads(c: C, items: Root[]) {
+async function projectThreads(c: C, items: RootThread[]) {
   if (!items.length) return [];
   const people = await loadActors(c);
-  const rootIds = JSON.stringify(items.map((item) => item.id));
+  const rootIds = JSON.stringify(items.map((rootThread) => rootThread.id));
   const [sidecarRes, assignRes] = await c.env.DB.batch([
     sql(
       c,
@@ -84,25 +89,27 @@ async function projectThreads(c: C, items: Root[]) {
   const records = sidecarRes.results as SidecarRow[];
   const assignments = assignRes.results as AssignmentRow[];
 
-  function show(post: Post): object {
-    const record = records.find((r) => r.node === post.id);
-    const person = resolveAuthor(post, people, record);
-    const { bodyHTML: _, ...fields } = post;
+  function show(contribution: Contribution): object {
+    const record = records.find((r) => r.node === contribution.id);
+    const person = resolveAuthor(contribution, people, record);
+    const { bodyHTML: _, ...fields } = contribution;
     return {
       ...fields,
-      author: person ?? post.author,
+      author: person ?? contribution.author,
       canEdit: c.var.member.role === "admin" || person?.id === c.var.member.id,
-      replies: post.replies?.nodes.map(show),
+      replies: contribution.replies?.nodes.map(show),
     };
   }
 
-  return items.map((item) => {
-    const assignedIds = new Set(assignments.filter((a) => a.node === item.id).map((a) => a.member));
+  return items.map((rootThread) => {
+    const assignedIds = new Set(
+      assignments.filter((a) => a.node === rootThread.id).map((a) => a.member),
+    );
     return {
-      ...show(item),
+      ...show(rootThread),
       assignees: people.filter((p) => p.status === "active" && assignedIds.has(p.id)),
-      comments: item.comments.nodes?.map(show),
-      count: item.comments.totalCount,
+      comments: rootThread.comments.nodes?.map(show),
+      count: rootThread.comments.totalCount,
     };
   });
 }
@@ -110,11 +117,15 @@ async function projectThreads(c: C, items: Root[]) {
 const route = "/:kind{issues|discussions}";
 const kindOf = (c: C) => z.enum(["issues", "discussions"]).parse(c.req.param("kind"));
 const assignmentsSchema = z.array(z.uuid()).max(10).default([]);
+const nonBlankBody = z
+  .string()
+  .max(60000)
+  .refine((v) => v.trim().length > 0);
 
 const createSchema = z.object({
   requestId: z.uuid().optional(),
   title,
-  body: z.string().trim().max(60000).default(""),
+  body: z.string().max(60000).default(""),
   type: title.optional(),
   category: title.optional(),
   labels: z.array(title).default([]),
@@ -128,13 +139,23 @@ const actionSchema = z.object({
   requestId: z.uuid().optional(),
   action: z.enum(["edit", "delete", "comment", "state", "assign", "answer"]),
   node: title.optional(),
-  body: z.string().trim().min(1).max(60000).optional(),
+  body: nonBlankBody.optional(),
   title: title.optional(),
   assigned: assignmentsSchema,
   state: z.enum(["OPEN", "CLOSED"]).optional(),
   remove: z.boolean().default(false),
 });
 type Action = z.infer<typeof actionSchema>;
+
+type MutationContext = {
+  c: C;
+  kind: Kind;
+  installationToken: string;
+  rootThread: RootThread;
+  target: Contribution;
+  data: Action;
+  activePeople: Actor[];
+};
 
 function activeMemberIds(people: Actor[], ids: string[]) {
   const unique = [...new Set(ids)];
@@ -143,8 +164,12 @@ function activeMemberIds(people: Actor[], ids: string[]) {
   return unique;
 }
 
-async function resolveIssueInput(c: C, app: string, input: z.infer<typeof createSchema>) {
-  const { forms, blank } = await templates(c.env, app);
+async function resolveIssueInput(
+  c: C,
+  installationToken: string,
+  input: z.infer<typeof createSchema>,
+) {
+  const { forms, blank } = await templates(c.env, installationToken);
   if (input.form === undefined) {
     if (!blank) deny(400);
     return;
@@ -153,8 +178,9 @@ async function resolveIssueInput(c: C, app: string, input: z.infer<typeof create
   if (!form) deny(400);
   try {
     input.body = renderForm(form, input.values);
-  } catch {
-    deny(400);
+  } catch (error) {
+    if (error instanceof FormValidationError) deny(400);
+    throw error;
   }
   input.type ??= form.type;
   input.labels.push(...form.labels);
@@ -162,168 +188,228 @@ async function resolveIssueInput(c: C, app: string, input: z.infer<typeof create
 }
 
 async function loadThread(c: C, token: string) {
-  const item = await thread(
+  const rootThread = await thread(
     c.env,
     token,
     kindOf(c),
     z.coerce.number().int().positive().parse(c.req.param("number")),
   );
-  if (!item) deny(404);
-  return item;
+  if (!rootThread) deny(404);
+  return rootThread;
 }
 
-function targetOf(item: Root, data: Action) {
-  if (!data.node || data.node === item.id) return item;
-  const target = flattenPosts(item).find((p) => p.id === data.node);
+function targetOf(rootThread: RootThread, data: Action) {
+  if (!data.node || data.node === rootThread.id) return rootThread;
+  const target = flattenContributions(rootThread).find((p) => p.id === data.node);
   if (!target) deny(404);
   return target;
 }
 
-async function createComment(
-  c: C,
-  key: SubmissionKey,
-  kind: Kind,
-  app: string,
-  item: Root,
-  target: Post,
-  data: Action,
-  activePeople: Actor[],
-) {
+async function createComment(ctx: MutationContext, key: SubmissionKey) {
+  const { c, kind, installationToken, rootThread, target, data, activePeople } = ctx;
   if (!data.body) deny(400);
-  const replyToId = target === item ? undefined : target.id;
-  if (replyToId && (kind === "issues" || !item.comments.nodes.includes(target))) deny(400);
+  const replyToId = target === rootThread ? undefined : target.id;
+  if (replyToId && (kind === "issues" || !rootThread.comments.nodes.includes(target))) deny(400);
   const content = compose(data.body, activePeople);
   return confirmCreation(
     c,
     key,
-    { kind, root: item.id, mentions: content.targets, assigned: [] },
+    { kind, root: rootThread.id, mentions: content.targets, assigned: [] },
     async () => {
       const node =
         kind === "issues"
           ? (
               await mutate<{ commentEdge: { node: { id: string } } }>(
-                app,
+                installationToken,
                 "addComment",
-                { subjectId: item.id, body: content.body },
+                { subjectId: rootThread.id, body: content.body },
                 "commentEdge{node{id}}",
               )
             ).commentEdge.node.id
           : (
               await mutate<{ comment: { id: string } }>(
-                app,
+                installationToken,
                 "addDiscussionComment",
-                { discussionId: item.id, replyToId, body: content.body },
+                { discussionId: rootThread.id, replyToId, body: content.body },
                 "comment{id}",
               )
             ).comment.id;
-      return { id: node, number: item.number };
+      return { id: node, number: rootThread.number };
     },
   );
 }
 
-async function editPost(
+async function recordPortalAction(
   c: C,
   kind: Kind,
-  app: string,
-  item: Root,
-  target: Post,
-  data: Action,
-  activePeople: Actor[],
+  rootThread: RootThread,
+  nodeId: string,
+  action: "closed" | "reopened" | "edited",
+  mentions?: string[],
 ) {
+  try {
+    if (mentions) {
+      await sql(
+        c,
+        `INSERT INTO sidecars(node,root,kind,number,mentions,mentions_seq,last_actor,last_action,last_action_at)
+         VALUES(?,?,?,?,?,1,?,?,?)
+         ON CONFLICT(node) DO UPDATE SET
+           mentions=excluded.mentions,
+           mentions_seq=sidecars.mentions_seq+1,
+           last_actor=excluded.last_actor,
+           last_action=excluded.last_action,
+           last_action_at=excluded.last_action_at`,
+        nodeId,
+        rootThread.id,
+        kind,
+        rootThread.number,
+        JSON.stringify(mentions),
+        c.var.member.id,
+        action,
+        now(),
+      ).run();
+    } else {
+      await sql(
+        c,
+        `INSERT INTO sidecars(node,root,kind,number,last_actor,last_action,last_action_at)
+         VALUES(?,?,?,?,?,?,?)
+         ON CONFLICT(node) DO UPDATE SET
+           last_actor=excluded.last_actor,
+           last_action=excluded.last_action,
+           last_action_at=excluded.last_action_at`,
+        nodeId,
+        rootThread.id,
+        kind,
+        rootThread.number,
+        c.var.member.id,
+        action,
+        now(),
+      ).run();
+    }
+  } catch {
+    console.error({ event: "sidecar_followup_failed", node: nodeId });
+  }
+}
+
+async function editContribution(ctx: MutationContext) {
+  const { c, kind, installationToken, rootThread, target, data, activePeople } = ctx;
   if (!data.body) deny(400);
   const content = compose(data.body, activePeople);
-  const isRoot = target === item;
+  const isRoot = target === rootThread;
   const isIssue = kind === "issues";
   const nodeId = target.id;
   if (isRoot && isIssue) {
-    await mutate(app, "updateIssue", { id: nodeId, body: content.body, title: data.title });
+    await mutate(installationToken, "updateIssue", {
+      id: nodeId,
+      body: content.body,
+      title: data.title,
+    });
   } else if (isRoot) {
-    await mutate(app, "updateDiscussion", {
+    await mutate(installationToken, "updateDiscussion", {
       discussionId: nodeId,
       body: content.body,
       title: data.title,
     });
   } else if (isIssue) {
-    await mutate(app, "updateIssueComment", { id: nodeId, body: content.body });
+    await mutate(installationToken, "updateIssueComment", { id: nodeId, body: content.body });
   } else {
-    await mutate(app, "updateDiscussionComment", { commentId: nodeId, body: content.body });
+    await mutate(installationToken, "updateDiscussionComment", {
+      commentId: nodeId,
+      body: content.body,
+    });
   }
-  await sql(
-    c,
-    `INSERT INTO sidecars(node,root,kind,number,mentions) VALUES(?,?,?,?,?)
-     ON CONFLICT(node) DO UPDATE SET mentions=excluded.mentions`,
-    nodeId,
-    item.id,
-    kind,
-    item.number,
-    JSON.stringify(content.targets),
-  ).run();
+  await recordPortalAction(c, kind, rootThread, nodeId, "edited", content.targets);
   await enqueueNotification(c.env, {
     kind,
-    number: item.number,
+    number: rootThread.number,
     node: nodeId,
     actor: c.var.member.id,
     reason: "edit",
     targets: content.targets,
   });
-  return { id: nodeId, number: item.number };
+  return { id: nodeId, number: rootThread.number };
 }
 
-async function updateAssignments(c: C, item: Root, assignedIds: string[]) {
-  const existing = (
-    await sql(c, "SELECT member FROM assignments WHERE node=?", item.id).all<{ member: string }>()
-  ).results.map((r) => r.member);
-  const previous = new Set(existing);
-  const added = assignedIds.filter((memberId) => !previous.has(memberId));
-
-  const statements: D1PreparedStatement[] = [
+async function updateAssignments(c: C, rootThread: RootThread, assignedIds: string[]) {
+  const encoded = JSON.stringify(assignedIds);
+  // Compute newly added Assignees and enqueue notification atomically inside one D1 batch.
+  const [, outboxResult] = await c.env.DB.batch([
     sql(
       c,
       `INSERT INTO sidecars(node,root,kind,number,assigned_seq) VALUES(?,?,'issues',?,1)
        ON CONFLICT(node) DO UPDATE SET assigned_seq=sidecars.assigned_seq+1`,
-      item.id,
-      item.id,
-      item.number,
+      rootThread.id,
+      rootThread.id,
+      rootThread.number,
     ),
-    sql(c, "DELETE FROM assignments WHERE node=?", item.id),
-    ...assignedIds.map((memberId) =>
-      sql(c, "INSERT INTO assignments(node,member) VALUES(?,?)", item.id, memberId),
+    sql(
+      c,
+      `INSERT INTO outbox(payload)
+       SELECT json_object(
+         'kind', 'issues',
+         'number', ?,
+         'node', ?,
+         'actor', ?,
+         'reason', 'assign',
+         'targets', json(added)
+       )
+       FROM (
+         SELECT json_group_array(value) AS added
+         FROM json_each(?)
+         WHERE value NOT IN (SELECT member FROM assignments WHERE node=?)
+       )
+       WHERE json_array_length(added) > 0
+       RETURNING sequence, payload`,
+      rootThread.number,
+      rootThread.id,
+      c.var.member.id,
+      encoded,
+      rootThread.id,
     ),
-  ];
-  await c.env.DB.batch(statements);
-  if (added.length) {
-    await enqueueNotification(c.env, {
-      kind: "issues",
-      number: item.number,
-      node: item.id,
-      actor: c.var.member.id,
-      reason: "assign",
-      targets: added,
-    });
+    sql(c, "DELETE FROM assignments WHERE node=?", rootThread.id),
+    sql(
+      c,
+      "INSERT INTO assignments(node,member) SELECT ?, value FROM json_each(?)",
+      rootThread.id,
+      encoded,
+    ),
+  ]);
+
+  const queued = (outboxResult.results as { sequence: number; payload: string }[])[0];
+  if (queued) {
+    await dispatchOutboxEntry(c.env, queued.sequence, JSON.parse(queued.payload));
   }
-  return { id: item.id, number: item.number };
+  return { id: rootThread.id, number: rootThread.number };
 }
 
-async function deletePost(app: string, kind: Kind, item: Root, target: Post) {
+async function deleteContribution(
+  installationToken: string,
+  kind: Kind,
+  rootThread: RootThread,
+  target: Contribution,
+) {
   const nodeId = target.id;
-  if (target === item && kind === "issues") {
-    await mutate(app, "deleteIssue", { issueId: nodeId });
+  if (target === rootThread && kind === "issues") {
+    await mutate(installationToken, "deleteIssue", { issueId: nodeId });
     return;
   }
   const op =
-    target === item
+    target === rootThread
       ? "deleteDiscussion"
       : kind === "issues"
         ? "deleteIssueComment"
         : "deleteDiscussionComment";
-  await mutate(app, op, { id: nodeId });
+  await mutate(installationToken, op, { id: nodeId });
 }
 
 export const collaboration = new Hono<Portal>();
 
 collaboration.get("/options", async (c) => {
-  const app = await installation(c.env);
-  const [repo, catalog] = await Promise.all([taxonomy(c.env, app), templates(c.env, app)]);
+  const installationToken = await installation(c.env);
+  const [repo, catalog] = await Promise.all([
+    taxonomy(c.env, installationToken),
+    templates(c.env, installationToken),
+  ]);
   const { diagnostics, ...publicCatalog } = catalog;
   return c.json({
     ...repo,
@@ -343,9 +429,14 @@ collaboration.get(route, async (c) => {
 });
 
 collaboration.get(`${route}/:number`, async (c) => {
-  const item = await loadThread(c, await installation(c.env));
-  await sql(c, "DELETE FROM unread WHERE root=? AND member=?", item.id, c.var.member.id).run();
-  return c.json((await projectThreads(c, [item]))[0]);
+  const rootThread = await loadThread(c, await installation(c.env));
+  await sql(
+    c,
+    "DELETE FROM unread WHERE root=? AND member=?",
+    rootThread.id,
+    c.var.member.id,
+  ).run();
+  return c.json((await projectThreads(c, [rootThread]))[0]);
 });
 
 collaboration.post(route, async (c) => {
@@ -353,10 +444,10 @@ collaboration.post(route, async (c) => {
   const input = createSchema.parse(await c.req.json());
   const { key, previous } = await prepareSubmission(c, input);
   if (previous) return c.json(previous);
-  const app = await installation(c.env);
-  const repo = await taxonomy(c.env, app);
-  if (kind === "issues") await resolveIssueInput(c, app, input);
-  if (!input.body) deny(400);
+  const installationToken = await installation(c.env);
+  const repo = await taxonomy(c.env, installationToken);
+  if (kind === "issues") await resolveIssueInput(c, installationToken, input);
+  if (!input.body.trim()) deny(400);
   const people = await loadActors(c);
   const activePeople = people.filter((p) => p.status === "active");
   const assigned = kind === "issues" ? activeMemberIds(people, input.assigned) : [];
@@ -376,7 +467,7 @@ collaboration.post(route, async (c) => {
         async () =>
           (
             await mutate<{ issue: Created }>(
-              app,
+              installationToken,
               "createIssue",
               { ...base, issueTypeId: type.id, labelIds },
               "issue{id number}",
@@ -392,11 +483,16 @@ collaboration.post(route, async (c) => {
     await confirmCreation(
       c,
       key,
-      { kind, mentions: content.targets, assigned: [], labels: { token: app, ids: labelIds } },
+      {
+        kind,
+        mentions: content.targets,
+        assigned: [],
+        labels: { token: installationToken, ids: labelIds },
+      },
       async () =>
         (
           await mutate<{ discussion: Created }>(
-            app,
+            installationToken,
             "createDiscussion",
             { ...base, categoryId: category.id },
             "discussion{id number}",
@@ -411,49 +507,64 @@ collaboration.post(`${route}/:number`, async (c) => {
   const data = actionSchema.parse(await c.req.json());
   const creation = data.action === "comment" ? await prepareSubmission(c, data) : null;
   if (creation?.previous) return c.json(creation.previous);
-  const app = await installation(c.env);
-  const item = await loadThread(c, app);
-  if (item.poll) deny();
-  const target = targetOf(item, data);
+  const installationToken = await installation(c.env);
+  const rootThread = await loadThread(c, installationToken);
+  if (rootThread.poll) deny();
+  const target = targetOf(rootThread, data);
   const people = await loadActors(c);
   const activePeople = people.filter((p) => p.status === "active");
 
-  if (data.action === "answer") await authorizeMember(c, item, people);
+  if (data.action === "answer") await authorizeMember(c, rootThread, people);
   if (["edit", "delete", "state", "assign"].includes(data.action)) {
     await authorizeMember(c, target, people);
   }
-  if (["state", "assign"].includes(data.action) && (target !== item || kind !== "issues")) {
+  if (["state", "assign"].includes(data.action) && (target !== rootThread || kind !== "issues")) {
     deny(400);
   }
+
+  const ctx: MutationContext = {
+    c,
+    kind,
+    installationToken,
+    rootThread,
+    target,
+    data,
+    activePeople,
+  };
 
   switch (data.action) {
     case "comment":
       if (!creation) deny(400);
-      return c.json(
-        await createComment(c, creation.key, kind, app, item, target, data, activePeople),
-      );
+      return c.json(await createComment(ctx, creation.key));
     case "edit":
-      return c.json(await editPost(c, kind, app, item, target, data, activePeople));
+      return c.json(await editContribution(ctx));
     case "assign":
-      return c.json(await updateAssignments(c, item, activeMemberIds(people, data.assigned)));
+      return c.json(await updateAssignments(c, rootThread, activeMemberIds(people, data.assigned)));
     case "state":
       if (!data.state) deny(400);
-      await mutate(app, "updateIssue", { id: item.id, state: data.state });
+      await mutate(installationToken, "updateIssue", { id: rootThread.id, state: data.state });
+      await recordPortalAction(
+        c,
+        kind,
+        rootThread,
+        rootThread.id,
+        data.state === "CLOSED" ? "closed" : "reopened",
+      );
       await enqueueNotification(c.env, {
         kind,
-        number: item.number,
-        node: item.id,
+        number: rootThread.number,
+        node: rootThread.id,
         actor: c.var.member.id,
         reason: "state",
       });
-      return c.json({ id: item.id, number: item.number });
+      return c.json({ id: rootThread.id, number: rootThread.number });
     case "delete":
-      await deletePost(app, kind, item, target);
+      await deleteContribution(installationToken, kind, rootThread, target);
       return c.json({});
     case "answer":
-      if (!item.category?.isAnswerable || target === item) deny(400);
+      if (!rootThread.category?.isAnswerable || target === rootThread) deny(400);
       await mutate(
-        app,
+        installationToken,
         data.remove ? "unmarkDiscussionCommentAsAnswer" : "markDiscussionCommentAsAnswer",
         { id: target.id },
       );

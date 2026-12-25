@@ -30,12 +30,19 @@ function safe(name: string) {
 export function compose(input: string, people: Person[]) {
   const targets = new Set<string>();
   const body = prose(input, (s) =>
-    s.replace(/@\[([\w-]+)\]/g, (raw, id) => {
-      const p = people.find((person) => person.id === id);
-      if (!p) return raw;
-      targets.add(id);
-      return `＠${safe(p.name)}`;
-    }),
+    s
+      .replace(/@\[([\w-]+)\]/g, (raw, id) => {
+        const p = people.find((person) => person.id === id);
+        if (!p) return raw;
+        targets.add(id);
+        return `＠${safe(p.name)}`;
+      })
+      .replace(/(?<![\w@/\\])@([\w-]+)\b/g, (raw, login) => {
+        const p = people.find((person) => person.login?.toLowerCase() === login.toLowerCase());
+        if (!p) return raw;
+        targets.add(p.id);
+        return `＠${safe(p.name)}`;
+      }),
   );
   return { body, targets: [...targets] };
 }

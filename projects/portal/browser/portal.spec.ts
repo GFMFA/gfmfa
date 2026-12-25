@@ -232,7 +232,6 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
     await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/library-folder-1280.png` });
   }
 
-  // Trash and empty from Library trash -> Asset stays live in Assets and thread!
   await page.getByRole("button", { name: "Move to trash" }).click();
   await page.getByRole("button", { name: /^Trash/ }).click();
   page.once("dialog", (d) => d.accept());
@@ -241,18 +240,20 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
   await page.getByRole("button", { name: /^Assets/ }).click();
   await expect(page.locator("video")).toHaveCount(1);
 
+  await page.evaluate(() => {
+    location.hash = "issues/13";
+  });
+  await expect(page.locator("video")).toHaveCount(1);
+
+  await page.evaluate(() => {
+    location.hash = "files/00000000-0000-0000-0000-000000000000";
+  });
+  await expect(page.getByText("Folder not found")).toBeVisible();
+
   await page.getByRole("navigation").getByText("Members").click();
   await expect(page.getByText("Alex Example", { exact: false })).toBeVisible();
   if (process.env.PORTAL_TEST_OUTPUT) {
     await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/members-1280.png` });
-    await page.getByRole("button", { name: /Alex/ }).click();
-    await page.getByRole("button", { name: "Sign out" }).waitFor();
-    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/settings-1280.png` });
-    await page.getByRole("button", { name: "Sign out" }).click();
-    await page.getByLabel("Email", { exact: true }).waitFor();
-    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/login-1280.png` });
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/login-390.png` });
   }
 });
 

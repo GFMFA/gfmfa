@@ -64,7 +64,7 @@ async function applyConfirmed(e: Bindings, job: Confirmed) {
        WHERE actor=? AND request=? AND node=? AND applied=0
        ON CONFLICT(node) DO UPDATE SET
          author=coalesce(sidecars.author, excluded.author),
-         mentions=excluded.mentions`,
+         mentions=CASE WHEN sidecars.mentions_seq=0 THEN excluded.mentions ELSE sidecars.mentions END`,
     ).bind(job.kind, actor, JSON.stringify(receipt.mentions), ...key),
   ];
 
@@ -155,15 +155,37 @@ export async function repairConfirmed(e: Bindings, job: Job, token: string, root
   }
 }
 
-export async function enqueueNotification(e: Bindings, job: Job) {
-  const row = await e.DB.prepare("INSERT INTO outbox(payload) VALUES(?) RETURNING sequence")
-    .bind(JSON.stringify(job))
-    .first<{ sequence: number }>();
+export async function dispatchOutboxEntry(e: Bindings, sequence: number, job: Job) {
   try {
     await e.EVENTS.send(job);
-    if (row) {
-      await e.DB.prepare("DELETE FROM outbox WHERE sequence=?").bind(row.sequence).run();
-    }
+  } catch {
+    console.error({ event: "enqueue_failed", node: job.node });
+    return;
+  }
+  try {
+    await e.DB.prepare("DELETE FROM outbox WHERE sequence=?").bind(sequence).run();
+  } catch {
+    console.error({ event: "ack_failed", node: job.node });
+  }
+}
+
+// Never fail an already-confirmed GitHub write because of local outbox or Queue errors.
+export async function enqueueNotification(e: Bindings, job: Job) {
+  let sequence: number | undefined;
+  try {
+    const row = await e.DB.prepare("INSERT INTO outbox(payload) VALUES(?) RETURNING sequence")
+      .bind(JSON.stringify(job))
+      .first<{ sequence: number }>();
+    sequence = row?.sequence;
+  } catch {
+    console.error({ event: "outbox_failed", node: job.node });
+  }
+  if (sequence !== undefined) {
+    await dispatchOutboxEntry(e, sequence, job);
+    return;
+  }
+  try {
+    await e.EVENTS.send(job);
   } catch {
     console.error({ event: "enqueue_failed", node: job.node });
   }

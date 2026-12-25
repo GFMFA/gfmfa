@@ -4,11 +4,11 @@ Portal separates physical file bytes (stored flat inside one Google Drive root d
 
 ## Considered Options
 
-- **Mirrored Google Drive folder trees with automated full-repository garbage collection (superseded ADR-0003).** Mirroring Folders, file moves, and trash state into Google Drive required a nine-state recovery machine, Drive empty-folder sweeps, and a six-hour full-repository GitHub crawl to guess unreferenced files.
+- **Mirrored Google Drive folder trees with scheduled full-repository garbage collection (superseded ADR-0003).** Mirroring Folders, file moves, and trash state into Google Drive required a nine-state recovery machine, Drive empty-folder sweeps, and periodic full-repository GitHub crawls to infer unreferenced files.
 - **Store Folder placement and trash state directly on Assets.** Coupling Library state to Asset records makes routine Library cleanup risk breaking active threads and Member avatars.
 
 ## Consequences
 
 - Creating, renaming, moving, trashing, restoring, and emptying Library Entries execute as immediate D1 transactions with zero Google Drive mutations.
-- Scheduled maintenance removes only expired incomplete upload sessions past seven days (after checking `appProperties.portalId`) and converges interrupted explicit admin purges.
-- Cross-upload content-hash deduplication and domain-specific galleries can layer cleanly on top of immutable Assets later without changing Library semantics.
+- Scheduled maintenance removes only expired incomplete upload sessions past seven days (after checking `appProperties.portalId`) and converges interrupted explicit admin purges forward to `purged`.
+- Keeping Asset identity separate from Library placement allows additional reuse views (such as avatars and inline thread links) to reference the same Asset without copying bytes.

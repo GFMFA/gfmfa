@@ -4,12 +4,15 @@ type Metadata = {
   appProperties: Record<string, string>;
   mimeType?: string;
 };
-type FileData = Metadata & { id: string; trashed: boolean };
+type FileData = Metadata & { id: string; trashed: boolean; data: Uint8Array };
 
 // Flat Drive v3 byte store contract: resumable chunks, appProperties lookup, Range stream, DELETE -> 404.
 export function driveFake(committed: () => void) {
   const files = new Map<string, FileData>();
-  const sessions = new Map<string, { meta: Metadata; offset: number; size: number }>();
+  const sessions = new Map<
+    string,
+    { meta: Metadata; offset: number; size: number; data: Uint8Array }
+  >();
   const writes: string[] = [];
   const lookups: string[] = [];
   const controls = {
@@ -19,9 +22,9 @@ export function driveFake(committed: () => void) {
     before: undefined as undefined | (() => Promise<void>),
   };
 
-  function create(meta: Metadata) {
+  function create(meta: Metadata, data: Uint8Array) {
     const id = crypto.randomUUID();
-    files.set(id, { ...meta, id, trashed: false });
+    files.set(id, { ...meta, id, trashed: false, data });
     return Response.json({ id });
   }
 
@@ -57,7 +60,7 @@ export function driveFake(committed: () => void) {
 
   async function applyChunk(
     url: string,
-    session: { meta: Metadata; offset: number; size: number },
+    session: { meta: Metadata; offset: number; size: number; data: Uint8Array },
     match: RegExpExecArray,
     init: RequestInit,
   ) {
@@ -65,12 +68,13 @@ export function driveFake(committed: () => void) {
     if (session.offset !== from || session.size !== size || to >= size) {
       return new Response(null, { status: 400 });
     }
-    const bytes = await new Response(init.body).arrayBuffer();
+    const bytes = new Uint8Array(await new Response(init.body).arrayBuffer());
     if (bytes.byteLength !== to - from + 1) throw Error("Chunk length mismatch");
+    session.data.set(bytes, from);
     session.offset = to + 1;
     if (session.offset === size) {
       sessions.delete(url);
-      return complete(create(session.meta));
+      return complete(create(session.meta, session.data));
     }
     if (controls.interruptChunk) {
       controls.interruptChunk = false;
@@ -89,13 +93,15 @@ export function driveFake(committed: () => void) {
     if (method === "POST" && q.get("uploadType") === "resumable") {
       const location =
         "https://www.googleapis.com/upload/drive/v3/files?upload_id=" + crypto.randomUUID();
+      const size = Number(headers.get("X-Upload-Content-Length"));
       sessions.set(location, {
         meta: {
           ...JSON.parse(String(init.body)),
           mimeType: headers.get("X-Upload-Content-Type") ?? undefined,
         },
-        size: Number(headers.get("X-Upload-Content-Length")),
+        size,
         offset: 0,
+        data: new Uint8Array(size),
       });
       return new Response(null, { headers: { location } });
     }
@@ -151,15 +157,22 @@ export function driveFake(committed: () => void) {
     }
     if (method !== "GET") throw Error("Unexpected Drive resource mutation: " + method);
     if (q.get("alt") === "media") {
-      if (headers.get("Range") === "bytes=1-2") {
-        return new Response("bc", {
+      const range = /^bytes=(\d+)-(\d+)$/.exec(headers.get("Range") ?? "");
+      if (range) {
+        const start = Number(range[1]);
+        const end = Math.min(Number(range[2]), file.data.byteLength - 1);
+        const slice = file.data.slice(start, end + 1);
+        return new Response(slice, {
           status: 206,
-          headers: { "Content-Range": "bytes 1-2/262145" },
+          headers: {
+            "Content-Range": `bytes ${start}-${end}/${file.data.byteLength}`,
+            "Content-Length": String(slice.byteLength),
+          },
         });
       }
-      return new Response("abc", {
+      return new Response(new Uint8Array(file.data), {
         status: 200,
-        headers: { "Content-Length": "3" },
+        headers: { "Content-Length": String(file.data.byteLength) },
       });
     }
     const fields = q.get("fields")?.split(",") ?? [];

@@ -1,4 +1,4 @@
-import { type Bindings, type C, deny, id, now, sql } from "./core.ts";
+import { type Bindings, type C, deny, id, now, sql, streamMediaResponse } from "./core.ts";
 import {
   checkDriveFileExists,
   DriveRejectedError,
@@ -7,7 +7,6 @@ import {
   locateAsset,
   startResumableUpload,
   streamDriveFile,
-  streamResponse,
 } from "./drive.ts";
 
 export type AssetRecord = {
@@ -51,8 +50,8 @@ function purgeStatements(e: Bindings, assetId: string, ticket: string) {
   ];
 }
 
-// A confirmed Drive write already has a durable intent. Leave D1 failures for reconciliation.
-async function commitSoftly(
+// A confirmed Drive write already has a durable intent; defer D1 failures to scheduled recovery.
+async function commitOrDeferRecovery(
   runWork: () => Promise<unknown>,
   key: string,
   unlock?: D1PreparedStatement,
@@ -177,7 +176,7 @@ export async function transferChunk(c: C, assetId: string, probe: boolean) {
   if (file.status === "finalizing") {
     const driveId = await locateAsset(c.env, file.id, c.env.DRIVE_ROOT);
     if (driveId) {
-      await commitSoftly(
+      await commitOrDeferRecovery(
         () => activateStatement(c.env, file.id, file.ticket, driveId).run(),
         file.id,
       );
@@ -207,7 +206,7 @@ export async function transferChunk(c: C, assetId: string, probe: boolean) {
   const unlock = sql(c, "UPDATE assets SET ticket=NULL WHERE id=? AND ticket=?", assetId, ticket);
   try {
     const { offset, save } = await sendChunk(c, file, ticket, probe, range);
-    await commitSoftly(() => save.run(), file.id, unlock);
+    await commitOrDeferRecovery(() => save.run(), file.id, unlock);
     return offset === file.size ? done : { offset };
   } catch (error) {
     await unlock.run();
@@ -224,7 +223,7 @@ export async function streamAsset(c: C, assetId: string) {
   if (!file?.drive) deny(404);
   try {
     const r = await streamDriveFile(c.env, file.drive, c.req.header("Range"));
-    return streamResponse(r, file.mime, file.name, c.req.query("download") !== undefined);
+    return streamMediaResponse(r, file.mime, file.name, c.req.query("download") !== undefined);
   } catch (error) {
     rethrowDriveError(error);
   }
@@ -250,19 +249,23 @@ export async function purgeAsset(c: C, assetId: string) {
   ).run();
   if (!claim.meta.changes) deny(409);
 
-  const rollback = sql(
-    c,
-    "UPDATE assets SET status='active',claimed=NULL,ticket=NULL WHERE id=? AND ticket=?",
-    assetId,
-    ticket,
-  );
   try {
     await deleteDriveFile(c.env, file.drive);
   } catch (error) {
-    if (error instanceof DriveRejectedError) await rollback.run();
+    if (error instanceof DriveRejectedError) {
+      await sql(
+        c,
+        "UPDATE assets SET status='active',claimed=NULL,ticket=NULL WHERE id=? AND ticket=?",
+        assetId,
+        ticket,
+      ).run();
+    }
     rethrowDriveError(error);
   }
-  await commitSoftly(() => c.env.DB.batch(purgeStatements(c.env, assetId, ticket)), assetId);
+  await commitOrDeferRecovery(
+    () => c.env.DB.batch(purgeStatements(c.env, assetId, ticket)),
+    assetId,
+  );
 }
 
 export async function reconcileStorage(e: Bindings) {
@@ -276,6 +279,7 @@ export async function reconcileStorage(e: Bindings) {
     }
   }
 
+  // Converge interrupted explicit admin purges forward: retry idempotent DELETE until 404 confirms removal.
   const stalePurges = await e.DB.prepare(
     `UPDATE assets SET attempted=(SELECT coalesce(max(attempted),0)+1 FROM assets)
      WHERE id IN (SELECT id FROM assets WHERE status='purging' AND claimed<? ORDER BY attempted,claimed,id LIMIT 50)
@@ -286,16 +290,11 @@ export async function reconcileStorage(e: Bindings) {
 
   for (const file of stalePurges.results) {
     await attempt(file.id, async () => {
-      const exists = await checkDriveFileExists(e, file.drive);
-      if (!exists) {
-        await e.DB.batch(purgeStatements(e, file.id, file.ticket));
-      } else {
-        await e.DB.prepare(
-          "UPDATE assets SET status='active',claimed=NULL,ticket=NULL WHERE id=? AND ticket=?",
-        )
-          .bind(file.id, file.ticket)
-          .run();
+      await deleteDriveFile(e, file.drive);
+      if (await checkDriveFileExists(e, file.drive)) {
+        throw Error("Drive object survived purge retry");
       }
+      await e.DB.batch(purgeStatements(e, file.id, file.ticket));
     });
   }
 

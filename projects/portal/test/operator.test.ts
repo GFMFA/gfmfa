@@ -67,6 +67,10 @@ test("only the fifteen core fields identify a deployment and its RSA key", () =>
     () => prepare(JSON.stringify({ ...core, ORIGIN: "http://private.portal.example" })),
     /PORTAL_CONFIG:.*ORIGIN/,
   );
+  assert.throws(
+    () => prepare(JSON.stringify({ ...core, FROM: "not-an-email" })),
+    /PORTAL_CONFIG:.*FROM/,
+  );
 });
 
 const defaults = { LOCALE: "{}", MAX_BYTES: "5368709120" };

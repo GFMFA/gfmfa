@@ -18,7 +18,7 @@ const core = z.strictObject({
     const url = URL.parse(v);
     return url?.protocol === "https:" && !url.port && url.origin === v;
   }),
-  FROM: z.email().refine((v) => v.split("@")[1].split(".").length >= 3),
+  FROM: z.email().refine((v) => (v.split("@")[1]?.split(".").length ?? 0) >= 3),
   SENDER: value,
   OWNER: z.email().toLowerCase(),
   DRIVE_CLIENT: value,

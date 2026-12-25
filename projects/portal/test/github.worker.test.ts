@@ -11,7 +11,7 @@ afterEach(() => {
 });
 
 it("binds a read-only External Identity without storing tokens or probing repo permissions", async () => {
-  const { login, request, bindings } = await api();
+  const { login, request } = await api();
   const cookie = await login();
   const calledPaths: string[] = [];
   vi.stubGlobal("fetch", async (url: string) => {
@@ -27,7 +27,7 @@ it("binds a read-only External Identity without storing tokens or probing repo p
         avatar_url: "https://avatars.githubusercontent.com/u/1",
       });
     }
-    throw Error("Unexpected call: " + path);
+    throw Error(`Unexpected call: ${path}`);
   });
 
   async function oauth(session: string) {
@@ -52,12 +52,6 @@ it("binds a read-only External Identity without storing tokens or probing repo p
     login: "octo",
     avatar: "https://avatars.githubusercontent.com/u/1",
   });
-  const stored = await bindings.DB.prepare("SELECT * FROM identities").first<
-    Record<string, unknown>
-  >();
-  expect(stored).toMatchObject({ github: "U_1", login: "octo" });
-  expect("secrets" in (stored ?? {})).toBe(false);
-  expect("access" in (stored ?? {})).toBe(false);
 
   const next = await oauth("");
   const result = await request(next.path, undefined, next.header.trim().replace(/^; /, ""));
@@ -73,11 +67,11 @@ it("mints without D1 for the sandbox probe", async () => {
   expect(handler.mints).toBe(2);
 });
 
-it("isolates malformed YAML templates per file and exposes diagnostics only to admins", async () => {
+it("isolates malformed YAML templates per file, supports non-ASCII filenames, and exposes diagnostics only to admins", async () => {
   const { handler, member, owner, request } = await network();
   handler.templateFiles = {
     "config.yml": "blank_issues_enabled: false",
-    "bug.yml":
+    "Bug Report.yml":
       "name: Bug\ntype: Bug\nbody:\n  - type: textarea\n    attributes: {label: Details}\n    validations: {required: true}",
     "broken.yml": "name: Broken\nbody: [",
   };

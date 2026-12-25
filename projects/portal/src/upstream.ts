@@ -15,20 +15,20 @@ export type Page<T> = {
   pageInfo: { hasNextPage: boolean; endCursor: string | null };
   totalCount: number;
 };
-export type Post = {
+export type Contribution = {
   id: string;
   body: string;
   author: { id?: string; login: string } | null;
   url: string;
   updatedAt: string;
   bodyHTML: string;
-  replies?: Page<Post>;
+  replies?: Page<Contribution>;
   isAnswer?: boolean;
 };
-export type Root = Post & {
+export type RootThread = Contribution & {
   title: string;
   number: number;
-  comments: Page<Post>;
+  comments: Page<Contribution>;
   poll?: {
     question: string;
     options: Page<{ id: string; option: string; totalVoteCount: number }>;
@@ -81,9 +81,9 @@ export async function templateFiles(e: Pick<Bindings, "REPO">, token: string) {
   const entries = await index.json<{ name: string; type: string }[]>();
   return Promise.all(
     entries
-      .filter((f) => f.type === "file" && /^[\w.-]+\.ya?ml$/i.test(f.name))
+      .filter((f) => f.type === "file" && /\.ya?ml$/i.test(f.name))
       .map(async (f) => {
-        const r = await github(`${base}/${f.name}`, token, {
+        const r = await github(`${base}/${encodeURIComponent(f.name)}`, token, {
           headers: { Accept: "application/vnd.github.raw+json" },
         });
         if (!r.ok) deny(502);
@@ -114,29 +114,29 @@ function summary(kind: Kind) {
 
 export async function thread(e: Bindings, token: string, kind: Kind, number: number) {
   const field = kind === "issues" ? "issue" : "discussion";
-  const post = `${common} bodyHTML`;
+  const contribution = `${common} bodyHTML`;
   const comment =
     kind === "issues"
-      ? post
-      : `${post} isAnswer replies(first:100){${page} nodes{${post} isAnswer}}`;
+      ? contribution
+      : `${contribution} isAnswer replies(first:100){${page} nodes{${contribution} isAnswer}}`;
   const query = `${field}(number:$number){${summary(kind)} bodyHTML comments(first:50,after:$cursor){${page} nodes{${comment}}}}`;
   let cursor: string | null = null;
-  const comments: Post[] = [];
+  const comments: Contribution[] = [];
   for (;;) {
-    const data: Record<string, Root> = await repository(
+    const data: Record<string, RootThread> = await repository(
       e,
       token,
       query,
       ",$number:Int!,$cursor:String",
       { number, cursor },
     );
-    const item: Root = data[field];
-    if (!item) return null;
-    for (const entry of item.comments.nodes) {
+    const rootThread: RootThread = data[field];
+    if (!rootThread) return null;
+    for (const entry of rootThread.comments.nodes) {
       const replies = entry.replies;
       while (replies?.pageInfo.hasNextPage) {
-        const replyQuery = `query($id:ID!,$after:String!){node(id:$id){... on DiscussionComment{replies(first:100,after:$after){${page} nodes{${post} isAnswer}}}}}`;
-        const more = await graph<{ node: { replies: Page<Post> } }>(token, replyQuery, {
+        const replyQuery = `query($id:ID!,$after:String!){node(id:$id){... on DiscussionComment{replies(first:100,after:$after){${page} nodes{${contribution} isAnswer}}}}}`;
+        const more = await graph<{ node: { replies: Page<Contribution> } }>(token, replyQuery, {
           id: entry.id,
           after: replies.pageInfo.endCursor,
         });
@@ -147,20 +147,25 @@ export async function thread(e: Bindings, token: string, kind: Kind, number: num
       if (replies && replies.nodes.length !== replies.totalCount) deny(502);
       comments.push(entry);
     }
-    if (!item.comments.pageInfo.hasNextPage) {
-      return { ...item, comments: { ...item.comments, nodes: comments } };
+    if (!rootThread.comments.pageInfo.hasNextPage) {
+      return { ...rootThread, comments: { ...rootThread.comments, nodes: comments } };
     }
-    cursor = item.comments.pageInfo.endCursor;
+    cursor = rootThread.comments.pageInfo.endCursor;
   }
 }
 
 export async function list(e: Bindings, token: string, kind: Kind, cursor: string | null) {
   const query = `${kind}(first:30,after:$cursor,orderBy:{field:UPDATED_AT,direction:DESC}){${page} nodes{${summary(kind)} comments{totalCount}}}`;
   return (
-    await repository<Record<string, Page<Root>>>(e, token, query, ",$cursor:String", { cursor })
+    await repository<Record<string, Page<RootThread>>>(e, token, query, ",$cursor:String", {
+      cursor,
+    })
   )[kind];
 }
 
-export function flattenPosts(item: Root): Post[] {
-  return [item, ...item.comments.nodes.flatMap((p) => [p, ...(p.replies?.nodes ?? [])])];
+export function flattenContributions(rootThread: RootThread): Contribution[] {
+  return [
+    rootThread,
+    ...rootThread.comments.nodes.flatMap((p) => [p, ...(p.replies?.nodes ?? [])]),
+  ];
 }

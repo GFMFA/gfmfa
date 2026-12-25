@@ -172,33 +172,47 @@ people.post("/groups/:id/roster", async (c) => {
   const { member, rank } = z
     .object({ member: z.uuid(), rank: z.enum(["member", "lead", "remove"]) })
     .parse(await c.req.json());
-  if (c.var.member.role !== "admin") {
-    if (
-      rank === "lead" ||
-      !(await sql(
-        c,
-        `SELECT 1 FROM roster
-         WHERE group_id=? AND rank='lead' AND member=?
-           AND NOT EXISTS(SELECT 1 FROM roster WHERE group_id=? AND member=? AND rank='lead')`,
-        group_id,
-        c.var.member.id,
-        group_id,
-        member,
-      ).first())
-    ) {
-      deny();
-    }
-  }
+  const isAdmin = c.var.member.role === "admin";
+  if (!isAdmin && rank === "lead") deny();
+  const leadGuard =
+    "EXISTS(SELECT 1 FROM roster WHERE group_id=? AND rank='lead' AND member=?) AND NOT EXISTS(SELECT 1 FROM roster WHERE group_id=? AND member=? AND rank='lead')";
+
   if (rank === "remove") {
-    await sql(c, "DELETE FROM roster WHERE group_id=? AND member=?", group_id, member).run();
+    const result = isAdmin
+      ? await sql(c, "DELETE FROM roster WHERE group_id=? AND member=?", group_id, member).run()
+      : await sql(
+          c,
+          `DELETE FROM roster WHERE group_id=? AND member=? AND ${leadGuard}`,
+          group_id,
+          member,
+          group_id,
+          c.var.member.id,
+          group_id,
+          member,
+        ).run();
+    if (!isAdmin && !result.meta.changes) deny();
   } else {
-    await sql(
-      c,
-      "INSERT OR REPLACE INTO roster SELECT ?,id,? FROM members WHERE id=? AND status='active'",
-      group_id,
-      rank,
-      member,
-    ).run();
+    const result = isAdmin
+      ? await sql(
+          c,
+          "INSERT OR REPLACE INTO roster SELECT ?,id,? FROM members WHERE id=? AND status='active'",
+          group_id,
+          rank,
+          member,
+        ).run()
+      : await sql(
+          c,
+          `INSERT OR REPLACE INTO roster
+           SELECT ?,id,? FROM members WHERE id=? AND status='active' AND ${leadGuard}`,
+          group_id,
+          rank,
+          member,
+          group_id,
+          c.var.member.id,
+          group_id,
+          member,
+        ).run();
+    if (!isAdmin && !result.meta.changes) deny();
   }
   return c.json({});
 });

@@ -23,18 +23,15 @@ it("keeps the Drive session private, stores flat in DRIVE_ROOT and serves Range 
 });
 
 it("decouples Library Entries from immutable Assets so Library trash and purge never harm inline Assets or avatars", async () => {
-  const { upload, request, raw, member, owner, drive } = await storage();
+  const { upload, request, raw, member, owner, drive, writes } = await storage();
   const assetId = await upload({ name: "hero.png", mime: "image/png" });
   expect((await request("/avatar", { id: assetId }, member)).status).toBe(200);
 
-  // Admin creates a Folder (pure D1, zero Drive calls).
-  const beforeDriveFiles = drive.files.size;
+  const driveWriteCount = writes.length;
   const { id: folderId } = await (await request("/folders", { name: "Brand" }, owner)).json<{
     id: string;
   }>();
-  expect(drive.files.size).toBe(beforeDriveFiles);
 
-  // Member catalogs the same Asset into root and moves/renames instantaneously in D1.
   const { id: entryId } = await (
     await request("/library/entries", { assetId, folderId: "root", name: "Banner v1" }, member)
   ).json<{ id: string }>();
@@ -42,34 +39,37 @@ it("decouples Library Entries from immutable Assets so Library trash and purge n
     (await request(`/library/entries/${entryId}`, { name: "Banner Final", folderId }, owner))
       .status,
   ).toBe(200);
+  expect(await (await request("/files", undefined, member)).json()).toMatchObject({
+    entries: [{ id: entryId, name: "Banner Final", folder_id: folderId, trashed_at: null }],
+  });
 
-  // Move Library Entry to Library trash -> Asset stays live and readable!
   expect((await request(`/library/entries/${entryId}`, { trash: true }, member)).status).toBe(200);
   expect((await raw(`/assets/${assetId}`, { range: "bytes=1-2" })).status).toBe(206);
 
-  // Restore Library Entry -> back in Folder.
   expect((await request(`/library/entries/${entryId}`, { restore: true }, member)).status).toBe(
     200,
   );
-  // Trash again and purge Library Entry -> ONLY the catalog link disappears; Drive bytes & Asset stay live!
+  expect(await (await request("/files", undefined, member)).json()).toMatchObject({
+    entries: [{ id: entryId, folder_id: folderId, trashed_at: null }],
+  });
+
   expect((await request(`/library/entries/${entryId}`, { trash: true }, member)).status).toBe(200);
   expect((await request(`/library/entries/${entryId}`, { purge: true }, member)).status).toBe(200);
+  expect(writes.length).toBe(driveWriteCount);
   expect((await raw(`/assets/${assetId}`, { range: "bytes=1-2" })).status).toBe(206);
   expect(drive.files.size).toBe(1);
-  expect((await request("/me", undefined, member)).json()).resolves.toMatchObject({
+  expect(await (await request("/me", undefined, member)).json()).toMatchObject({
     avatar: assetId,
   });
 
-  // Non-admin cannot physically destroy the Asset.
   expect((await request(`/assets/${assetId}/purge`, {}, member)).status).toBe(403);
-  // Explicit admin physical destruction removes Drive bytes, Asset availability, and avatar reference.
   expect((await request(`/assets/${assetId}/purge`, {}, owner)).status).toBe(200);
   expect(drive.files.size).toBe(0);
   expect((await request(`/assets/${assetId}`, undefined, owner)).status).toBe(404);
   expect(await (await request("/me", undefined, member)).json()).toMatchObject({ avatar: null });
 });
 
-it("enforces Group Lead authority on Group-owned Folders and Library Entries", async () => {
+it("enforces Group Lead authority strictly on subfolders under Group-owned Folders and Library Entries", async () => {
   const { upload, request, member, owner, login } = await storage();
   const { id: groupId } = await (await request("/groups", { name: "Art" }, owner)).json<{
     id: string;
@@ -86,7 +86,6 @@ it("enforces Group Lead authority on Group-owned Folders and Library Entries", a
   }>();
   const outsider = await login("outsider@example.test", token);
 
-  // Only admin can create top-level Folders.
   expect((await request("/folders", { name: "Top", parent: "root" }, member)).status).toBe(403);
   const { id: artFolder } = await (
     await request("/folders", { name: "Art Files", parent: "root", group: groupId }, owner)
@@ -95,14 +94,16 @@ it("enforces Group Lead authority on Group-owned Folders and Library Entries", a
     await request("/folders", { name: "Ops Files", parent: "root", group: otherGroupId }, owner)
   ).json<{ id: string }>();
 
-  // Group Lead can create a subfolder under their Group's Folder (inheriting Group ownership), not under another Group's Folder.
+  expect((await request(`/folders/${artFolder}`, { name: "Renamed" }, member)).status).toBe(403);
+  expect((await request(`/folders/${artFolder}/delete`, {}, member)).status).toBe(403);
   expect((await request("/folders", { name: "Bad", parent: opsFolder }, member)).status).toBe(403);
+
   const subRes = await request("/folders", { name: "Sketches", parent: artFolder }, member);
   expect(subRes.status).toBe(200);
   const { id: subFolder } = await subRes.json<{ id: string }>();
+  expect((await request(`/folders/${subFolder}`, { name: "Roughs" }, member)).status).toBe(200);
 
   const assetId = await upload({ name: "draft.png", mime: "image/png" }, outsider);
-  // Outsider cannot catalog into Group-owned Folder, but Group Lead can.
   expect(
     (await request("/library/entries", { assetId, folderId: subFolder }, outsider)).status,
   ).toBe(403);
@@ -110,11 +111,9 @@ it("enforces Group Lead authority on Group-owned Folders and Library Entries", a
     await request("/library/entries", { assetId, folderId: subFolder }, member)
   ).json<{ id: string }>();
 
-  // Outsider cannot modify or trash the Group Lead's entry; Group Lead can trash & purge it, then delete empty subfolder.
   expect((await request(`/library/entries/${entryId}`, { trash: true }, outsider)).status).toBe(
     403,
   );
-  // Non-empty folder cannot be deleted.
   expect((await request(`/folders/${subFolder}/delete`, {}, member)).status).toBe(409);
   expect((await request(`/library/entries/${entryId}`, { trash: true }, member)).status).toBe(200);
   expect((await request(`/library/entries/${entryId}`, { purge: true }, member)).status).toBe(200);

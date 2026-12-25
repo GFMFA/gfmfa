@@ -1,9 +1,8 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { deny, type Portal } from "./core.ts";
-import { streamResponse } from "./drive.ts";
+import { deny, type Portal, streamMediaResponse } from "./core.ts";
 import { installation } from "./github.ts";
-import { flattenPosts, thread } from "./upstream.ts";
+import { flattenContributions, thread } from "./upstream.ts";
 
 export async function signed(html: string) {
   const links: string[] = [];
@@ -42,14 +41,19 @@ attachments.get("/attachments/:kind/:number/:node/:index", async (c) => {
   for (let attempt = 0; attempt < 2; attempt++) {
     const item = await thread(c.env, token, kind, number);
     if (!item) deny(404);
-    const post = flattenPosts(item).find((p) => p.id === node);
-    if (!post) deny(404);
-    const url = (await signed(post.bodyHTML))[index];
+    const contribution = flattenContributions(item).find((p) => p.id === node);
+    if (!contribution) deny(404);
+    const url = (await signed(contribution.bodyHTML))[index];
     if (!url) deny(404);
     const range = c.req.header("Range");
     const result = await fetch(url, { redirect: "manual", headers: range ? { Range: range } : {} });
     if (result.ok || result.status === 416) {
-      return streamResponse(result, result.headers.get("content-type") ?? "", "attachment", false);
+      return streamMediaResponse(
+        result,
+        result.headers.get("content-type") ?? "",
+        "attachment",
+        false,
+      );
     }
     if (![401, 403, 404].includes(result.status)) break;
   }

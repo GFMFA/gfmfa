@@ -15,11 +15,13 @@ import {
   useData,
 } from "./shared.tsx";
 
-type FolderItem = {
+export type FolderItem = {
   id: string;
   name: string;
   parent: string | null;
   owner_group_id: string | null;
+  canWrite: number;
+  canManage: number;
 };
 
 type LibraryEntry = {
@@ -34,6 +36,7 @@ type LibraryEntry = {
   size: number;
   asset_name: string;
   owner_group_id: string | null;
+  canManage: number;
 };
 
 type AssetItem = {
@@ -205,7 +208,19 @@ export function Editor({
   );
 }
 
-export function Media({ src, name, mime }: { src: string; name: string; mime?: string }) {
+export function Media({
+  src,
+  name,
+  mime,
+  assetId,
+  writableFolders,
+}: {
+  src: string;
+  name: string;
+  mime?: string;
+  assetId?: string;
+  writableFolders?: FolderItem[];
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [type, set] = useState(mime ?? "");
   return (
@@ -248,10 +263,32 @@ export function Media({ src, name, mime }: { src: string; name: string; mime?: s
         </video>
       )}
       {type === "application/pdf" && <iframe title={name} src={src} />}
-      <a className="preview-link" href={`${src}?download`} download={name}>
-        <Download size={15} />
-        {name}
-      </a>
+      <div className="row" style={{ margin: 0 }}>
+        <a className="preview-link" href={`${src}?download`} download={name}>
+          <Download size={15} />
+          {name}
+        </a>
+        {assetId && writableFolders && writableFolders.length > 0 && (
+          <select
+            aria-label={t("Catalog to folder")}
+            value=""
+            onChange={(e) => {
+              const folderId = e.target.value;
+              if (!folderId) return;
+              run(async () => {
+                await api("/library/entries", { assetId, folderId, name });
+              });
+            }}
+          >
+            <option value="">{t("Catalog to folder")}</option>
+            {writableFolders.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.id === "root" ? t("Library") : f.name}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
     </span>
   );
 }
@@ -359,6 +396,247 @@ function EntryRow({
   );
 }
 
+function TrashView({ entries }: { entries: LibraryEntry[] }) {
+  if (!entries.length) {
+    return (
+      <div className="sheet">
+        <p className="empty-state">{t("Trash is empty")}</p>
+      </div>
+    );
+  }
+  return (
+    <div className="sheet">
+      {entries.map((entry) => (
+        <article className="entry-card" key={entry.id}>
+          <strong>{entry.name}</strong>
+          <div className="row">
+            <span className="meta tabular">{formatBytes(entry.size)}</span>
+            <button
+              type="button"
+              onClick={() =>
+                run(async () => {
+                  await api(`/library/entries/${entry.id}`, { restore: true });
+                  refresh();
+                })
+              }
+            >
+              <RotateCcw size={15} />
+              {t("Restore")}
+            </button>
+            <button
+              type="button"
+              className="danger"
+              onClick={() => {
+                if (
+                  confirm(
+                    t(
+                      "Remove this entry from library trash? The underlying asset remains available in threads and avatars.",
+                    ),
+                  )
+                ) {
+                  run(async () => {
+                    await api(`/library/entries/${entry.id}`, { purge: true });
+                    refresh();
+                  });
+                }
+              }}
+            >
+              {t("Empty from trash")}
+            </button>
+          </div>
+        </article>
+      ))}
+    </div>
+  );
+}
+
+function AssetsView({
+  assets,
+  writableFolders,
+  isAdmin,
+}: {
+  assets: AssetItem[];
+  writableFolders: FolderItem[];
+  isAdmin: boolean;
+}) {
+  if (!assets.length) {
+    return (
+      <div className="sheet">
+        <p className="empty-state">{t("No assets yet")}</p>
+      </div>
+    );
+  }
+  return (
+    <div className="sheet">
+      {assets.map((asset) => (
+        <article className="entry-card" key={asset.id}>
+          <Media src={`/assets/${asset.id}`} name={asset.name} mime={asset.mime} />
+          <div className="row">
+            <span className="meta tabular">{formatBytes(asset.size)}</span>
+            <select
+              aria-label={t("Catalog to folder")}
+              value=""
+              onChange={(e) => {
+                const folderId = e.target.value;
+                if (!folderId) return;
+                run(async () => {
+                  await api("/library/entries", {
+                    assetId: asset.id,
+                    folderId,
+                    name: asset.name,
+                  });
+                  refresh();
+                });
+              }}
+            >
+              <option value="">{t("Catalog to folder")}</option>
+              {writableFolders.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.id === "root" ? t("Library") : f.name}
+                </option>
+              ))}
+            </select>
+            {isAdmin && asset.status === "active" && (
+              <button
+                type="button"
+                className="danger"
+                onClick={() => {
+                  if (
+                    confirm(
+                      t(
+                        "Destroy this asset permanently? All stored bytes and library links will be removed.",
+                      ),
+                    )
+                  ) {
+                    run(async () => {
+                      await api(`/assets/${asset.id}/purge`, {});
+                      refresh();
+                    });
+                  }
+                }}
+              >
+                {t("Destroy asset")}
+              </button>
+            )}
+          </div>
+        </article>
+      ))}
+    </div>
+  );
+}
+
+function LibraryView({
+  lib,
+  dir,
+  activeFolder,
+  writableFolders,
+  isAdmin,
+  canCreateSubfolder,
+}: {
+  lib: LibraryPayload;
+  dir: Directory;
+  activeFolder: FolderItem;
+  writableFolders: FolderItem[];
+  isAdmin: boolean;
+  canCreateSubfolder: boolean;
+}) {
+  const folderEntries = lib.entries.filter(
+    (e) => e.trashed_at === null && e.folder_id === activeFolder.id,
+  );
+  const childFolders = lib.folders.filter((f) => f.parent === activeFolder.id);
+  return (
+    <div className="library-shell">
+      <aside className="library-sidebar">
+        <h3>{t("Folder")}</h3>
+        <div className="folder-tree">
+          <FolderTree folders={lib.folders} parentId={null} activeId={activeFolder.id} depth={0} />
+        </div>
+        {canCreateSubfolder && (
+          <details>
+            <summary>{t("New folder")}</summary>
+            <Form
+              submit={async (f, requestId) => {
+                const result = await api<{ id: string }>("/folders", {
+                  requestId,
+                  name: f.get("name"),
+                  parent: activeFolder.id,
+                  group: isAdmin ? f.get("group") || null : activeFolder.owner_group_id,
+                });
+                go(`files/${result.id}`);
+              }}
+            >
+              <Field label="Name" name="name" required />
+              {isAdmin && (
+                <label>
+                  {t("Groups")}
+                  <select name="group" defaultValue={activeFolder.owner_group_id ?? ""}>
+                    <option value="">{t("No group")}</option>
+                    {dir.groups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <button className="primary" type="submit">
+                {t("Create")}
+              </button>
+            </Form>
+          </details>
+        )}
+      </aside>
+
+      <section className="library-main">
+        <div className="row" style={{ marginTop: 0 }}>
+          <h2>{activeFolder.id === "root" ? t("Library") : activeFolder.name}</h2>
+          {activeFolder.parent && (
+            <a
+              className="meta"
+              href={activeFolder.parent === "root" ? "#files" : `#files/${activeFolder.parent}`}
+            >
+              {t("Folder")} ↑
+            </a>
+          )}
+          {!!activeFolder.canManage && (
+            <button
+              type="button"
+              onClick={() =>
+                run(async () => {
+                  await api(`/folders/${activeFolder.id}/delete`, {});
+                  go(activeFolder.parent === "root" ? "files" : `files/${activeFolder.parent}`);
+                })
+              }
+            >
+              {t("Delete folder")}
+            </button>
+          )}
+        </div>
+
+        <div className="sheet">
+          {childFolders.map((f) => (
+            <a className="entry" key={f.id} href={`#files/${f.id}`}>
+              <Folder size={18} />
+              <span className="entry-title">{f.name}</span>
+            </a>
+          ))}
+          {folderEntries.map((entry) => (
+            <EntryRow
+              key={entry.id}
+              entry={entry}
+              folders={writableFolders}
+              canManage={!!entry.canManage}
+            />
+          ))}
+          {!childFolders.length && !folderEntries.length && (
+            <p className="empty-state">{t("No entries in this folder")}</p>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
 export function Files({ me, folder }: { me: Person; folder?: string }) {
   const lib = useData<LibraryPayload>("/files");
   const dir = useData<Directory>("/members");
@@ -371,30 +649,39 @@ export function Files({ me, folder }: { me: Person; folder?: string }) {
     dir.roster.filter((r) => r.member === me.id && r.rank === "lead").map((r) => r.group_id),
   );
   const currentId = section === "library" && folder ? folder : "root";
-  const current = lib.folders.find((f) => f.id === currentId) ?? lib.folders[0];
-  const canCreateSubfolder =
-    isAdmin || (!!current?.owner_group_id && ledGroups.has(current.owner_group_id));
-  const canWriteCurrent =
-    isAdmin || !current?.owner_group_id || ledGroups.has(current.owner_group_id);
-  const canManageEntry = (e: LibraryEntry) =>
-    isAdmin || e.creator === me.id || (!!e.owner_group_id && ledGroups.has(e.owner_group_id));
+  const current = lib.folders.find((f) => f.id === currentId);
+  if (section === "library" && !current) {
+    return (
+      <>
+        <Heading label="Library" />
+        <div className="sheet">
+          <div className="empty-state">
+            <p role="status">{t("Folder not found")}</p>
+            <p style={{ marginTop: 12 }}>
+              <a href="#files">{t("Library")}</a>
+            </p>
+          </div>
+        </div>
+      </>
+    );
+  }
 
-  const folderEntries = lib.entries.filter(
-    (e) => e.trashed_at === null && e.folder_id === current.id,
-  );
+  const activeFolder = current ?? lib.folders.find((f) => f.id === "root");
+  const writableFolders = lib.folders.filter((f) => !!f.canWrite);
+  const canCreateSubfolder =
+    isAdmin || (!!activeFolder?.owner_group_id && ledGroups.has(activeFolder.owner_group_id));
   const trashedEntries = lib.entries.filter((e) => e.trashed_at !== null);
-  const childFolders = lib.folders.filter((f) => f.parent === current.id);
 
   return (
     <>
       <Heading label="Library">
-        {section === "library" && canWriteCurrent && (
+        {section === "library" && !!activeFolder?.canWrite && (
           <Upload
             done={(assetId, file) =>
               run(async () => {
                 await api("/library/entries", {
                   assetId,
-                  folderId: current.id,
+                  folderId: activeFolder.id,
                   name: file.name,
                 });
                 refresh();
@@ -419,207 +706,21 @@ export function Files({ me, folder }: { me: Person; folder?: string }) {
         </button>
       </div>
 
-      {section === "library" && (
-        <div className="library-shell">
-          <aside className="library-sidebar">
-            <h3>{t("Folder")}</h3>
-            <div className="folder-tree">
-              <FolderTree folders={lib.folders} parentId={null} activeId={current.id} depth={0} />
-            </div>
-            {canCreateSubfolder && (
-              <details>
-                <summary>{t("New folder")}</summary>
-                <Form
-                  submit={async (f, requestId) => {
-                    const result = await api<{ id: string }>("/folders", {
-                      requestId,
-                      name: f.get("name"),
-                      parent: current.id,
-                      group: isAdmin ? f.get("group") || null : current.owner_group_id,
-                    });
-                    go(`files/${result.id}`);
-                  }}
-                >
-                  <Field label="Name" name="name" required />
-                  {isAdmin && (
-                    <label>
-                      {t("Groups")}
-                      <select name="group" defaultValue={current.owner_group_id ?? ""}>
-                        <option value="">{t("No group")}</option>
-                        {dir.groups.map((g) => (
-                          <option key={g.id} value={g.id}>
-                            {g.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-                  <button className="primary" type="submit">
-                    {t("Create")}
-                  </button>
-                </Form>
-              </details>
-            )}
-          </aside>
-
-          <section className="library-main">
-            <div className="row" style={{ marginTop: 0 }}>
-              <h2>{current.id === "root" ? t("Library") : current.name}</h2>
-              {current.parent && (
-                <a
-                  className="meta"
-                  href={current.parent === "root" ? "#files" : `#files/${current.parent}`}
-                >
-                  {t("Folder")} ↑
-                </a>
-              )}
-              {current.id !== "root" && canCreateSubfolder && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    run(async () => {
-                      await api(`/folders/${current.id}/delete`, {});
-                      go(current.parent === "root" ? "files" : `files/${current.parent}`);
-                    })
-                  }
-                >
-                  {t("Delete folder")}
-                </button>
-              )}
-            </div>
-
-            <div className="sheet">
-              {childFolders.map((f) => (
-                <a className="entry" key={f.id} href={`#files/${f.id}`}>
-                  <Folder size={18} />
-                  <span className="entry-title">{f.name}</span>
-                </a>
-              ))}
-              {folderEntries.map((entry) => (
-                <EntryRow
-                  key={entry.id}
-                  entry={entry}
-                  folders={lib.folders}
-                  canManage={canManageEntry(entry)}
-                />
-              ))}
-              {!childFolders.length && !folderEntries.length && (
-                <p className="empty-state">{t("No entries in this folder")}</p>
-              )}
-            </div>
-          </section>
-        </div>
+      {section === "library" && activeFolder && (
+        <LibraryView
+          lib={lib}
+          dir={dir}
+          activeFolder={activeFolder}
+          writableFolders={writableFolders}
+          isAdmin={isAdmin}
+          canCreateSubfolder={canCreateSubfolder}
+        />
       )}
 
-      {section === "trash" && (
-        <div className="sheet">
-          {!trashedEntries.length ? (
-            <p className="empty-state">{t("Trash is empty")}</p>
-          ) : (
-            trashedEntries.map((entry) => (
-              <article className="entry-card" key={entry.id}>
-                <strong>{entry.name}</strong>
-                <div className="row">
-                  <span className="meta tabular">{formatBytes(entry.size)}</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      run(async () => {
-                        await api(`/library/entries/${entry.id}`, { restore: true });
-                        refresh();
-                      })
-                    }
-                  >
-                    <RotateCcw size={15} />
-                    {t("Restore")}
-                  </button>
-                  <button
-                    type="button"
-                    className="danger"
-                    onClick={() => {
-                      if (
-                        confirm(
-                          t(
-                            "Remove this entry from library trash? The underlying asset remains available in threads and avatars.",
-                          ),
-                        )
-                      ) {
-                        run(async () => {
-                          await api(`/library/entries/${entry.id}`, { purge: true });
-                          refresh();
-                        });
-                      }
-                    }}
-                  >
-                    {t("Empty from trash")}
-                  </button>
-                </div>
-              </article>
-            ))
-          )}
-        </div>
-      )}
+      {section === "trash" && <TrashView entries={trashedEntries} />}
 
       {section === "assets" && (
-        <div className="sheet">
-          {!lib.assets.length ? (
-            <p className="empty-state">{t("No assets yet")}</p>
-          ) : (
-            lib.assets.map((asset) => (
-              <article className="entry-card" key={asset.id}>
-                <Media src={`/assets/${asset.id}`} name={asset.name} mime={asset.mime} />
-                <div className="row">
-                  <span className="meta tabular">{formatBytes(asset.size)}</span>
-                  <select
-                    aria-label={t("Catalog to folder")}
-                    value=""
-                    onChange={(e) => {
-                      const folderId = e.target.value;
-                      if (!folderId) return;
-                      run(async () => {
-                        await api("/library/entries", {
-                          assetId: asset.id,
-                          folderId,
-                          name: asset.name,
-                        });
-                        refresh();
-                      });
-                    }}
-                  >
-                    <option value="">{t("Catalog to folder")}</option>
-                    {lib.folders.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.id === "root" ? t("Library") : f.name}
-                      </option>
-                    ))}
-                  </select>
-                  {isAdmin && asset.status === "active" && (
-                    <button
-                      type="button"
-                      className="danger"
-                      onClick={() => {
-                        if (
-                          confirm(
-                            t(
-                              "Destroy this asset permanently? All stored bytes and library links will be removed.",
-                            ),
-                          )
-                        ) {
-                          run(async () => {
-                            await api(`/assets/${asset.id}/purge`, {});
-                            refresh();
-                          });
-                        }
-                      }}
-                    >
-                      {t("Destroy asset")}
-                    </button>
-                  )}
-                </div>
-              </article>
-            ))
-          )}
-        </div>
+        <AssetsView assets={lib.assets} writableFolders={writableFolders} isAdmin={isAdmin} />
       )}
     </>
   );

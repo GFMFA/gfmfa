@@ -1,6 +1,6 @@
 # Portal operations
 
-Complete [local verification](../README.md#local-verification) first, then run these commands in PowerShell 7 from `projects/portal`. Always validate changes in an isolated sandbox before touching production because live checks create GitHub issues, upload Drive files, and send email.
+Complete [local verification](../README.md#local-verification) first, then run these commands in PowerShell 7 from `projects/portal`. Validate changes in an isolated sandbox before touching production because live checks create GitHub issues, upload Drive files, and send email.
 
 ## Provision one environment
 
@@ -27,18 +27,21 @@ Enable the Google Drive API and request offline access with only the `https://ww
 
 ## Reset an early deployment
 
-Before resetting an early pre-redesign environment onto the consolidated [Day 1 schema](../migrations/0001_portal.sql), take a static backup and initialize a clean D1 database while keeping existing GitHub discussions, issues, and project boards intact:
+Resetting a pre-redesign environment onto the consolidated [Day 1 schema](../migrations/0001_portal.sql) starts a clean D1 database and fresh Queue state while keeping existing GitHub discussions, issues, and project boards intact. Existing Portal Members, Assignments, Node Sidecars, and Asset metadata do not migrate in place; Members reactivate on the new baseline and link their External Identities to reclaim native GitHub Contributions.
 
-1. Disable `PORTAL_DEPLOY` and wait for active workflow runs to finish.
-2. Export the legacy D1 database to an encrypted operator-only backup file:
+1. Set `PORTAL_DEPLOY` to `false` and wait for active workflow runs to finish.
+2. Remove the old Custom Domain or pause incoming traffic, and drain or recreate `<worker>-events` so pre-reset Queue messages (whose legacy receipt format is incompatible with the Day 1 consumer) are not delivered to the new Worker.
+3. Export the legacy D1 database into an operator-only encrypted directory or vault-backed path, and verify the export exited cleanly and produced a non-empty SQL file before proceeding:
 
 ```powershell
 pnpm exec cf d1 export "$env:PORTAL_DB" --remote --output "$backupSqlPath"
+if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $backupSqlPath) -or (Get-Item -LiteralPath $backupSqlPath).Length -eq 0) {
+  throw "D1 backup failed or is empty"
+}
 ```
 
-3. Record the existing `DRIVE_ROOT` ID and verify whether any early Drive files should be archived externally before re-uploading them as clean Assets.
-4. Provision a fresh empty D1 database (or reset the sandbox D1 database) and update `PORTAL_DB` to the new database ID.
-5. Prepare configuration without the removed `GRACE` field, apply `migrations/0001_portal.sql`, and deploy.
+4. Record the existing `DRIVE_ROOT` ID and archive any early Drive files externally if needed before re-uploading them as clean Assets.
+5. Provision a fresh empty D1 database, update `PORTAL_DB` to the new database ID, remove the obsolete `GRACE` field from `PORTAL_SETTINGS`, apply `migrations/0001_portal.sql`, and deploy.
 
 ## Prepare private configuration
 
@@ -71,7 +74,7 @@ try {
 }
 ```
 
-On success, `$merged` contains all 17 Worker bindings with a PKCS#8 RSA key and `$hostname` contains the hostname parsed from `ORIGIN`. On failure, `operator.ts` deletes partial outputs and prints only the non-sensitive layer and stage (such as `PORTAL_CONFIG: invalid JSON`, `PORTAL_CONFIG: invalid field ORIGIN`, `PORTAL_SETTINGS: unexpected field`, `PORTAL_SETTINGS.LOCALE: invalid schema`, `PORTAL_CONFIG.APP_KEY: expected RSA private key`, or `Output path error: file already exists`) with zero secret values.
+On success, `$merged` contains all 17 Worker bindings with a PKCS#8 RSA key and `$hostname` contains the hostname parsed from `ORIGIN`. On failure, `operator.ts` deletes partial outputs and prints only the non-sensitive layer and stage (such as `PORTAL_CONFIG: invalid JSON`, `PORTAL_CONFIG: invalid field ORIGIN`, `PORTAL_SETTINGS: unexpected field`, `PORTAL_SETTINGS.LOCALE: invalid schema`, `PORTAL_CONFIG.APP_KEY: expected RSA private key`, or `Output path error: file already exists`) without printing secret values or output paths.
 
 ## Deploy the sandbox
 
@@ -130,7 +133,7 @@ Pass one or more targets, such as `pnpm run probe github drive`:
 
 | Section | Verified fields and consumer |
 | --- | --- |
-| `deployment` | `taxonomy`, `contents`, `templates`, and `statusBoard` verify [src/upstream.ts](../src/upstream.ts) and [src/boards.ts](../src/boards.ts). `driveFileOnly` and `driveRoundTrip` verify flat [src/drive.ts](../src/drive.ts) access under `DRIVE_ROOT`. `origin`, `email`, and manual `inbox` confirm sign-in delivery for [src/auth.ts](../src/auth.ts). |
+| `deployment` | Mandatory passes: `taxonomy` and `contents` verify [src/upstream.ts](../src/upstream.ts); `driveFileOnly` and `driveRoundTrip` verify flat [src/drive.ts](../src/drive.ts) access under `DRIVE_ROOT`; `origin`, `email`, and manual `inbox` confirm sign-in delivery for [src/auth.ts](../src/auth.ts). Presence flags: `templates` reports whether `.github/ISSUE_TEMPLATE` exists (a 404 after a readable root produces `false` and passes), and `statusBoard` reports whether an open organization Projects v2 board has a `Status` field (`false` also passes). |
 | `github` | `marker` and `mentionFree` verify non-pinging mention rendering for [src/codec.ts](../src/codec.ts); `closed` records whether cleanup fell back to issue closure. |
 | `drive` | `upload` (`status: 308`, `range: "bytes=0-262143"`, 2xx `completion`) and `asset` (`lookup: true`, `parentMatched: true`, `trashed: false`, 2xx `deleteStatus`, `getStatus: 404`) match [test/drive-fake.ts](../test/drive-fake.ts) and [src/storage.ts](../src/storage.ts). |
 | `attachments` | `initial`, `expired`, and `refreshed` match [src/attachments.ts](../src/attachments.ts) and [test/assets.worker.test.ts](../test/assets.worker.test.ts). |
@@ -138,9 +141,10 @@ Pass one or more targets, such as `pnpm run probe github drive`:
 ## Release to production
 
 1. Keep Actions variable `PORTAL_DEPLOY` set to `false` until sandbox acceptance passes.
-2. Store production secrets `PORTAL_CONFIG` (15 core fields), `PORTAL_SETTINGS` (optional `MAX_BYTES` and `LOCALE`, or `{}`), `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `PORTAL_DB`, plus variable `PORTAL_WORKER`.
-3. For updates after initial launch, take a D1 backup and verify schema and queue compatibility before enabling `PORTAL_DEPLOY = true` and running [portal.yml](../../../.github/workflows/portal.yml) on `main`.
-4. After `portal-verify`, `browser`, and `deploy` succeed, verify sign-in and authenticated access on the production Custom Domain, then return `PORTAL_DEPLOY` to `false`.
+2. Provision production separately and store secrets `PORTAL_CONFIG` (15 core fields), `PORTAL_SETTINGS` (optional `MAX_BYTES` and `LOCALE`, or `{}`), `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `PORTAL_DB`, plus variable `PORTAL_WORKER`.
+3. For an initial deployment, verify `PORTAL_DB` is an empty database ready for [migrations/0001_portal.sql](../migrations/0001_portal.sql). For later updates, export a D1 backup and verify schema and Queue compatibility between the running and candidate revisions.
+4. Confirm `main` matches the accepted candidate commit and no unrelated `Portal` workflow runs are queued. Set `PORTAL_DEPLOY` to `true`, dispatch [portal.yml](../../../.github/workflows/portal.yml) on `main`, and set `PORTAL_DEPLOY` back to `false` as soon as the release run starts so concurrent pushes cannot deploy unaccepted commits.
+5. After `portal-verify`, `browser`, and `deploy` succeed, verify sign-in and authenticated access on the production Custom Domain.
 
 ## Roll back a release
 
@@ -148,14 +152,14 @@ Set `PORTAL_DEPLOY` to `false` and inspect the deployed revision against applied
 
 ## Investigate a Contribution
 
-Start with the acting Member, `requestId`, and GitHub node ID or thread number. All creation receipts and notification outbox retries live in [src/confirmations.ts](../src/confirmations.ts).
+Start with the acting Member, `requestId`, and GitHub node ID or thread number.
 
 | Observation | Action |
 | --- | --- |
 | Browser lost response | Retry submitting the unchanged form in [web/shared.tsx](../web/shared.tsx). Editing any field or confirming success generates a fresh `requestId`. |
 | HTTP 409 on creation | The `requestId` matches different input or an unresolved creation reservation. Inspect GitHub before starting a new submission. |
 | `receipt_failed` or `followup_pending` | Check Queue delivery in [src/refresh.ts](../src/refresh.ts) and scheduled retries in [src/reconcile.ts](../src/reconcile.ts) for Sidecar authorship, initial Assignments, or discussion labels. |
-| `enqueue_failed` or `ack_failed` | Scheduled reconciliation retries up to 50 pending `submissions` and 50 pending `outbox` notification entries per run. |
+| `enqueue_failed`, `outbox_failed`, or `ack_failed` | Scheduled reconciliation retries up to 50 pending `submissions` and 50 pending `outbox` notification entries per run. |
 | `recovery_required` warning | GitHub confirmed the Contribution, but both D1 receipt storage and Queue enqueue failed. Keep the GitHub node and record authorship in D1 instead of resubmitting. |
 
 ## Recover a Drive write
@@ -163,7 +167,7 @@ Start with the acting Member, `requestId`, and GitHub node ID or thread number. 
 A `drive_pending` event indicates Google Drive confirmed an upload completion or explicit admin physical purge while D1 failed to commit. Scheduled reconciliation in [src/storage.ts](../src/storage.ts) converges stale intents every six hours (after a one-hour lock window):
 
 - **Interrupted upload**: The client can probe `POST /uploads/:id` or wait for scheduled recovery. Recovery queries Google Drive for `appProperties.portalId` under `DRIVE_ROOT`. A unique active file under `DRIVE_ROOT` activates immediately; an incomplete upload past seven days with no Drive object is deleted from D1.
-- **Interrupted physical purge**: Recovery checks `GET /files/{driveId}` on Drive. HTTP `404` finalizes `status = 'purged'` and removes remaining Library Entries and avatar links; HTTP `200` reverts the Asset to `active` so an admin can explicitly retry.
+- **Interrupted physical purge**: Recovery retries idempotent `DELETE` on Drive and verifies HTTP `404` before finalizing `status = 'purged'` and removing remaining Library Entries and avatar references. An interrupted purge never restores a deleted or purging Asset back to `active`.
 
 ## Check outbound email
 

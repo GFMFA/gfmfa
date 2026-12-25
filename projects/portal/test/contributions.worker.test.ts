@@ -218,3 +218,29 @@ it("repairs other confirmed submissions even if the first repair batch fails", a
   await worker.scheduled({}, f.bindings);
   expect(f.jobs.map((j) => j.node)).toEqual(["I_2", "I_1"]);
 });
+
+it("commits Assignments atomically with outbox, preserves verbatim Markdown, and falls back to Queue on edit outbox failure", async () => {
+  const f = await network();
+  const { id } = await (await f.request("/me", undefined, f.member)).json<{ id: string }>();
+  const indented = "    const x = 1;\n";
+  expect((await f.request("/issues", { title: "Code", body: indented }, f.owner)).status).toBe(200);
+  expect(f.issues[0].body).toBe(indented);
+
+  f.faults.failBatch = true;
+  expect((await f.request("/issues/1", { action: "assign", assigned: [id] }, f.owner)).status).toBe(
+    500,
+  );
+  expect(await (await f.request("/issues/1", undefined, f.owner)).json()).toMatchObject({
+    assignees: [],
+  });
+  expect((await f.request("/issues/1", { action: "assign", assigned: [id] }, f.owner)).status).toBe(
+    200,
+  );
+  expect(f.jobs.at(-1)).toMatchObject({ reason: "assign", targets: [id] });
+
+  f.faults.afterCommit = 2;
+  expect(
+    (await f.request("/issues/1", { action: "edit", body: "Updated body" }, f.owner)).status,
+  ).toBe(200);
+  expect(f.jobs.at(-1)).toMatchObject({ reason: "edit", node: "I_1" });
+});

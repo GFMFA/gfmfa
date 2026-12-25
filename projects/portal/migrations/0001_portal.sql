@@ -93,7 +93,11 @@ CREATE TABLE sidecars (
   number INTEGER NOT NULL,
   author TEXT REFERENCES members(id),
   mentions TEXT NOT NULL DEFAULT '[]',
-  assigned_seq INTEGER NOT NULL DEFAULT 0
+  mentions_seq INTEGER NOT NULL DEFAULT 0,
+  assigned_seq INTEGER NOT NULL DEFAULT 0,
+  last_actor TEXT REFERENCES members(id),
+  last_action TEXT,
+  last_action_at INTEGER
 );
 CREATE INDEX sidecars_root ON sidecars(root);
 

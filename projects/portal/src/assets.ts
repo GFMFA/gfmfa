@@ -11,6 +11,7 @@ type FolderRow = {
   parent: string | null;
   name: string;
   owner_group_id: string | null;
+  parent_owner_group_id?: string | null;
 };
 
 type EntryRow = {
@@ -35,7 +36,9 @@ async function isGroupLead(c: C, groupId: string) {
 async function loadFolder(c: C, folderId: string) {
   const folder = await sql(
     c,
-    "SELECT id,parent,name,owner_group_id FROM folders WHERE id=?",
+    `SELECT f.id,f.parent,f.name,f.owner_group_id,p.owner_group_id AS parent_owner_group_id
+     FROM folders f LEFT JOIN folders p ON p.id=f.parent
+     WHERE f.id=?`,
     folderId,
   ).first<FolderRow>();
   if (!folder) deny(404);
@@ -48,15 +51,17 @@ async function canWriteFolder(c: C, folder: FolderRow) {
   return isGroupLead(c, folder.owner_group_id);
 }
 
-async function canManageEntry(c: C, entry: EntryRow) {
-  if (c.var.member.role === "admin" || entry.creator === c.var.member.id) return true;
-  if (entry.owner_group_id && (await isGroupLead(c, entry.owner_group_id))) return true;
-  return false;
+// Group Leads may manage subfolders under a Folder owned by their Group, not top-level Group Folders.
+async function canManageSubfolder(c: C, folder: FolderRow) {
+  if (c.var.member.role === "admin") return true;
+  if (!folder.owner_group_id || folder.parent_owner_group_id !== folder.owner_group_id) {
+    return false;
+  }
+  return isGroupLead(c, folder.owner_group_id);
 }
 
 export const library = new Hono<Portal>();
 
-// Layer 2: Immutable Asset upload, streaming, and explicit admin destruction.
 library.post("/uploads", async (c) => {
   const input = z
     .object({
@@ -78,16 +83,36 @@ library.post("/assets/:id/purge", async (c) => {
   return c.json({});
 });
 
-// Layer 3: Pure-D1 Library (Folders and Library Entries).
 library.get("/files", async (c) => {
   const isAdmin = c.var.member.role === "admin" ? 1 : 0;
   const memberId = c.var.member.id;
   const [folders, entries, assets] = await c.env.DB.batch([
-    sql(c, "SELECT id,parent,name,owner_group_id FROM folders ORDER BY name"),
+    sql(
+      c,
+      `SELECT f.id,f.parent,f.name,f.owner_group_id,
+         CASE WHEN ?=1 OR f.owner_group_id IS NULL OR EXISTS(
+           SELECT 1 FROM roster r WHERE r.group_id=f.owner_group_id AND r.member=? AND r.rank='lead'
+         ) THEN 1 ELSE 0 END AS canWrite,
+         CASE WHEN f.id!='root' AND (?=1 OR (
+           f.owner_group_id IS NOT NULL AND p.owner_group_id=f.owner_group_id AND EXISTS(
+             SELECT 1 FROM roster r WHERE r.group_id=f.owner_group_id AND r.member=? AND r.rank='lead'
+           )
+         )) THEN 1 ELSE 0 END AS canManage
+       FROM folders f LEFT JOIN folders p ON p.id=f.parent
+       ORDER BY f.name`,
+      isAdmin,
+      memberId,
+      isAdmin,
+      memberId,
+    ),
     sql(
       c,
       `SELECT e.id,e.folder_id,e.asset_id,e.name,e.creator,e.created,e.trashed_at,
-         a.mime,a.size,a.name AS asset_name,f.owner_group_id
+         a.mime,a.size,a.name AS asset_name,f.owner_group_id,
+         CASE WHEN ?=1 OR e.creator=? OR EXISTS(
+           SELECT 1 FROM roster r
+           WHERE r.group_id=f.owner_group_id AND r.member=? AND r.rank='lead'
+         ) THEN 1 ELSE 0 END AS canManage
        FROM library_entries e
        JOIN assets a ON a.id=e.asset_id AND a.status='active'
        JOIN folders f ON f.id=e.folder_id
@@ -99,6 +124,9 @@ library.get("/files", async (c) => {
            WHERE r.group_id=f.owner_group_id AND r.member=? AND r.rank='lead'
          )
        ORDER BY e.name`,
+      isAdmin,
+      memberId,
+      memberId,
       isAdmin,
       memberId,
       memberId,
@@ -171,17 +199,20 @@ library.post("/folders/:id", async (c) => {
   const folderId = c.req.param("id");
   if (folderId === "root") deny();
   const folder = await loadFolder(c, folderId);
-  const isAdmin = c.var.member.role === "admin";
-  if (!isAdmin && (!folder.owner_group_id || !(await isGroupLead(c, folder.owner_group_id)))) {
-    deny();
-  }
+  if (!(await canManageSubfolder(c, folder))) deny();
   const data = z
     .object({
       name: title.optional(),
       group: z.uuid().nullable().optional(),
     })
     .parse(await c.req.json());
-  if (!isAdmin && data.group !== undefined && data.group !== folder.owner_group_id) deny();
+  if (
+    c.var.member.role !== "admin" &&
+    data.group !== undefined &&
+    data.group !== folder.owner_group_id
+  ) {
+    deny();
+  }
   await sql(
     c,
     "UPDATE folders SET name=?,owner_group_id=? WHERE id=?",
@@ -196,23 +227,17 @@ library.post("/folders/:id/delete", async (c) => {
   const folderId = c.req.param("id");
   if (folderId === "root") deny();
   const folder = await loadFolder(c, folderId);
-  if (
-    c.var.member.role !== "admin" &&
-    (!folder.owner_group_id || !(await isGroupLead(c, folder.owner_group_id)))
-  ) {
-    deny();
-  }
-  const occupied = await sql(
+  if (!(await canManageSubfolder(c, folder))) deny();
+  const deleted = await sql(
     c,
-    `SELECT 1 FROM folders WHERE parent=?
-     UNION ALL
-     SELECT 1 FROM library_entries WHERE folder_id=?
-     LIMIT 1`,
+    `DELETE FROM folders WHERE id=?
+       AND NOT EXISTS(SELECT 1 FROM folders WHERE parent=?)
+       AND NOT EXISTS(SELECT 1 FROM library_entries WHERE folder_id=?)`,
     folderId,
     folderId,
-  ).first();
-  if (occupied) deny(409);
-  await sql(c, "DELETE FROM folders WHERE id=?", folderId).run();
+    folderId,
+  ).run();
+  if (!deleted.meta.changes) deny(409);
   return c.json({});
 });
 
@@ -257,7 +282,21 @@ library.post("/library/entries/:id", async (c) => {
     entryId,
   ).first<EntryRow>();
   if (!entry) deny(404);
-  if (!(await canManageEntry(c, entry))) deny();
+
+  const isAdmin = c.var.member.role === "admin" ? 1 : 0;
+  const actorId = c.var.member.id;
+  const authGuard = `(? = 1 OR library_entries.creator = ? OR EXISTS(
+    SELECT 1 FROM folders f JOIN roster r ON r.group_id=f.owner_group_id
+    WHERE f.id=library_entries.folder_id AND r.member=? AND r.rank='lead'
+  ))`;
+
+  if (
+    !isAdmin &&
+    entry.creator !== actorId &&
+    (!entry.owner_group_id || !(await isGroupLead(c, entry.owner_group_id)))
+  ) {
+    deny();
+  }
 
   const data = z
     .object({
@@ -271,7 +310,15 @@ library.post("/library/entries/:id", async (c) => {
 
   if (data.purge) {
     if (entry.trashed_at === null) deny(409);
-    await sql(c, "DELETE FROM library_entries WHERE id=?", entryId).run();
+    const removed = await sql(
+      c,
+      `DELETE FROM library_entries WHERE id=? AND trashed_at IS NOT NULL AND ${authGuard}`,
+      entryId,
+      isAdmin,
+      actorId,
+      actorId,
+    ).run();
+    if (!removed.meta.changes) deny(409);
     return c.json({});
   }
 
@@ -283,18 +330,23 @@ library.post("/library/entries/:id", async (c) => {
   }
 
   const nextTrashed = data.trash ? now() : data.restore ? null : entry.trashed_at;
-  await sql(
+  const updated = await sql(
     c,
-    "UPDATE library_entries SET name=?,folder_id=?,trashed_at=? WHERE id=?",
+    `UPDATE library_entries SET name=?,folder_id=?,trashed_at=?
+     WHERE id=? AND folder_id=? AND ${authGuard}`,
     data.name ?? entry.name,
     targetFolder,
     nextTrashed,
     entryId,
+    entry.folder_id,
+    isAdmin,
+    actorId,
+    actorId,
   ).run();
+  if (!updated.meta.changes) deny(409);
   return c.json({});
 });
 
-// Member avatar (decoupled from Library Folder placement).
 library.post("/avatar", async (c) => {
   const data = z
     .object({ id: z.uuid().nullable().default(null), sync: z.boolean().default(false) })

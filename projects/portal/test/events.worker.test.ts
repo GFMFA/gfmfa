@@ -123,7 +123,17 @@ it("notifies bound Members on native GitHub @login mentions and never notifies o
   );
   expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(1);
 
-  // Native GitHub assigned webhook does not notify Portal Members (Portal Assignments are separate).
+  await request("/issues/2", { action: "state", state: "CLOSED" }, member);
+  await worker.queue(
+    {
+      messages: [
+        { body: { kind: "issues", number: 2, node: "I_2", sender: "APP", reason: "closed" } },
+      ],
+    },
+    bindings,
+  );
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(1);
+
   await request("/issues/1", undefined, member);
   await worker.queue(
     {

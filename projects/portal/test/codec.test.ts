@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assets, compose, nativeMentions } from "../src/codec.ts";
-import { parseTemplates, renderForm, template } from "../src/forms.ts";
+import { parseTemplates, renderForm } from "../src/forms.ts";
 
-test("compose serializes every prose mention to non-pinging text regardless of GitHub login", () => {
-  const code = "\n~~~js\n@[u]\n~~~\n`@[u]`";
+test("compose serializes both structured and native prose mentions to non-pinging text", () => {
+  const code = "\n~~~js\n@[u] @native\n~~~\n`@[u]` `@native`";
   assert.deepEqual(
-    compose(`@[u] @[v]${code}`, [
+    compose(`@[u] @[v] @native${code}`, [
       { id: "u", name: "Ada Lovelace", login: "native" },
       { id: "v", name: "Local" },
     ]),
-    { body: `＠Ada Lovelace ＠Local${code}`, targets: ["u", "v"] },
+    { body: `＠Ada Lovelace ＠Local ＠Ada Lovelace${code}`, targets: ["u", "v"] },
   );
   assert.deepEqual(
     assets("https://portal.test/assets/a-b https://other.test/assets/c", "https://portal.test"),
@@ -24,27 +24,23 @@ test("mentions respect Markdown code, links, quotes and email addresses", () => 
   const result = nativeMentions(markdown, [{ id: "u", login: "native", name: "Octo" }]);
   assert.equal(result.body, markdown.replace("@native,", "@Octo,"));
   assert.deepEqual(result.targets, ["u"]);
-  assert.equal(compose(markdown, [{ id: "u", name: "Octo", login: "native" }]).body, markdown);
+  assert.equal(
+    compose(markdown, [{ id: "u", name: "Octo", login: "native" }]).body,
+    markdown.replace("@native,", "＠Octo,"),
+  );
 });
 
 test("multiline code spans and indented code never send mentions", () => {
-  const code = "`code\n@[u]\ncode`\n\n    @[u]";
+  const code = "`code\n@[u]\ncode`\n\n    @[u]\n    @writer";
   assert.deepEqual(compose(code, [{ id: "u", name: "Example", login: "writer" }]), {
     body: code,
     targets: [],
   });
 });
 
-test("issue forms enforce required inputs, skip blanks and isolate per-file parse failures", () => {
-  for (const invalid of ["[", "body: []", "body: [null]"]) assert.equal(template(invalid), null);
+test("issue forms preserve textarea indentation, enforce required inputs, and isolate per-file parse failures", () => {
   const validBug =
     "name: Bug\ntype: Bug\nlabels: [bug]\nbody:\n - type: textarea\n   attributes: {label: Steps}\n   validations: {required: true}\n - type: input\n   attributes: {label: Context}";
-  const form = template(validBug);
-  assert.ok(form);
-  assert.throws(() => renderForm(form, [" ", "context"]));
-  assert.equal(renderForm(form, [" build ", " "]), "### Steps\n\nbuild");
-  assert.throws(() => renderForm({ ...form, fields: [] }, []));
-
   const parsed = parseTemplates([
     { name: "config.yml", source: "blank_issues_enabled: false" },
     { name: "bug.yml", source: validBug },
@@ -69,6 +65,11 @@ test("issue forms enforce required inputs, skip blanks and isolate per-file pars
     assert.ok(d.reason.length > 0);
     assert.doesNotMatch(d.reason, /Read first|Upload/);
   }
+
+  const form = parsed.forms[0];
+  assert.throws(() => renderForm(form, [" ", "context"]));
+  assert.equal(renderForm(form, ["    indented()\n", " "]), "### Steps\n\n    indented()\n");
+  assert.throws(() => renderForm({ ...form, fields: [] }, []));
 });
 
 test("parseTemplates falls back to blank issues when all forms fail or config.yml is invalid", () => {

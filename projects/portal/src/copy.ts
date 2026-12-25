@@ -41,6 +41,7 @@ export const english = [
   "Files",
   "First visit? Enter your name to activate your profile.",
   "Folder",
+  "Folder not found",
   "Free form",
   "GitHub identity",
   "Groups",

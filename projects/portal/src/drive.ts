@@ -127,23 +127,3 @@ export async function streamDriveFile(e: DriveAuth, driveId: string, range?: str
     headers: range ? { Range: range } : {},
   });
 }
-
-export function streamResponse(r: Response, mime: string, name: string, download: boolean) {
-  const safe =
-    /^(image\/(jpeg|png|webp|gif|avif)|video\/(mp4|webm|ogg)|audio\/(mpeg|ogg|mp4|wav|webm)|application\/pdf)$/.test(
-      mime,
-    );
-  const headers = new Headers({
-    "Cache-Control": "private, no-store",
-    "Content-Type": safe ? mime : "application/octet-stream",
-    "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "sandbox; default-src 'none'",
-    "Content-Disposition": `${safe && !download ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(name).replaceAll("'", "%27")}`,
-    "Accept-Ranges": "bytes",
-  });
-  for (const key of ["Content-Range", "Content-Length", "ETag"]) {
-    const value = r.headers.get(key);
-    if (value) headers.set(key, value);
-  }
-  return new Response(r.body, { status: r.status, headers });
-}

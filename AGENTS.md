@@ -1,15 +1,15 @@
 # AGENTS.md
 
-GFMFA monorepo: repository tooling lives in `tools/` and independent projects live in `projects/`. Run `pnpm run verify` before finishing any change.
+GFMFA organization monorepo: repo-level tooling lives in `tools/` and independent projects live in `projects/`. Run `pnpm run verify` before finishing a change.
 
 ## Guides
 
-- **Coding standards**: read [CODING_STANDARDS.md](CODING_STANDARDS.md) before writing, refactoring, or reviewing code and tests.
-- **Contributing**: read [CONTRIBUTING.md](CONTRIBUTING.md) before adding a project, changing repository tooling or workflows, editing documentation, or opening a pull request.
-- **Project guides**: read `projects/<name>/AGENTS.md` before changing code or tests inside that project, and `projects/<name>/README.md` when running local checks.
+- **Coding standards**: read `CODING_STANDARDS.md` before writing, refactoring, or reviewing code and tests.
+- **Contributing**: read `CONTRIBUTING.md` before adding a project, changing repository tooling or workflows, editing documentation, or opening a pull request.
+- **Project docs**: read `projects/<name>/AGENTS.md` or `projects/<name>/README.md` when present before working inside that project.
 
-## Workflows
+## Agent skills
 
-- **Issue tracker**: read [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md) before reading, creating, linking, or closing GitHub issues for `GFMFA/gfmfa`.
-- **Triage and issue types**: read [docs/agents/triage-labels.md](docs/agents/triage-labels.md) before applying triage state labels or setting native issue types.
-- **Domain docs**: read [docs/agents/domain.md](docs/agents/domain.md) and [GLOSSARY-MAP.md](GLOSSARY-MAP.md) before exploring a domain area, naming a domain concept, or recording an ADR.
+- **Issue tracker**: track GitHub issues for `GFMFA/gfmfa` with `gh`; read `docs/agents/issue-tracker.md` before issue operations.
+- **Triage and issue types**: read `docs/agents/triage-labels.md` before creating delivery issues, triaging issues, or changing their state or type.
+- **Domain docs**: multi-context glossary and ADR layout rooted at `GLOSSARY-MAP.md`; read `docs/agents/domain.md` before exploring the codebase, naming a domain concept, or recording an ADR.

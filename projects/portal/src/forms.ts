@@ -1,4 +1,4 @@
-import { parse } from "yaml";
+import { parse, YAMLParseError } from "yaml";
 
 type Field = {
   kind: string;
@@ -21,10 +21,15 @@ export type TemplateCatalog = {
 
 const KNOWN_FIELDS = new Set(["markdown", "input", "textarea", "checkboxes", "dropdown"]);
 
-class TemplateError extends Error {}
+export class TemplateError extends Error {}
+export class FormValidationError extends Error {}
 
-function text(value: unknown, field: string) {
-  if (typeof value !== "string") throw new TemplateError(`Invalid ${field}`);
+function text(
+  value: unknown,
+  field: string,
+  ErrorType: new (message?: string) => Error = TemplateError,
+) {
+  if (typeof value !== "string") throw new ErrorType(`Invalid ${field}`);
   return value;
 }
 
@@ -76,13 +81,17 @@ function parseField(item: unknown): Field {
   };
 }
 
-function parseTemplateDetailed(source: string): Form {
-  let data: unknown;
+function parseYaml(source: string): unknown {
   try {
-    data = parse(source, { maxAliasCount: 0 });
-  } catch {
-    throw new TemplateError("Invalid YAML syntax");
+    return parse(source, { maxAliasCount: 0 });
+  } catch (error) {
+    if (error instanceof YAMLParseError) throw new TemplateError("Invalid YAML syntax");
+    throw error;
   }
+}
+
+function parseTemplateDetailed(source: string): Form {
+  const data = parseYaml(source);
   if (!data || typeof data !== "object") throw new TemplateError("Expected YAML object");
   const doc = data as Record<string, unknown>;
   if (!Array.isArray(doc.body)) throw new TemplateError("Missing body field list");
@@ -101,14 +110,6 @@ function parseTemplateDetailed(source: string): Form {
   };
 }
 
-export function template(source: string): Form | null {
-  try {
-    return parseTemplateDetailed(source);
-  } catch {
-    return null;
-  }
-}
-
 export function parseTemplates(
   files: readonly { name: string; source: string }[],
 ): TemplateCatalog {
@@ -119,28 +120,24 @@ export function parseTemplates(
   for (const file of files) {
     if (/^config\.ya?ml$/i.test(file.name)) {
       try {
-        const config = parse(file.source, { maxAliasCount: 0 });
+        const config = parseYaml(file.source);
         if (config !== null && typeof config !== "object") {
           throw new TemplateError("Invalid config object");
         }
         blank =
           (config as { blank_issues_enabled?: unknown } | null)?.blank_issues_enabled !== false;
       } catch (error) {
+        if (!(error instanceof TemplateError)) throw error;
         blank = true;
-        diagnostics.push({
-          file: file.name,
-          reason: error instanceof TemplateError ? error.message : "Invalid YAML syntax",
-        });
+        diagnostics.push({ file: file.name, reason: error.message });
       }
       continue;
     }
     try {
       forms.push(parseTemplateDetailed(file.source));
     } catch (error) {
-      diagnostics.push({
-        file: file.name,
-        reason: error instanceof TemplateError ? error.message : "Invalid template",
-      });
+      if (!(error instanceof TemplateError)) throw error;
+      diagnostics.push({ file: file.name, reason: error.message });
     }
   }
 
@@ -153,16 +150,20 @@ export function renderForm(form: Form, values: unknown[]) {
     if (f.kind === "markdown") continue;
     const input = values[i] ?? "";
     const selected = Array.isArray(input)
-      ? input.map((v) => text(v, "field value"))
-      : [text(input, "field value")];
-    const answers = selected.map((s) => s.trim()).filter(Boolean);
+      ? input.map((v) => text(v, "field value", FormValidationError))
+      : [text(input, "field value", FormValidationError)];
+    const answers =
+      f.kind === "textarea"
+        ? selected.filter((s) => s.trim().length > 0)
+        : selected.map((s) => s.trim()).filter(Boolean);
     if (
       (!f.multiple && answers.length > 1) ||
       (f.required && !answers.length) ||
       f.mandatory.some((o) => !answers.includes(o)) ||
       (f.options.length && answers.some((s) => !f.options.includes(s)))
-    )
-      throw Error(f.label);
+    ) {
+      throw new FormValidationError(f.label);
+    }
     if (!answers.length) continue;
     const answer =
       f.kind === "checkboxes"
@@ -170,6 +171,6 @@ export function renderForm(form: Form, values: unknown[]) {
         : answers.join(", ");
     sections.push(`### ${f.label}\n\n${answer}`);
   }
-  if (!sections.length) throw Error("Empty issue");
+  if (!sections.length) throw new FormValidationError("Empty issue");
   return sections.join("\n\n");
 }

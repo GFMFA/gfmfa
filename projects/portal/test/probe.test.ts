@@ -431,6 +431,7 @@ test("unexpected first-chunk completion still removes the confirmed Asset", asyn
         parents: ["root"],
         appProperties: {},
         trashed: false,
+        data: new Uint8Array(1),
       });
       return json({ id: "early" });
     }

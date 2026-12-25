@@ -48,24 +48,26 @@ it("checks live Drive state before expiring 7-day incomplete uploads and never a
   expect((await f.raw(`/assets/${lost.id}`, { range: "bytes=1-2" })).status).toBe(206);
 });
 
-it("reverts an ambiguous physical purge of a surviving file and confirms permanent deletion by 404", async () => {
+it("converges an interrupted physical purge forward to purged via idempotent DELETE and 404 confirmation", async () => {
   const f = await library();
   const id = await f.upload();
   const purge = () => f.request(`/assets/${id}/purge`, {}, f.owner);
 
-  // Ambiguous 503 during DELETE leaves Asset in 'purging' until reconciliation observes survival.
   f.drive.controls.reject = 503;
   expect((await purge()).ok).toBe(false);
   expect((await purge()).status).toBe(409);
-  await f.reconcile();
-  expect(await f.list()).toMatchObject({ assets: [{ id, status: "active" }] });
-
-  // D1 commit failure after successful Drive DELETE settles to 'purged' on reconciliation via 404.
-  f.faults.afterCommit = 1;
-  expect((await purge()).status).toBe(200);
-  expect((await purge()).status).toBe(409);
+  expect((await f.request(`/assets/${id}`, undefined, f.owner)).status).toBe(404);
   await f.reconcile();
   expect((await purge()).status).toBe(404);
+  expect(await f.list()).toMatchObject({ assets: [] });
+  expect(f.drive.files.size).toBe(0);
+
+  const second = await f.upload();
+  f.faults.afterCommit = 1;
+  expect((await f.request(`/assets/${second}/purge`, {}, f.owner)).status).toBe(200);
+  expect((await f.request(`/assets/${second}/purge`, {}, f.owner)).status).toBe(409);
+  await f.reconcile();
+  expect((await f.request(`/assets/${second}/purge`, {}, f.owner)).status).toBe(404);
   expect(await f.list()).toMatchObject({ assets: [] });
   expect(f.drive.files.size).toBe(0);
 });
