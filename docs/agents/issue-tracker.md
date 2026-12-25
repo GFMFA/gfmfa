@@ -13,8 +13,8 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Comment on an issue**: `gh issue comment <number> --body-file "<file>"` or `--body "..."`.
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`.
 - **Set or remove issue type**: use GitHub's native organization issue types `Bug`, `Feature`, and `Task` with `gh issue create --type <Type> ...` or `gh issue edit <number> --type <Type>`, and clear with `--remove-type`.
-- **Watch CI checks**: `gh run watch <run-id> --compact --exit-status` to wait for a workflow run without dumping full step logs, and one-shot `gh pr checks` (without `--watch`) to inspect aggregate pull request check status.
-- **Merge a pull request**: once the maintainer approves merging and required checks pass, organization Owners merge their own pull requests with `gh pr merge <number> --squash --delete-branch --admin` because GitHub disallows self-approval; under this repository's split rulesets, `--admin` bypasses only `Require PR approval` while `Protect main` enforces required CI checks and resolved review threads with zero bypass.
+- **Watch CI checks**: run `gh run watch <run-id> --compact --exit-status` to wait for a workflow run, and run `gh pr checks` to read current pull request check status.
+- **Merge a pull request**: after a maintainer approves merging and required checks pass, an organization Owner merges their own pull request with `gh pr merge <number> --squash --delete-branch --admin` because GitHub disallows self-approval. Under the repository rulesets, `--admin` bypasses only `Require PR approval`; `Protect main` still enforces required CI checks and resolved review threads with zero bypass.
 - **Close**: post the explanation with `gh issue comment <number> --body-file "<file>"` or `--body "..."`, then `gh issue close <number>`. On an already-closed issue, `gh issue close --comment` drops the comment and still exits 0.
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
