@@ -264,6 +264,9 @@ importers:
       '@actions/expressions':
         specifier: ^0.3.62
         version: 0.3.62
+      '@types/mdast':
+        specifier: ^4.0.4
+        version: 4.0.4
       github-slugger:
         specifier: ^2.0.0
         version: 2.0.0
@@ -288,9 +291,6 @@ importers:
       parse5:
         specifier: ^8.1.1
         version: 8.1.1
-      unist-util-visit:
-        specifier: ^5.0.0
-        version: 5.2.0
       yaml:
         specifier: ^2.9.1
         version: 2.9.1

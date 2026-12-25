@@ -50,6 +50,11 @@ describe("pr validation", () => {
         'header line "Closes #3 and #4" must reference one issue',
       ),
     );
+    assert.ok(
+      checkPrBody(
+        VALID_BODY.replace("Closes #12", '<div>Closes #1 <span title="<!--">#2</span></div>'),
+      ).some((p) => p.includes("must reference one issue")),
+    );
   });
 
   function withEvidence(evidence: string): string {
@@ -141,13 +146,20 @@ describe("pr validation", () => {
   });
 
   it("matches rendered top-level headings with trailing HTML comments", () => {
+    const plainEvidenceBody = withEvidence("Verified with `pnpm run verify:all`.");
     for (const heading of ["## Summary", "## Evidence", "## Merge Danger"]) {
       const annotated = `${heading} <!-- optional -->`;
       assert.deepEqual(checkPrBody(VALID_BODY.replace(heading, annotated)), []);
+      assert.deepEqual(checkPrBody(plainEvidenceBody.replace(heading, `  ${heading}`)), []);
       assert.ok(
         checkPrBody(VALID_BODY.replace(heading, `> ${annotated}`)).includes(`missing "${heading}"`),
       );
     }
+    assert.ok(
+      checkPrBody(
+        VALID_BODY.replace("## Evidence", "x <script>\n\n## Evidence\n\nfake\n\n</script>"),
+      ).includes('missing "## Evidence"'),
+    );
     for (const shifted of [
       "Refs #12 <!--\n\n-->## Summary",
       "<!--\n\n-->## Summary",
@@ -189,6 +201,10 @@ describe("pr validation", () => {
       "**Door:** <!-- pending -->\n\n~~~md\n**Door:** two-way\n~~~",
     );
     assert.deepEqual(checkPrBody(withFence), ['"## Merge Danger" is missing "**Door:**"']);
+    const withSoftBreak = VALID_BODY.replace("**Door:** two-way", "**Door:**\nnext line");
+    assert.deepEqual(checkPrBody(withSoftBreak), ['"## Merge Danger" is missing "**Door:**"']);
+    const midSentence = VALID_BODY.replace("**Door:** two-way", "Example: **Door:** two-way");
+    assert.deepEqual(checkPrBody(midSentence), ['"## Merge Danger" is missing "**Door:**"']);
   });
 
   it("rejects missing sections, wrong order, missing Merge Danger fields, and noisy headers", () => {

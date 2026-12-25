@@ -1,4 +1,5 @@
 import GithubSlugger from "github-slugger";
+import type { Heading, Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFootnoteFromMarkdown } from "mdast-util-gfm-footnote";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
@@ -8,66 +9,16 @@ import { gfmTable } from "micromark-extension-gfm-table";
 import { type DefaultTreeAdapterTypes, parseFragment } from "parse5";
 
 const COMMENT_END_RE = /--!?>/g;
+const ASCII_EDGE_SPACE_RE = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
 
-function parseMarkdown(source: string) {
-  return fromMarkdown(source, {
-    extensions: [gfmFootnote(), gfmTable()],
-    mdastExtensions: [gfmFootnoteFromMarkdown(), gfmTableFromMarkdown()],
-  });
+function trimAsciiSpace(value: string): string {
+  return value.replace(ASCII_EDGE_SPACE_RE, "");
 }
-
-interface MarkdownPosition {
-  readonly start: { readonly line: number; readonly column: number; readonly offset?: number };
-  readonly end: { readonly line: number; readonly column: number; readonly offset?: number };
-}
-
-interface BaseMarkdownNode {
-  readonly type: string;
-  readonly position?: MarkdownPosition;
-}
-
-export interface HeadingNode extends BaseMarkdownNode {
-  readonly type: "heading";
-  readonly depth: 1 | 2 | 3 | 4 | 5 | 6;
-  readonly children: readonly MarkdownNode[];
-}
-
-export type MarkdownNode =
-  | HeadingNode
-  | (BaseMarkdownNode & {
-      readonly type: "html" | "text" | "code" | "inlineCode";
-      readonly value: string;
-    })
-  | (BaseMarkdownNode & { readonly type: "image" | "link" | "definition"; readonly url: string })
-  | (BaseMarkdownNode & { readonly type: "imageReference"; readonly identifier: string })
-  | (BaseMarkdownNode & {
-      readonly type: "strong" | "table";
-      readonly children: readonly MarkdownNode[];
-    })
-  | (BaseMarkdownNode & {
-      readonly type:
-        | "root"
-        | "paragraph"
-        | "blockquote"
-        | "list"
-        | "listItem"
-        | "tableRow"
-        | "tableCell"
-        | "emphasis"
-        | "delete"
-        | "footnoteDefinition"
-        | "footnoteReference"
-        | "thematicBreak"
-        | "break"
-        | "linkReference"
-        | "yaml"
-        | "toml";
-      readonly children?: readonly MarkdownNode[];
-    });
 
 export interface MarkdownLink {
   readonly line: number;
   readonly url: string;
+  readonly graphEdge: boolean;
 }
 
 export interface IndexedMarkdownDocument {
@@ -75,11 +26,23 @@ export interface IndexedMarkdownDocument {
   readonly links: readonly MarkdownLink[];
 }
 
-function* walk(node: MarkdownNode): Generator<MarkdownNode> {
-  yield node;
-  if ("children" in node && node.children) {
-    for (const child of node.children) yield* walk(child);
+export interface MarkdownNodeEntry {
+  readonly node: Nodes;
+  readonly parent: Nodes | null;
+}
+
+function* walkWithParent(node: Nodes, parent: Nodes | null = null): Generator<MarkdownNodeEntry> {
+  yield { node, parent };
+  if ("children" in node) {
+    for (const child of node.children) yield* walkWithParent(child, node);
   }
+}
+
+function parseMarkdown(source: string) {
+  return fromMarkdown(source, {
+    extensions: [gfmFootnote(), gfmTable()],
+    mdastExtensions: [gfmFootnoteFromMarkdown(), gfmTableFromMarkdown()],
+  });
 }
 
 function endsInsideComment(html: string): boolean {
@@ -92,12 +55,8 @@ function endsInsideComment(html: string): boolean {
   return open;
 }
 
-function commentContinuation(
-  tree: MarkdownNode,
-  source: string,
-  cursor: number,
-): number | undefined {
-  for (const node of walk(tree)) {
+function commentContinuation(tree: Nodes, source: string, cursor: number): number | undefined {
+  for (const { node } of walkWithParent(tree)) {
     if ((node.type !== "html" && node.type !== "text") || !node.value.includes("<!--")) continue;
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
@@ -115,7 +74,7 @@ function commentContinuation(
 
 export function markdownDocument(source: string) {
   let visible = source;
-  let tree = parseMarkdown(visible) as unknown as MarkdownNode;
+  let tree = parseMarkdown(visible);
   let cursor = 0;
   // A blank line can end an HTML block before its comment closes. Reparse after
   // each continuation because a hidden fence can change all subsequent blocks.
@@ -129,16 +88,37 @@ export function markdownDocument(source: string) {
     const mask = visible.slice(start, end).replace(/[^\r\n]+/g, " ");
     visible = visible.slice(0, start) + mask + visible.slice(end);
     cursor = start + mask.length;
-    tree = parseMarkdown(visible) as unknown as MarkdownNode;
+    tree = parseMarkdown(visible);
   }
-  return { source: visible, nodes: walk(tree) };
+  return { source: visible, entries: [...walkWithParent(tree)] };
 }
 
-export function markdownNodes(source: string): Iterable<MarkdownNode> {
-  return markdownDocument(source).nodes;
+export function stripHtmlComments(html: string): string {
+  const fragment = parseFragment(html, { sourceCodeLocationInfo: true });
+  const spans: Array<[number, number]> = [];
+  const stack: DefaultTreeAdapterTypes.ChildNode[] = [...fragment.childNodes];
+  for (const child of stack) {
+    if (child.nodeName === "#comment" && child.sourceCodeLocation) {
+      spans.push([child.sourceCodeLocation.startOffset, child.sourceCodeLocation.endOffset]);
+      continue;
+    }
+    if ("childNodes" in child) {
+      stack.push(...child.childNodes);
+    }
+  }
+  if (spans.length === 0) return html;
+  spans.sort((a, b) => a[0] - b[0]);
+  let out = "";
+  let pos = 0;
+  for (const [start, end] of spans) {
+    if (start < pos) continue;
+    out += html.slice(pos, start) + html.slice(start, end).replace(/[^\n]/g, "");
+    pos = end;
+  }
+  return out + html.slice(pos);
 }
 
-export function headingText(node: HeadingNode): string {
+export function headingText(node: Heading): string {
   return mdastText(node, { includeHtml: false, includeImageAlt: false })
     .replace(/\r\n?|\n/g, " ")
     .trim();
@@ -161,7 +141,8 @@ function collectHtmlAnchorsAndLinks(
         const attrLine = child.sourceCodeLocation?.attrs?.[name]?.startLine ?? 1;
         links.push({
           line: baseLine + attrLine - 1,
-          url: value.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, ""),
+          url: trimAsciiSpace(value),
+          graphEdge: true,
         });
       }
     }
@@ -173,7 +154,14 @@ export function indexMarkdownDocument(source: string): IndexedMarkdownDocument {
   const slugger = new GithubSlugger();
   const anchors = new Set<string>();
   const links: MarkdownLink[] = [];
-  for (const node of markdownNodes(source)) {
+  const { entries } = markdownDocument(source);
+  const usedDefinitions = new Set<string>();
+  for (const { node } of entries) {
+    if (node.type === "linkReference" || node.type === "imageReference") {
+      usedDefinitions.add(node.identifier.toLowerCase());
+    }
+  }
+  for (const { node } of entries) {
     const line = node.position?.start.line ?? 1;
     if (node.type === "html") {
       collectHtmlAnchorsAndLinks(
@@ -187,8 +175,14 @@ export function indexMarkdownDocument(source: string): IndexedMarkdownDocument {
       const text = headingText(node);
       if (text) anchors.add(slugger.slug(text));
     }
-    if (node.type === "link" || node.type === "image" || node.type === "definition") {
-      links.push({ line, url: node.url.trim() });
+    if (node.type === "link" || node.type === "image") {
+      links.push({ line, url: trimAsciiSpace(node.url), graphEdge: true });
+    } else if (node.type === "definition") {
+      links.push({
+        line,
+        url: trimAsciiSpace(node.url),
+        graphEdge: usedDefinitions.has(node.identifier.toLowerCase()),
+      });
     }
   }
   return { anchors, links };

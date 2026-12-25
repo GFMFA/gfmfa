@@ -79,6 +79,37 @@ function popSccComponent(stack: string[], onStack: Set<string>, root: string): s
   return component;
 }
 
+interface TarjanFrame {
+  readonly node: string;
+  readonly neighbors: readonly string[];
+  nextIdx: number;
+}
+
+function lowerLowlink(lowlink: Map<string, number>, node: string, candidate: number): void {
+  const current = lowlink.get(node);
+  if (current === undefined || candidate < current) lowlink.set(node, candidate);
+}
+
+function finishTarjanFrame(
+  frame: TarjanFrame,
+  callStack: TarjanFrame[],
+  index: ReadonlyMap<string, number>,
+  lowlink: Map<string, number>,
+  tarjanStack: string[],
+  onStack: Set<string>,
+  components: string[][],
+): void {
+  callStack.pop();
+  if (lowlink.get(frame.node) === index.get(frame.node)) {
+    const component = popSccComponent(tarjanStack, onStack, frame.node);
+    if (component.length > 1) components.push(component.sort());
+  }
+  const caller = callStack[callStack.length - 1];
+  if (caller) {
+    lowerLowlink(lowlink, caller.node, lowlink.get(frame.node) ?? 0);
+  }
+}
+
 function findStronglyConnectedComponents(
   adjacency: ReadonlyMap<string, ReadonlyMap<string, number>>,
 ): string[][] {
@@ -86,33 +117,31 @@ function findStronglyConnectedComponents(
   const index = new Map<string, number>();
   const lowlink = new Map<string, number>();
   const onStack = new Set<string>();
-  const stack: string[] = [];
+  const tarjanStack: string[] = [];
   const components: string[][] = [];
 
-  function strongConnect(node: string): void {
-    const nodeIdx = nextIndex++;
-    index.set(node, nodeIdx);
-    lowlink.set(node, nodeIdx);
-    stack.push(node);
+  function enterNode(node: string): TarjanFrame {
+    const idx = nextIndex++;
+    index.set(node, idx);
+    lowlink.set(node, idx);
+    tarjanStack.push(node);
     onStack.add(node);
-
-    for (const next of sortedKeys(adjacency.get(node))) {
-      if (!index.has(next)) {
-        strongConnect(next);
-        lowlink.set(node, Math.min(lowlink.get(node) ?? nodeIdx, lowlink.get(next) ?? nodeIdx));
-      } else if (onStack.has(next)) {
-        lowlink.set(node, Math.min(lowlink.get(node) ?? nodeIdx, index.get(next) ?? nodeIdx));
-      }
-    }
-
-    if (lowlink.get(node) === nodeIdx) {
-      const component = popSccComponent(stack, onStack, node);
-      if (component.length > 1) components.push(component.sort());
-    }
+    return { node, neighbors: sortedKeys(adjacency.get(node)), nextIdx: 0 };
   }
 
-  for (const node of sortedKeys(adjacency)) {
-    if (!index.has(node)) strongConnect(node);
+  for (const root of sortedKeys(adjacency)) {
+    if (index.has(root)) continue;
+    const callStack: TarjanFrame[] = [enterNode(root)];
+    while (callStack.length > 0) {
+      const frame = callStack[callStack.length - 1];
+      if (frame.nextIdx < frame.neighbors.length) {
+        const next = frame.neighbors[frame.nextIdx++];
+        if (!index.has(next)) callStack.push(enterNode(next));
+        else if (onStack.has(next)) lowerLowlink(lowlink, frame.node, index.get(next) ?? 0);
+      } else {
+        finishTarjanFrame(frame, callStack, index, lowlink, tarjanStack, onStack, components);
+      }
+    }
   }
   return components.sort((a, b) => a[0].localeCompare(b[0]));
 }
@@ -132,7 +161,7 @@ function reconstructCycle(
   return path.reverse();
 }
 
-function shortestWitnessCycle(
+function representativeCycle(
   component: readonly string[],
   adjacency: ReadonlyMap<string, ReadonlyMap<string, number>>,
 ): { path: string[]; line: number } | null {
@@ -170,6 +199,7 @@ function validateLink(
   relPath: string,
   line: number,
   url: string,
+  graphEdge: boolean,
   documents: ReadonlyMap<string, IndexedMarkdownDocument>,
   workspacePaths: ReadonlySet<string>,
 ): { violation?: string; edgeTarget?: string } {
@@ -201,7 +231,7 @@ function validateLink(
       violation: `${location}: relative link "${url}" links an individual ADR; link to its docs/adr/ directory instead`,
     };
   }
-  if (path && target !== relPath && documents.has(target) && !isDistOutput(target)) {
+  if (graphEdge && path && target !== relPath && documents.has(target) && !isDistOutput(target)) {
     return { edgeTarget: target };
   }
   return {};
@@ -215,8 +245,8 @@ function checkDocumentLinks(
   violations: string[],
 ): void {
   const edges = new Map<string, number>();
-  for (const { url, line } of documents.get(relPath)?.links ?? []) {
-    const result = validateLink(relPath, line, url, documents, workspacePaths);
+  for (const { url, line, graphEdge } of documents.get(relPath)?.links ?? []) {
+    const result = validateLink(relPath, line, url, graphEdge, documents, workspacePaths);
     if (result.violation) {
       violations.push(result.violation);
     } else if (result.edgeTarget && !edges.has(result.edgeTarget)) {
@@ -245,7 +275,6 @@ export function checkDocs(repoRoot: string, entries?: readonly WorkspaceEntry[])
     try {
       source = readFileSync(fullPath, "utf8");
     } catch (err) {
-      if (isDistOutput(relPath)) continue;
       const msg = err instanceof Error ? err.message : String(err);
       violations.push(`${relPath}:1: cannot read file (${msg})`);
       continue;
@@ -260,7 +289,7 @@ export function checkDocs(repoRoot: string, entries?: readonly WorkspaceEntry[])
   }
 
   for (const component of findStronglyConnectedComponents(adjacency)) {
-    const witness = shortestWitnessCycle(component, adjacency);
+    const witness = representativeCycle(component, adjacency);
     if (witness) {
       violations.push(
         `${witness.path[0]}:${witness.line}: relative-link cycle "${witness.path.join(" -> ")}" (keep documentation pointers strictly downward)`,

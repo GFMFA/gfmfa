@@ -1,8 +1,14 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
+import type { Heading, Nodes } from "mdast";
 import { type DefaultTreeAdapterTypes, parseFragment } from "parse5";
 import { checkTitle } from "./commit-msg.ts";
 import { ghJson, isRecord, loadGithubEventPayload, RepoError } from "./git.ts";
-import { type HeadingNode, headingText, type MarkdownNode, markdownDocument } from "./markdown.ts";
+import {
+  headingText,
+  type MarkdownNodeEntry,
+  markdownDocument,
+  stripHtmlComments,
+} from "./markdown.ts";
 
 const MD_ISSUE_LINK_RE =
   /\[[^\]]+\]\((https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[0-9]+)(?:#[^\s)]+)?\)/g;
@@ -30,8 +36,19 @@ function countIssueRefs(line: string): number {
   return count;
 }
 
-function isSection(node: MarkdownNode): node is HeadingNode {
-  return node.type === "heading" && node.depth === 2 && node.position?.start.column === 1;
+function isTopLevelSection(
+  entry: MarkdownNodeEntry,
+  rawLines: readonly string[],
+): entry is {
+  readonly node: Heading;
+  readonly parent: Nodes;
+} {
+  const { node, parent } = entry;
+  if (node.type !== "heading" || node.depth !== 2 || parent?.type !== "root") return false;
+  const lineIdx = (node.position?.start.line ?? 1) - 1;
+  const column = (node.position?.start.column ?? 1) - 1;
+  const rawLine = rawLines[lineIdx] ?? "";
+  return !/\S/.test(rawLine.slice(0, column));
 }
 
 function unclosedRawTextTag(html: string): RegExp | null {
@@ -51,10 +68,11 @@ function unclosedRawTextTag(html: string): RegExp | null {
   return pending;
 }
 
-function visibleSectionNodes(nodes: readonly MarkdownNode[]): MarkdownNode[] {
-  const visible: MarkdownNode[] = [];
+function filterVisibleEntries(entries: readonly MarkdownNodeEntry[]): MarkdownNodeEntry[] {
+  const visible: MarkdownNodeEntry[] = [];
   let hiddenUntil: RegExp | null = null;
-  for (const node of nodes) {
+  for (const entry of entries) {
+    const { node, parent } = entry;
     if (hiddenUntil) {
       if (node.type === "html" && hiddenUntil.test(node.value)) {
         const rest: string = node.value.replace(
@@ -63,7 +81,7 @@ function visibleSectionNodes(nodes: readonly MarkdownNode[]): MarkdownNode[] {
         );
         hiddenUntil = rest ? unclosedRawTextTag(rest) : null;
         if (rest && parseFragment(rest).childNodes.some(htmlContent)) {
-          visible.push({ ...node, value: rest });
+          visible.push({ node: { ...node, value: rest }, parent });
         }
       }
       continue;
@@ -71,28 +89,31 @@ function visibleSectionNodes(nodes: readonly MarkdownNode[]): MarkdownNode[] {
     if (node.type === "html") {
       hiddenUntil = unclosedRawTextTag(node.value);
     }
-    visible.push(node);
+    visible.push(entry);
   }
   return visible;
 }
 
-function sliceSection(nodes: readonly MarkdownNode[], index: number): MarkdownNode[] {
-  const heading = nodes[index];
-  const end = nodes.findIndex((node, i) => i > index && isSection(node));
-  return visibleSectionNodes(
-    nodes
-      .slice(index + 1, end < 0 ? undefined : end)
-      .filter((node) => (node.position?.start.line ?? 0) > (heading.position?.end.line ?? 0)),
-  );
+function sliceSection(
+  entries: readonly MarkdownNodeEntry[],
+  index: number,
+  rawLines: readonly string[],
+): MarkdownNodeEntry[] {
+  const heading = entries[index].node;
+  const end = entries.findIndex((entry, i) => i > index && isTopLevelSection(entry, rawLines));
+  return entries
+    .slice(index + 1, end < 0 ? undefined : end)
+    .filter(({ node }) => (node.position?.start.line ?? 0) > (heading.position?.end.line ?? 0));
 }
 
 function hasText(value: string): boolean {
   return /[^\s\u200B]/.test(value);
 }
 
-function hasContent(node: MarkdownNode): boolean {
+function hasContent(node: Nodes, sameLineOnly = false): boolean {
   switch (node.type) {
     case "text":
+      return hasText(sameLineOnly ? node.value.split("\n", 1)[0] : node.value);
     case "inlineCode":
     case "code":
       return hasText(node.value);
@@ -117,13 +138,28 @@ function htmlContent(node: DefaultTreeAdapterTypes.ChildNode): boolean {
   return node.childNodes.some(htmlContent);
 }
 
-function fields(nodes: Iterable<MarkdownNode>, labels: readonly string[]) {
+function startsPhysicalLine(node: Nodes, maskedLines: readonly string[]): boolean {
+  const startLine = (node.position?.start.line ?? 1) - 1;
+  const startCol = (node.position?.start.column ?? 1) - 1;
+  return !/\S/.test((maskedLines[startLine] ?? "").slice(0, startCol));
+}
+
+function fields(
+  entries: Iterable<MarkdownNodeEntry>,
+  labels: readonly string[],
+  maskedLines: readonly string[],
+) {
   const result: { label: string; filled: boolean }[] = [];
-  let labelText: MarkdownNode | undefined;
+  let labelText: Nodes | undefined;
   let fieldLine = -1;
-  for (const node of nodes) {
+  for (const { node, parent } of entries) {
     if (node === labelText) continue;
-    if (node.type === "strong" && node.children.length === 1) {
+    if (
+      parent?.type === "paragraph" &&
+      node.type === "strong" &&
+      node.children.length === 1 &&
+      startsPhysicalLine(node, maskedLines)
+    ) {
       const child = node.children[0];
       if (child.type === "text" && labels.includes(child.value)) {
         labelText = child;
@@ -133,23 +169,23 @@ function fields(nodes: Iterable<MarkdownNode>, labels: readonly string[]) {
       }
     }
     const current = result.at(-1);
-    if (current && (node.position?.start.line ?? -1) === fieldLine && hasContent(node)) {
+    if (current && (node.position?.start.line ?? -1) === fieldLine && hasContent(node, true)) {
       current.filled = true;
     }
   }
   return result;
 }
 
-function collectSubtreeNodes(root: MarkdownNode, out: Set<MarkdownNode>): void {
+function collectSubtreeNodes(root: Nodes, out: Set<Nodes>): void {
   out.add(root);
-  if ("children" in root && root.children) {
+  if ("children" in root) {
     for (const child of root.children) collectSubtreeNodes(child, out);
   }
 }
 
-function checkEvidenceSection(nodes: readonly MarkdownNode[]): string[] {
-  const ignored = new Set<MarkdownNode>();
-  for (const node of nodes) {
+function checkEvidenceSection(entries: readonly MarkdownNodeEntry[]): string[] {
+  const ignored = new Set<Nodes>();
+  for (const { node } of entries) {
     if (node.type === "strong" && node.children.length === 1) {
       const child = node.children[0];
       if (child.type === "text" && EVIDENCE_SCAFFOLD_LABELS.has(child.value)) {
@@ -165,17 +201,20 @@ function checkEvidenceSection(nodes: readonly MarkdownNode[]): string[] {
       if (headerRow) collectSubtreeNodes(headerRow, ignored);
     }
   }
-  if (!nodes.some((node) => !ignored.has(node) && hasContent(node))) {
+  if (!entries.some(({ node }) => !ignored.has(node) && hasContent(node))) {
     return ['"## Evidence" is empty'];
   }
   return [];
 }
 
-function checkMergeDangerSection(nodes: readonly MarkdownNode[]): string[] {
-  const entries = fields(nodes, MERGE_DANGER_LABELS);
+function checkMergeDangerSection(
+  entries: readonly MarkdownNodeEntry[],
+  maskedLines: readonly string[],
+): string[] {
+  const found = fields(entries, MERGE_DANGER_LABELS, maskedLines);
   const problems: string[] = [];
   for (const label of MERGE_DANGER_LABELS) {
-    if (!entries.some((entry) => entry.label === label && entry.filled)) {
+    if (!found.some((entry) => entry.label === label && entry.filled)) {
       problems.push(`"## Merge Danger" is missing "**${label}**"`);
     }
   }
@@ -183,11 +222,16 @@ function checkMergeDangerSection(nodes: readonly MarkdownNode[]): string[] {
 }
 
 export function checkPrBody(body: string): string[] {
-  const document = markdownDocument(body.replace(/\r\n?/g, "\n"));
+  const normalized = body.replace(/\r\n?/g, "\n");
+  const rawLines = normalized.split("\n");
+  const document = markdownDocument(normalized);
   const { source } = document;
-  const nodes = [...document.nodes];
+  const maskedLines = source.split("\n");
+  const entries = filterVisibleEntries(document.entries);
   const problems: string[] = [];
-  const headings = nodes.map((node) => (isSection(node) ? headingText(node) : undefined));
+  const headings = entries.map((entry) =>
+    isTopLevelSection(entry, rawLines) ? headingText(entry.node) : undefined,
+  );
   function requiredHeading(name: string): number {
     const index = headings.indexOf(name);
     if (index === -1) problems.push(`missing "## ${name}"`);
@@ -207,14 +251,12 @@ export function checkPrBody(body: string): string[] {
   }
 
   if (summaryIdx !== -1) {
-    let header = source.slice(0, nodes[summaryIdx].position?.start.offset);
-    for (const node of nodes.slice(0, summaryIdx).reverse()) {
+    let header = source.slice(0, entries[summaryIdx].node.position?.start.offset);
+    for (const { node } of entries.slice(0, summaryIdx).reverse()) {
       if (node.type !== "html" || !node.position) continue;
       const { start, end } = node.position;
-      const visible = node.value.replace(/<!--[\s\S]*?(?:--!?>|$)/g, (comment: string) =>
-        comment.replace(/[^\n]/g, ""),
-      );
-      header = header.slice(0, start.offset) + visible + header.slice(end.offset);
+      header =
+        header.slice(0, start.offset) + stripHtmlComments(node.value) + header.slice(end.offset);
     }
     for (const line of header.split("\n")) {
       const trimmed = line.trim();
@@ -222,13 +264,17 @@ export function checkPrBody(body: string): string[] {
         problems.push(`header line "${trimmed}" must reference one issue`);
       }
     }
-    if (!sliceSection(nodes, summaryIdx).some(hasContent)) problems.push('"## Summary" is empty');
+    if (!sliceSection(entries, summaryIdx, rawLines).some(({ node }) => hasContent(node))) {
+      problems.push('"## Summary" is empty');
+    }
   }
   if (evidenceIdx !== -1) {
-    problems.push(...checkEvidenceSection(sliceSection(nodes, evidenceIdx)));
+    problems.push(...checkEvidenceSection(sliceSection(entries, evidenceIdx, rawLines)));
   }
   if (mergeDangerIdx !== -1) {
-    problems.push(...checkMergeDangerSection(sliceSection(nodes, mergeDangerIdx)));
+    problems.push(
+      ...checkMergeDangerSection(sliceSection(entries, mergeDangerIdx, rawLines), maskedLines),
+    );
   }
   return problems;
 }
