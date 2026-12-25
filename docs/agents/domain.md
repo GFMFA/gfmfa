@@ -1,37 +1,37 @@
 # Domain Docs
 
-How engineering skills consume this repo's domain documentation when exploring the codebase.
+How the engineering skills should consume this repo's domain documentation when exploring the codebase.
 
 ## Before exploring, read these
 
-- **`GLOSSARY-MAP.md`** at the repo root: lists every bounded context and links to its `GLOSSARY.md`. Read each glossary relevant to the topic.
-- **`docs/adr/`** and **`projects/<name>/docs/adr/`**: read architectural decision records that touch the area you are about to work in.
+- **[`GLOSSARY-MAP.md`](../../GLOSSARY-MAP.md)** at the repo root: lists every bounded context and links to its `GLOSSARY.md`. Read each one relevant to the topic.
+- **[`docs/adr/`](../adr/)** and **`projects/<name>/docs/adr/`**: read ADRs that touch the area you are about to work in.
 
-If any target file does not exist yet, **proceed silently**. Do not flag its absence or suggest creating it upfront. `/domain-modeling` creates a context's `GLOSSARY.md` and registers it in `GLOSSARY-MAP.md` when its first domain term is resolved, and records ADRs under the rules in [CONTRIBUTING.md](../../CONTRIBUTING.md#documentation-and-decisions).
+If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill creates a context's `GLOSSARY.md` and registers it in `GLOSSARY-MAP.md` lazily when its first term is resolved, and creates ADRs when decisions actually crystallise.
 
 ## File structure
 
-Multi-context layout rooted at `GLOSSARY-MAP.md`:
+Multi-context repo rooted at `GLOSSARY-MAP.md`:
 
 ```
 /
 ├── GLOSSARY-MAP.md
-├── docs/adr/
+├── docs/adr/                          ← system-wide decisions
 ├── projects/
 │   └── <name>/
 │       ├── GLOSSARY.md
-│       └── docs/adr/
+│       └── docs/adr/                  ← context-specific decisions
 └── tools/
 ```
 
 ## Use the glossary's vocabulary
 
-When naming a domain concept in code, tests, docs, issues, or pull requests, use the canonical term from the relevant `GLOSSARY.md` and avoid synonyms it rejects.
+When your output names a domain concept (in code, tests, docs, issues, or pull requests), use the term as defined in the relevant `GLOSSARY.md`. Don't drift to synonyms the glossary explicitly avoids.
 
-If a needed concept is missing from the glossary, reconsider whether new vocabulary is warranted or note the gap for `/domain-modeling`.
+If the concept you need isn't in the glossary yet, that's a signal. Either you're inventing language the project doesn't use (reconsider), or there's a real gap (note it for `/domain-modeling`).
 
 ## Flag ADR conflicts
 
-If your output contradicts an existing ADR, surface the conflict explicitly rather than silently overriding it:
+If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:
 
-> _Contradicts [ADR-0002](../adr/0002-monorepo-layout-and-tooling-backbone.md) on monorepo layout and tooling backbone, but worth reopening because…_
+> _Contradicts `ADR-<number>` on `<decision>`, but worth reopening because…_

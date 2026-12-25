@@ -13,10 +13,15 @@ Portal separates data ownership across three systems without cross-system bidire
 ## Documentation
 
 - [Domain glossary](GLOSSARY.md) defines canonical terms for identity, collaboration, and files.
-- [ADR-0005](docs/adr/0005-single-credential-and-sidecar-coordination.md) explains the single GitHub write credential, clean Markdown, and D1 coordination model.
-- [ADR-0006](docs/adr/0006-three-layer-file-model-and-flat-drive-store.md) explains the three-layer file model and flat Google Drive byte store.
-- [ADR-0007](docs/adr/0007-narrowed-external-write-confirmation.md) explains the narrowed external-write confirmation protocol.
-- [Operator guide](docs/operations.md) covers provisioning, static backup and clean Day 1 initialization, private configuration, sandbox acceptance, production release, and recovery.
+- [Architectural decisions](docs/adr/) record active Portal architecture trade-offs and rationale.
+- [Operator guide](docs/operations.md) covers provisioning, private configuration, sandbox acceptance, production release, and recovery.
+
+## Conventions
+
+- Register user-facing UI strings in [src/copy.ts](src/copy.ts) so locale overrides cover every visible label, and keep shared styling tokens in [web/tokens.css](web/tokens.css).
+- Keep [src/drive.ts](src/drive.ts) limited to Google Drive HTTP transport so upload, purge, and scheduled storage lifecycle remain owned by [src/storage.ts](src/storage.ts).
+- Keep Contribution creation confirmation, receipt retention, and outbox notification retries consolidated in [src/confirmations.ts](src/confirmations.ts).
+- Keep Worker and browser tests on public seams using stateful boundary fakes in [test/boundary.ts](test/boundary.ts) with binding-level D1 fault injection.
 
 ## Local verification
 
@@ -27,9 +32,9 @@ Match the Node version in [verify.yml](../../.github/workflows/verify.yml) and t
 | Markdown mentions or YAML issue templates | `node --test test/codec.test.ts` | Every codec and template test passes. |
 | Configuration diagnostics or Worker routing | `node --test test/operator.test.ts` | Configuration and routing tests pass without printing secret values. |
 | Live verification or contract probe logic | `node --test test/probe.test.ts` | Probe selection, evidence, and cleanup tests pass. |
-| Worker behavior or Day 1 D1 schema | `pnpm exec vitest run` | Worker tests pass on fresh D1 databases with the [Day 1 migration](migrations/0001_portal.sql). |
+| Worker behavior or D1 schema | `pnpm exec vitest run` | Worker tests pass on fresh D1 databases with [migrations/0001_portal.sql](migrations/0001_portal.sql). |
 | Web client or browser flows | Run `pnpm exec playwright install chromium --only-shell` once, then `pnpm run browser`. | Playwright passes [browser journeys](browser/portal.spec.ts) against an isolated loopback Worker and real queue consumer. |
 | Deployment gates | `node --test ../../tools/test/portal-workflow.test.ts` | Workflow gate tests pass. |
 | Production bundle | `pnpm exec cf build` | Cloudflare builds the Worker and static client bundle. |
 
-Worker and browser tests share stateful boundary fakes in [test/boundary.ts](test/boundary.ts) with binding-level D1 fault injection. Local checks use synthetic data; run [sandbox acceptance](docs/operations.md#acceptance-evidence) before releasing deployment, configuration, adapter, or fake changes.
+Local checks use synthetic data. Pass them before running [sandbox acceptance](docs/operations.md#acceptance-evidence) for deployment, configuration, adapter, or fake changes.

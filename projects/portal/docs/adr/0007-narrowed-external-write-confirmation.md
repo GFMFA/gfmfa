@@ -1,19 +1,14 @@
 # Narrowed external-write confirmation protocol
 
-Portal applies its three-outcome confirmation contract exclusively to three non-transactional external mutations: non-idempotent GitHub Contribution creations, Google Drive chunked byte uploads and explicit admin purges, and outbound email sends for single-recipient Invites and sign-in verification challenges. Folders, Library Entries, and Assignments commit atomically in D1. Post-mutation notifications for idempotent GitHub edits and state changes queue through a D1 outbox with direct Queue fallback.
-
-The three outcomes and required actions are:
-
-1. **Definite pre-execution rejection**: release the reservation or lock so the Member can retry cleanly.
-2. **Unknown outcome after a lost response or network interruption**: keep the reservation or intent so duplicate creations stay blocked until recovery observes provider state.
-3. **Provider confirmation**: return success to the Member immediately and converge remaining local state or follow-up work asynchronously.
+Non-transactional writes to external providers cannot share a D1 transaction, and safe recovery depends on whether the remote mutation can be observed or retried cleanly. Portal keeps Folders, Library Entries, and Assignments as plain D1 transactions, and matches each external operation's coordination strategy to its provider semantics.
 
 ## Considered Options
 
-- **Broad change-lease locking across Assignments, Drive Folders, and Drive moves**, superseded from ADR-0004. Locking existing GitHub nodes for body-rewriting Assignments and coordinating nine-state Drive transitions added recovery complexity that disappears once Assignments and Library operations live solely in D1.
+- **Broad change-lease locking across Assignments, Drive Folders, and Drive moves.** Our earlier Portal design locked existing GitHub nodes for body-rewriting Assignments and coordinated mirrored Drive folder transitions. We dropped it because moving Assignments and Library operations solely into D1 removes the need for cross-system leases there.
 - **Retry every failed external creation automatically.** A dropped response is indistinguishable from a dropped request and would publish duplicate Contributions.
 
 ## Consequences
 
-- Once GitHub confirms a new Contribution, Portal records the receipt in D1, enqueues the repair job, and returns HTTP 200 rather than HTTP 500. If both D1 and Queue reject retention, the response includes `recoveryRequired: true`.
-- A failed sign-in code or single-recipient Invite email send rolls back the new challenge, cooldown, or Invite atomically so the actor can retry immediately.
+- **GitHub Contribution creations**: definite pre-execution rejections release the reservation for clean retry. Unknown outcomes retain the reservation to prevent duplicate submissions; operators must check GitHub before deciding how to recover. Once GitHub confirms creation, local follow-up failures do not turn that confirmation into a failed submission, and unfinished Sidecar, Assignment, label, or notification work recovers from a retained receipt or Queue message, surfacing a recovery warning only when both handoffs fail.
+- **Google Drive uploads and explicit admin purges**: definite rejections release the transfer or purge lock cleanly. Interrupted uploads reconcile against Drive state under the root directory, and interrupted admin purges retry idempotent deletion forward until the Drive object is missing rather than reviving the Asset.
+- **Outbound single-recipient Invite and sign-in emails**: send failures roll back the newly created local rows atomically so the actor can retry immediately.

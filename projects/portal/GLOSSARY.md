@@ -15,7 +15,7 @@ A person admitted to **Portal** with a verified email address, a real name and a
 _Avoid_: User, account, subscriber
 
 **Portal Role**:
-A **Member**'s workspace-wide authority in **Portal**, either `admin` or `member`. It is independent of GitHub permissions and **Group** leadership.
+A **Member**'s workspace-wide authority in **Portal**, either administrator or ordinary member. It is independent of GitHub permissions and **Group** leadership.
 _Avoid_: Organization role, permission tier, access level
 
 **Group**:
