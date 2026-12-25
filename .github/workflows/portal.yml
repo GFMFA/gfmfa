@@ -88,7 +88,20 @@ jobs:
           PORTAL_SETTINGS: ${{ secrets.PORTAL_SETTINGS }}
       - run: |
           test -n "$PORTAL_DOMAIN"
+          test -n "$PORTAL_DB"
           pnpm exec cf build
+          node <<'NODE'
+          try {
+            const { env } = require("./.cloudflare/output/v1/workers/default/worker.config.json");
+            if (env.DB.type === "d1" && env.DB.id === process.env.PORTAL_DB) process.exit(0);
+          } catch {
+            // JSON parse errors can include private configuration.
+          }
+          console.error("Cannot verify the built Worker's D1 binding");
+          process.exit(1);
+          NODE
+        env:
+          PORTAL_DB: ${{ secrets.PORTAL_DB }}
       - run: |
           pnpm exec cf d1 migrations apply "$PORTAL_DB"
           pnpm exec cf deploy --prebuilt --secrets-file "$RUNNER_TEMP/portal.json"
