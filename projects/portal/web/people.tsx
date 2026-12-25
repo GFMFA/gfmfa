@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Upload } from "./files.tsx";
+import { Upload } from "./media.tsx";
 import {
   Avatar,
   api,
@@ -159,39 +159,40 @@ export function DirectoryPage({ me }: { me: Person }) {
       <div className="sheet">
         {data.members
           .filter((p) => !group || rank(p.id, group))
-          .map((p) => (
-            <article className="member-row" key={p.id}>
-              <div className="row" style={{ marginTop: 0 }}>
-                <Avatar person={p} />
-                <div className="grow">
-                  <div className="row" style={{ margin: 0 }}>
-                    <strong>{p.name}</strong>
-                    <span className="meta">{p.real}</span>
-                    {p.login && <span className="meta">@{p.login}</span>}
-                    {p.role === "admin" && <span className="status-open">{t("Admin")}</span>}
-                  </div>
-                  {p.summary && <p style={{ marginTop: 4 }}>{p.summary}</p>}
-                  <div className="entry-meta">
-                    <span>{p.email}</span>
-                    {p.phone && <span>{p.phone}</span>}
-                    {p.contact && <span>{p.contact}</span>}
-                    {data.groups
-                      .filter((g) => rank(p.id, g.id))
-                      .map((g) => (
-                        <span key={g.id}>
-                          {g.name}
-                          {rank(p.id, g.id) === "lead" ? ` (${t("Lead")})` : ""}
-                        </span>
-                      ))}
+          .map((p) => {
+            const manageableGroups = managed.filter((g) => isAdmin || rank(p.id, g.id) !== "lead");
+            const canManageRole = isAdmin && p.id !== me.id;
+            return (
+              <article className="member-row" key={p.id}>
+                <div className="row" style={{ marginTop: 0 }}>
+                  <Avatar person={p} />
+                  <div className="grow">
+                    <div className="row" style={{ margin: 0 }}>
+                      <strong>{p.name}</strong>
+                      <span className="meta">{p.real}</span>
+                      {p.login && <span className="meta">@{p.login}</span>}
+                      {p.role === "admin" && <span className="status-open">{t("Admin")}</span>}
+                    </div>
+                    {p.summary && <p style={{ marginTop: 4 }}>{p.summary}</p>}
+                    <div className="entry-meta">
+                      <span>{p.email}</span>
+                      {p.phone && <span>{p.phone}</span>}
+                      {p.contact && <span>{p.contact}</span>}
+                      {data.groups
+                        .filter((g) => rank(p.id, g.id))
+                        .map((g) => (
+                          <span key={g.id}>
+                            {g.name}
+                            {rank(p.id, g.id) === "lead" ? ` (${t("Lead")})` : ""}
+                          </span>
+                        ))}
+                    </div>
                   </div>
                 </div>
-              </div>
-              {(managed.length > 0 || isAdmin) && (
-                <details>
-                  <summary>{t("Manage")}</summary>
-                  {managed
-                    .filter((g) => isAdmin || rank(p.id, g.id) !== "lead")
-                    .map((g) => (
+                {(manageableGroups.length > 0 || canManageRole) && (
+                  <details>
+                    <summary>{t("Manage")}</summary>
+                    {manageableGroups.map((g) => (
                       <label key={g.id} style={{ marginTop: 10, maxWidth: 280 }}>
                         {g.name}
                         <select
@@ -211,31 +212,32 @@ export function DirectoryPage({ me }: { me: Person }) {
                         </select>
                       </label>
                     ))}
-                  {isAdmin && p.id !== me.id && (
-                    <Form submit={async (f) => save(`/members/${p.id}`, { role: f.get("role") })}>
-                      <Role value={p.role} />
-                      <div className="row">
-                        <button className="primary" type="submit">
-                          {t("Save")}
-                        </button>
-                        <button
-                          type="button"
-                          className="danger"
-                          onClick={() => {
-                            if (confirm(t("Deactivate this member and revoke all sessions?"))) {
-                              run(() => save(`/members/${p.id}`, { disable: true }));
-                            }
-                          }}
-                        >
-                          {t("Deactivate")}
-                        </button>
-                      </div>
-                    </Form>
-                  )}
-                </details>
-              )}
-            </article>
-          ))}
+                    {canManageRole && (
+                      <Form submit={async (f) => save(`/members/${p.id}`, { role: f.get("role") })}>
+                        <Role value={p.role} />
+                        <div className="row">
+                          <button className="primary" type="submit">
+                            {t("Save")}
+                          </button>
+                          <button
+                            type="button"
+                            className="danger"
+                            onClick={() => {
+                              if (confirm(t("Deactivate this member and revoke all sessions?"))) {
+                                run(() => save(`/members/${p.id}`, { disable: true }));
+                              }
+                            }}
+                          >
+                            {t("Deactivate")}
+                          </button>
+                        </div>
+                      </Form>
+                    )}
+                  </details>
+                )}
+              </article>
+            );
+          })}
       </div>
     </>
   );

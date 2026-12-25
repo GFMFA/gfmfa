@@ -1,5 +1,6 @@
-import { Download, Folder, Paperclip, RotateCcw, Trash2 } from "lucide-react";
-import { useRef, useState } from "react";
+import { ArrowLeft, Check, Folder, RotateCcw, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { Media, Upload } from "./media.tsx";
 import {
   api,
   type Directory,
@@ -61,238 +62,6 @@ function formatBytes(size: number) {
   return `${(size / 1048576).toFixed(1)} MB`;
 }
 
-async function uploadAsset(file: File, progress: (n: number) => void) {
-  const { id } = await api<{ id: string }>("/uploads", {
-    name: file.name,
-    mime: file.type || "application/octet-stream",
-    size: file.size,
-  });
-  const path = `/uploads/${id}`;
-  let offset = 0;
-  let retries = 0;
-  while (offset < file.size) {
-    const end = Math.min(file.size, offset + 8388608);
-    const chunk = file.slice(offset, end);
-    let next = offset;
-    try {
-      const r = await fetch(path, {
-        method: "PUT",
-        headers: { "Content-Range": `bytes ${offset}-${end - 1}/${file.size}` },
-        body: chunk,
-      });
-      if (r.status === 429 || r.status === 403) {
-        throw new RangeError(t("Limit reached. Check storage or try later"));
-      }
-      if (!r.ok) throw Error();
-      next = (await r.json<{ offset: number }>()).offset;
-    } catch (error) {
-      if (error instanceof RangeError) throw error;
-      next = (await api<{ offset: number }>(path, {})).offset;
-    }
-    if (next <= offset && ++retries > 3) throw Error(t("Upload stalled. Try again"));
-    if (next > offset) retries = 0;
-    offset = next;
-    progress(Math.round((100 * offset) / file.size));
-  }
-  return id;
-}
-
-export function Upload({
-  done,
-  accept,
-}: {
-  done: (id: string, file: File) => void;
-  accept?: string;
-}) {
-  const [progress, set] = useState<number>();
-  return (
-    <label className="upload">
-      <Paperclip size={16} />
-      {progress === undefined ? t("Upload") : `${progress}%`}
-      <input
-        type="file"
-        accept={accept}
-        disabled={progress !== undefined}
-        onChange={(event) => {
-          const file = event.target.files?.[0];
-          if (!file) return;
-          event.target.value = "";
-          run(async () => {
-            set(0);
-            try {
-              done(await uploadAsset(file, set), file);
-            } finally {
-              set(undefined);
-            }
-          });
-        }}
-      />
-    </label>
-  );
-}
-
-export function Editor({
-  initial = "",
-  name = "body",
-  label = t("Body"),
-  required = true,
-  people,
-}: {
-  initial?: string;
-  name?: string;
-  label?: string;
-  required?: boolean;
-  people?: Directory;
-}) {
-  const ref = useRef<HTMLTextAreaElement>(null);
-  const [busy, set] = useState(false);
-
-  function insert(value: string) {
-    const area = ref.current;
-    if (!area) return;
-    area.setRangeText(value, area.selectionStart, area.selectionEnd, "end");
-    area.dispatchEvent(new Event("input", { bubbles: true }));
-    area.focus();
-  }
-
-  function attach(id: string, file: File) {
-    insert(
-      `[${file.name.replace(/[[\]\\\n]/g, "_")} (${file.size} B)](${location.origin}/assets/${id})`,
-    );
-  }
-
-  return (
-    <div>
-      <label>
-        {label}
-        <textarea
-          ref={ref}
-          name={name}
-          required={required}
-          defaultValue={initial}
-          onPaste={(event) => {
-            const file = event.clipboardData.files[0];
-            if (file) {
-              event.preventDefault();
-              run(async () => {
-                set(true);
-                try {
-                  attach(await uploadAsset(file, () => {}), file);
-                } finally {
-                  set(false);
-                }
-              });
-            }
-          }}
-        />
-      </label>
-      <div className="row">
-        <Upload done={attach} />
-        {busy && <Loading />}
-        <select
-          aria-label={t("Mention")}
-          value=""
-          onChange={(e) => {
-            if (e.target.value) insert(`@[${e.target.value}] `);
-          }}
-        >
-          <option value="">{t("Mention")}</option>
-          {people?.members.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-      </div>
-    </div>
-  );
-}
-
-export function Media({
-  src,
-  name,
-  mime,
-  assetId,
-  writableFolders,
-}: {
-  src: string;
-  name: string;
-  mime?: string;
-  assetId?: string;
-  writableFolders?: FolderItem[];
-}) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [type, set] = useState(mime ?? "");
-  return (
-    <span
-      className="preview"
-      ref={(node) => {
-        if (!node || type || mime) return;
-        fetch(src, { headers: { Range: "bytes=0-0" } })
-          .then(async (r) => {
-            await r.body?.cancel();
-            set(r.headers.get("content-type") || "unknown");
-          })
-          .catch(() => set("unknown"));
-      }}
-    >
-      {type.startsWith("image/") && (
-        <>
-          <button
-            className="preview-trigger"
-            type="button"
-            onClick={() => dialog.current?.showModal()}
-          >
-            <img src={src} alt={name} />
-          </button>
-          <dialog ref={dialog}>
-            <button type="button" onClick={() => dialog.current?.close()}>
-              <img src={src} alt={name} />
-            </button>
-          </dialog>
-        </>
-      )}
-      {type.startsWith("audio/") && (
-        <audio controls src={src}>
-          <track kind="captions" />
-        </audio>
-      )}
-      {type.startsWith("video/") && (
-        <video controls src={src}>
-          <track kind="captions" />
-        </video>
-      )}
-      {type === "application/pdf" && <iframe title={name} src={src} />}
-      <div className="row" style={{ margin: 0 }}>
-        <a className="preview-link" href={`${src}?download`} download={name}>
-          <Download size={15} />
-          {name}
-        </a>
-        {assetId && writableFolders && writableFolders.length > 0 && (
-          <select
-            aria-label={t("Catalog to folder")}
-            value=""
-            onChange={(e) => {
-              const folderId = e.target.value;
-              if (!folderId) return;
-              run(async () => {
-                await api("/library/entries", { assetId, folderId, name });
-              });
-            }}
-          >
-            <option value="">{t("Catalog to folder")}</option>
-            {writableFolders.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.id === "root" ? t("Library") : f.name}
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
-    </span>
-  );
-}
-
 function FolderTree({
   folders,
   parentId,
@@ -341,23 +110,26 @@ function EntryRow({
             <button type="button" onClick={() => setRenaming(true)}>
               {t("Rename")}
             </button>
-            <select
-              aria-label={t("Move to folder")}
-              value={entry.folder_id}
-              onChange={(e) => {
-                const folderId = e.target.value;
-                run(async () => {
-                  await api(`/library/entries/${entry.id}`, { folderId });
-                  refresh();
-                });
-              }}
-            >
-              {folders.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.id === "root" ? t("Library") : f.name}
-                </option>
-              ))}
-            </select>
+            {folders.length > 1 && (
+              <select
+                aria-label={t("Move to folder")}
+                value={entry.folder_id}
+                onChange={(e) => {
+                  const folderId = e.target.value;
+                  if (folderId === entry.folder_id) return;
+                  run(async () => {
+                    await api(`/library/entries/${entry.id}`, { folderId });
+                    refresh();
+                  });
+                }}
+              >
+                {folders.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.id === "root" ? t("Library") : f.name}
+                  </option>
+                ))}
+              </select>
+            )}
             <button
               type="button"
               onClick={() =>
@@ -396,7 +168,7 @@ function EntryRow({
   );
 }
 
-function TrashView({ entries }: { entries: LibraryEntry[] }) {
+function TrashView({ entries, folders }: { entries: LibraryEntry[]; folders: FolderItem[] }) {
   if (!entries.length) {
     return (
       <div className="sheet">
@@ -404,12 +176,17 @@ function TrashView({ entries }: { entries: LibraryEntry[] }) {
       </div>
     );
   }
+  const folderName = (folderId: string) => {
+    const found = folders.find((f) => f.id === folderId);
+    return !found || found.id === "root" ? t("Library") : found.name;
+  };
   return (
     <div className="sheet">
       {entries.map((entry) => (
         <article className="entry-card" key={entry.id}>
           <strong>{entry.name}</strong>
           <div className="row">
+            <span className="meta">{folderName(entry.folder_id)}</span>
             <span className="meta tabular">{formatBytes(entry.size)}</span>
             <button
               type="button"
@@ -459,6 +236,7 @@ function AssetsView({
   writableFolders: FolderItem[];
   isAdmin: boolean;
 }) {
+  const [cataloged, setCataloged] = useState<Record<string, boolean>>({});
   if (!assets.length) {
     return (
       <div className="sheet">
@@ -473,29 +251,37 @@ function AssetsView({
           <Media src={`/assets/${asset.id}`} name={asset.name} mime={asset.mime} />
           <div className="row">
             <span className="meta tabular">{formatBytes(asset.size)}</span>
-            <select
-              aria-label={t("Catalog to folder")}
-              value=""
-              onChange={(e) => {
-                const folderId = e.target.value;
-                if (!folderId) return;
-                run(async () => {
-                  await api("/library/entries", {
-                    assetId: asset.id,
-                    folderId,
-                    name: asset.name,
+            {writableFolders.length > 0 && (
+              <select
+                aria-label={t("Catalog to folder")}
+                value=""
+                onChange={(e) => {
+                  const folderId = e.target.value;
+                  if (!folderId) return;
+                  run(async () => {
+                    await api("/library/entries", {
+                      assetId: asset.id,
+                      folderId,
+                      name: asset.name,
+                    });
+                    setCataloged((prev) => ({ ...prev, [asset.id]: true }));
                   });
-                  refresh();
-                });
-              }}
-            >
-              <option value="">{t("Catalog to folder")}</option>
-              {writableFolders.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.id === "root" ? t("Library") : f.name}
-                </option>
-              ))}
-            </select>
+                }}
+              >
+                <option value="">{t("Catalog to folder")}</option>
+                {writableFolders.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.id === "root" ? t("Library") : f.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            {cataloged[asset.id] && (
+              <span className="status-open row-inline" role="status">
+                <Check size={14} />
+                {t("Cataloged")}
+              </span>
+            )}
             {isAdmin && asset.status === "active" && (
               <button
                 type="button"
@@ -544,6 +330,9 @@ function LibraryView({
     (e) => e.trashed_at === null && e.folder_id === activeFolder.id,
   );
   const childFolders = lib.folders.filter((f) => f.parent === activeFolder.id);
+  const parentFolder = activeFolder.parent
+    ? lib.folders.find((f) => f.id === activeFolder.parent)
+    : undefined;
   return (
     <div className="library-shell">
       <aside className="library-sidebar">
@@ -588,28 +377,62 @@ function LibraryView({
       </aside>
 
       <section className="library-main">
-        <div className="row" style={{ marginTop: 0 }}>
-          <h2>{activeFolder.id === "root" ? t("Library") : activeFolder.name}</h2>
-          {activeFolder.parent && (
+        <div className="folder-header">
+          {parentFolder && (
             <a
-              className="meta"
-              href={activeFolder.parent === "root" ? "#files" : `#files/${activeFolder.parent}`}
+              className="back-link"
+              style={{ marginBottom: 0 }}
+              href={parentFolder.id === "root" ? "#files" : `#files/${parentFolder.id}`}
             >
-              {t("Folder")} ↑
+              <ArrowLeft size={15} />
+              {parentFolder.id === "root" ? t("Library") : parentFolder.name}
             </a>
           )}
+          <h2>{activeFolder.id === "root" ? t("Library") : activeFolder.name}</h2>
           {!!activeFolder.canManage && (
-            <button
-              type="button"
-              onClick={() =>
-                run(async () => {
-                  await api(`/folders/${activeFolder.id}/delete`, {});
-                  go(activeFolder.parent === "root" ? "files" : `files/${activeFolder.parent}`);
-                })
-              }
-            >
-              {t("Delete folder")}
-            </button>
+            <div className="row" style={{ margin: 0 }}>
+              <details style={{ margin: 0 }}>
+                <summary>{t("Rename")}</summary>
+                <Form
+                  submit={async (f) => {
+                    await api(`/folders/${activeFolder.id}`, {
+                      name: f.get("name"),
+                      ...(isAdmin ? { group: f.get("group") || null } : {}),
+                    });
+                    refresh();
+                  }}
+                >
+                  <Field label="Name" name="name" value={activeFolder.name} required />
+                  {isAdmin && (
+                    <label>
+                      {t("Groups")}
+                      <select name="group" defaultValue={activeFolder.owner_group_id ?? ""}>
+                        <option value="">{t("No group")}</option>
+                        {dir.groups.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <button className="primary" type="submit">
+                    {t("Save")}
+                  </button>
+                </Form>
+              </details>
+              <button
+                type="button"
+                onClick={() =>
+                  run(async () => {
+                    await api(`/folders/${activeFolder.id}/delete`, {});
+                    go(activeFolder.parent === "root" ? "files" : `files/${activeFolder.parent}`);
+                  })
+                }
+              >
+                {t("Delete folder")}
+              </button>
+            </div>
           )}
         </div>
 
@@ -717,7 +540,7 @@ export function Files({ me, folder }: { me: Person; folder?: string }) {
         />
       )}
 
-      {section === "trash" && <TrashView entries={trashedEntries} />}
+      {section === "trash" && <TrashView entries={trashedEntries} folders={lib.folders} />}
 
       {section === "assets" && (
         <AssetsView assets={lib.assets} writableFolders={writableFolders} isAdmin={isAdmin} />

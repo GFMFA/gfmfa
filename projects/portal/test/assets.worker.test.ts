@@ -114,10 +114,66 @@ it("enforces Group Lead authority strictly on subfolders under Group-owned Folde
   expect((await request(`/library/entries/${entryId}`, { trash: true }, outsider)).status).toBe(
     403,
   );
+  expect(
+    (await request(`/library/entries/${entryId}`, { trash: true, restore: true }, member)).status,
+  ).toBe(400);
   expect((await request(`/folders/${subFolder}/delete`, {}, member)).status).toBe(409);
   expect((await request(`/library/entries/${entryId}`, { trash: true }, member)).status).toBe(200);
   expect((await request(`/library/entries/${entryId}`, { purge: true }, member)).status).toBe(200);
   expect((await request(`/folders/${subFolder}/delete`, {}, member)).status).toBe(200);
+});
+
+it("atomically blocks Group Lead folder and Library Entry writes if demoted mid-request", async () => {
+  const { upload, request, member, owner, bindings, faults } = await storage();
+  const { id: groupId } = await (await request("/groups", { name: "Art" }, owner)).json<{
+    id: string;
+  }>();
+  const memberInfo = await (await request("/me", undefined, member)).json<{ id: string }>();
+  const setLead = () =>
+    request(`/groups/${groupId}/roster`, { member: memberInfo.id, rank: "lead" }, owner);
+  const demoteNow = async () => {
+    await bindings.DB.prepare("UPDATE roster SET rank='member' WHERE group_id=? AND member=?")
+      .bind(groupId, memberInfo.id)
+      .run();
+  };
+
+  await setLead();
+  const { id: artFolder } = await (
+    await request("/folders", { name: "Art Files", parent: "root", group: groupId }, owner)
+  ).json<{ id: string }>();
+  const { id: subFolder } = await (
+    await request("/folders", { name: "Sub", parent: artFolder }, member)
+  ).json<{ id: string }>();
+  const assetId = await upload({ name: "file.png", mime: "image/png" });
+  const { id: rootEntry } = await (
+    await request("/library/entries", { assetId, folderId: "root" }, member)
+  ).json<{ id: string }>();
+
+  // Demote right before SQL write on subfolder create, rename, delete, entry create, and entry move.
+  faults.beforeWrite = demoteNow;
+  expect((await request("/folders", { name: "Raced", parent: artFolder }, member)).status).toBe(
+    403,
+  );
+
+  await setLead();
+  faults.beforeWrite = demoteNow;
+  expect((await request(`/folders/${subFolder}`, { name: "Raced" }, member)).status).toBe(403);
+
+  await setLead();
+  faults.beforeWrite = demoteNow;
+  expect((await request(`/folders/${subFolder}/delete`, {}, member)).status).toBe(403);
+
+  await setLead();
+  faults.beforeWrite = demoteNow;
+  expect((await request("/library/entries", { assetId, folderId: artFolder }, member)).status).toBe(
+    403,
+  );
+
+  await setLead();
+  faults.beforeWrite = demoteNow;
+  expect(
+    (await request(`/library/entries/${rootEntry}`, { folderId: artFolder }, member)).status,
+  ).toBe(403);
 });
 
 it("re-resolves expired private attachment signatures without exposing bearer credentials", async () => {

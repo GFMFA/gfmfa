@@ -81,7 +81,9 @@ function Login() {
             <BrandMark />
             <h1>Portal</h1>
           </div>
-          <p>Discussions, issues, project boards, and shared library for organization members.</p>
+          <p>
+            {t("Discussions, issues, project boards, and shared library for organization members.")}
+          </p>
         </div>
       </section>
       <main className="login-panel">

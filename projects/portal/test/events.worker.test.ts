@@ -180,3 +180,61 @@ it("notifies bound Members on native GitHub @login mentions and never notifies o
   expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(1);
   expect(owner).toBeTruthy();
 });
+
+it("suppresses duplicate recipient emails on delayed Portal webhook echoes while preserving external GitHub alerts", async () => {
+  const { request, member, owner, bindings, jobs, mail } = await network();
+  const me = await (await request("/me", undefined, member)).json<{ id: string; email: string }>();
+
+  // Member authors issue #1; owner comments and closes via Portal.
+  await request("/issues", { title: "Shared", body: "Intro" }, member);
+  await worker.queue({ messages: [{ body: jobs.at(-1) as (typeof jobs)[number] }] }, bindings);
+  await request("/issues/1", { action: "comment", body: "Reply from owner" }, owner);
+  await worker.queue({ messages: [{ body: jobs.at(-1) as (typeof jobs)[number] }] }, bindings);
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(1);
+
+  // Member reads issue #1 (clearing unread), then GitHub delivers delayed comment webhook echo.
+  await request("/issues/1", undefined, member);
+  await worker.queue(
+    {
+      messages: [
+        { body: { kind: "issues", number: 1, node: "C_1", sender: "APP", reason: "created" } },
+      ],
+    },
+    bindings,
+  );
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(1);
+
+  // Owner closes issue #1 via Portal; member reads it; delayed GitHub closed webhook echo must not re-email.
+  await request("/issues/1", { action: "state", state: "CLOSED" }, owner);
+  await worker.queue({ messages: [{ body: jobs.at(-1) as (typeof jobs)[number] }] }, bindings);
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(2);
+  await request("/issues/1", undefined, member);
+  await worker.queue(
+    {
+      messages: [
+        { body: { kind: "issues", number: 1, node: "I_1", sender: "APP", reason: "closed" } },
+      ],
+    },
+    bindings,
+  );
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(2);
+
+  // After the Portal echo is consumed, a subsequent external GitHub reopen DOES notify the author.
+  await worker.queue(
+    {
+      messages: [
+        {
+          body: {
+            kind: "issues",
+            number: 1,
+            node: "I_1",
+            sender: "U_ext",
+            reason: "reopened",
+          },
+        },
+      ],
+    },
+    bindings,
+  );
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(3);
+});

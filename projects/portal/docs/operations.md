@@ -30,7 +30,7 @@ Enable the Google Drive API and request offline access with only the `https://ww
 Resetting a pre-redesign environment onto the consolidated [Day 1 schema](../migrations/0001_portal.sql) starts a clean D1 database and fresh Queue state while keeping existing GitHub discussions, issues, and project boards intact. Existing Portal Members, Assignments, Node Sidecars, and Asset metadata do not migrate in place; Members reactivate on the new baseline and link their External Identities to reclaim native GitHub Contributions.
 
 1. Set `PORTAL_DEPLOY` to `false` and wait for active workflow runs to finish.
-2. Remove the old Custom Domain or pause incoming traffic, and drain or recreate `<worker>-events` so pre-reset Queue messages (whose legacy receipt format is incompatible with the Day 1 consumer) are not delivered to the new Worker.
+2. Remove the old Custom Domain or pause incoming traffic, then drain or recreate `<worker>-events` so pre-reset Queue messages with legacy receipt formats do not reach the Day 1 consumer.
 3. Export the legacy D1 database into an operator-only encrypted directory or vault-backed path, and verify the export exited cleanly and produced a non-empty SQL file before proceeding:
 
 ```powershell
@@ -74,7 +74,7 @@ try {
 }
 ```
 
-On success, `$merged` contains all 17 Worker bindings with a PKCS#8 RSA key and `$hostname` contains the hostname parsed from `ORIGIN`. On failure, `operator.ts` deletes partial outputs and prints only the non-sensitive layer and stage (such as `PORTAL_CONFIG: invalid JSON`, `PORTAL_CONFIG: invalid field ORIGIN`, `PORTAL_SETTINGS: unexpected field`, `PORTAL_SETTINGS.LOCALE: invalid schema`, `PORTAL_CONFIG.APP_KEY: expected RSA private key`, or `Output path error: file already exists`) without printing secret values or output paths.
+On success, `$merged` contains all 17 Worker bindings with a PKCS#8 RSA key and `$hostname` contains the hostname parsed from `ORIGIN`. On failure, `operator.ts` deletes partial outputs and prints only the non-sensitive layer and stage without printing secret values or output paths. Reported stages include `PORTAL_CONFIG: invalid JSON`, `PORTAL_CONFIG: invalid field ORIGIN`, `PORTAL_SETTINGS: unexpected field`, `PORTAL_SETTINGS.LOCALE: invalid schema`, `PORTAL_CONFIG.APP_KEY: expected RSA private key`, and `Output path error: file already exists`.
 
 ## Deploy the sandbox
 
@@ -141,7 +141,7 @@ Pass one or more targets, such as `pnpm run probe github drive`:
 ## Release to production
 
 1. Keep Actions variable `PORTAL_DEPLOY` set to `false` until sandbox acceptance passes.
-2. Provision production separately and store secrets `PORTAL_CONFIG` (15 core fields), `PORTAL_SETTINGS` (optional `MAX_BYTES` and `LOCALE`, or `{}`), `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `PORTAL_DB`, plus variable `PORTAL_WORKER`.
+2. Provision production separately and store secrets `PORTAL_CONFIG`, `PORTAL_SETTINGS`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `PORTAL_DB`, plus variable `PORTAL_WORKER`. Match the two JSON secret layers to [Prepare private configuration](#prepare-private-configuration).
 3. For an initial deployment, verify `PORTAL_DB` is an empty database ready for [migrations/0001_portal.sql](../migrations/0001_portal.sql). For later updates, export a D1 backup and verify schema and Queue compatibility between the running and candidate revisions.
 4. Confirm `main` matches the accepted candidate commit and no unrelated `Portal` workflow runs are queued. Set `PORTAL_DEPLOY` to `true`, dispatch [portal.yml](../../../.github/workflows/portal.yml) on `main`, and set `PORTAL_DEPLOY` back to `false` as soon as the release run starts so concurrent pushes cannot deploy unaccepted commits.
 5. After `portal-verify`, `browser`, and `deploy` succeed, verify sign-in and authenticated access on the production Custom Domain.
@@ -164,7 +164,7 @@ Start with the acting Member, `requestId`, and GitHub node ID or thread number.
 
 ## Recover a Drive write
 
-A `drive_pending` event indicates Google Drive confirmed an upload completion or explicit admin physical purge while D1 failed to commit. Scheduled reconciliation in [src/storage.ts](../src/storage.ts) converges stale intents every six hours (after a one-hour lock window):
+A `drive_pending` event indicates Google Drive confirmed an upload completion or explicit admin physical purge while D1 failed to commit. Scheduled reconciliation in [src/storage.ts](../src/storage.ts) runs every six hours and converges stale intents past a one-hour lock window:
 
 - **Interrupted upload**: The client can probe `POST /uploads/:id` or wait for scheduled recovery. Recovery queries Google Drive for `appProperties.portalId` under `DRIVE_ROOT`. A unique active file under `DRIVE_ROOT` activates immediately; an incomplete upload past seven days with no Drive object is deleted from D1.
 - **Interrupted physical purge**: Recovery retries idempotent `DELETE` on Drive and verifies HTTP `404` before finalizing `status = 'purged'` and removing remaining Library Entries and avatar references. An interrupted purge never restores a deleted or purging Asset back to `active`.

@@ -18,15 +18,18 @@ test("compose serializes both structured and native prose mentions to non-pingin
   );
 });
 
-test("mentions respect Markdown code, links, quotes and email addresses", () => {
+test("mentions respect Markdown code, links, quotes, punctuation, and email addresses", () => {
   const markdown =
-    "@native, [email](https://example.test/@native) name@native.test `@native`\n> ~~~\n> @native @[u]\n> ~~~";
+    "@native, （@native） 请@native看一下 @native- @native_2 [email](https://example.test/@native) name@native.test foo.bar@native.test `@native`\n> ~~~\n> @native @[u]\n> ~~~";
   const result = nativeMentions(markdown, [{ id: "u", login: "native", name: "Octo" }]);
-  assert.equal(result.body, markdown.replace("@native,", "@Octo,"));
+  assert.equal(
+    result.body,
+    "@Octo, （@Octo） 请@Octo看一下 @native- @native_2 [email](https://example.test/@native) name@native.test foo.bar@native.test `@native`\n> ~~~\n> @native @[u]\n> ~~~",
+  );
   assert.deepEqual(result.targets, ["u"]);
   assert.equal(
     compose(markdown, [{ id: "u", name: "Octo", login: "native" }]).body,
-    markdown.replace("@native,", "＠Octo,"),
+    "＠Octo, （＠Octo） 请＠Octo看一下 @native- @native_2 [email](https://example.test/@native) name@native.test foo.bar@native.test `@native`\n> ~~~\n> @native @[u]\n> ~~~",
   );
 });
 
@@ -46,6 +49,11 @@ test("issue forms preserve textarea indentation, enforce required inputs, and is
     { name: "bug.yml", source: validBug },
     { name: "broken.yml", source: "name: Broken\nbody: [" },
     {
+      name: "alias.yml",
+      source:
+        "defaults: &d\n  label: Details\nname: Alias\nbody:\n  - type: input\n    attributes: *d",
+    },
+    {
       name: "unsupported.yaml",
       source: "name: Unsupported\nbody:\n  - type: file\n    attributes: {label: Upload}",
     },
@@ -55,11 +63,16 @@ test("issue forms preserve textarea indentation, enforce required inputs, and is
     },
   ]);
   assert.equal(parsed.forms.length, 1);
+  assert.equal(parsed.forms[0].file, "bug.yml");
   assert.equal(parsed.forms[0].name, "Bug");
   assert.equal(parsed.blank, false);
   assert.deepEqual(
     parsed.diagnostics.map((d) => d.file),
-    ["broken.yml", "unsupported.yaml", "markdown-only.yml"],
+    ["broken.yml", "alias.yml", "unsupported.yaml", "markdown-only.yml"],
+  );
+  assert.equal(
+    parsed.diagnostics.find((d) => d.file === "alias.yml")?.reason,
+    "YAML aliases are not supported",
   );
   for (const d of parsed.diagnostics) {
     assert.ok(d.reason.length > 0);

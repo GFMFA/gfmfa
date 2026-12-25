@@ -11,7 +11,14 @@ type Field = {
   value: string;
   placeholder: string;
 };
-export type Form = { name: string; fields: Field[]; labels: string[]; title: string; type: string };
+export type Form = {
+  file: string;
+  name: string;
+  fields: Field[];
+  labels: string[];
+  title: string;
+  type: string;
+};
 export type TemplateDiagnostic = { file: string; reason: string };
 export type TemplateCatalog = {
   forms: Form[];
@@ -86,11 +93,12 @@ function parseYaml(source: string): unknown {
     return parse(source, { maxAliasCount: 0 });
   } catch (error) {
     if (error instanceof YAMLParseError) throw new TemplateError("Invalid YAML syntax");
+    if (error instanceof ReferenceError) throw new TemplateError("YAML aliases are not supported");
     throw error;
   }
 }
 
-function parseTemplateDetailed(source: string): Form {
+function parseTemplateDetailed(file: string, source: string): Form {
   const data = parseYaml(source);
   if (!data || typeof data !== "object") throw new TemplateError("Expected YAML object");
   const doc = data as Record<string, unknown>;
@@ -102,6 +110,7 @@ function parseTemplateDetailed(source: string): Form {
   const rawLabels = doc.labels ?? [];
   if (!Array.isArray(rawLabels)) throw new TemplateError("Invalid labels list");
   return {
+    file,
     name: text(doc.name, "template name"),
     fields,
     labels: rawLabels.map((l) => text(l, "label")),
@@ -134,7 +143,7 @@ export function parseTemplates(
       continue;
     }
     try {
-      forms.push(parseTemplateDetailed(file.source));
+      forms.push(parseTemplateDetailed(file.name, file.source));
     } catch (error) {
       if (!(error instanceof TemplateError)) throw error;
       diagnostics.push({ file: file.name, reason: error.message });

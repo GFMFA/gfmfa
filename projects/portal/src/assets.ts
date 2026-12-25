@@ -147,6 +147,16 @@ library.get("/files", async (c) => {
   });
 });
 
+const SUBFOLDER_LEAD_GUARD = `folders.owner_group_id IS NOT NULL
+  AND EXISTS(SELECT 1 FROM folders p WHERE p.id=folders.parent AND p.owner_group_id=folders.owner_group_id)
+  AND EXISTS(SELECT 1 FROM roster r WHERE r.group_id=folders.owner_group_id AND r.member=? AND r.rank='lead')`;
+
+function writeFolderGuard(alias: string) {
+  return `(? = 1 OR ${alias}.owner_group_id IS NULL OR EXISTS(
+    SELECT 1 FROM roster r WHERE r.group_id=${alias}.owner_group_id AND r.member=? AND r.rank='lead'
+  ))`;
+}
+
 library.post("/folders", async (c) => {
   const data = z
     .object({
@@ -169,19 +179,38 @@ library.post("/folders", async (c) => {
   const key = id();
   const request = data.requestId ?? id();
   const fingerprint = await hash(c.env, JSON.stringify({ ...data, group: ownerGroup }));
-  const inserted = await sql(
-    c,
-    `INSERT INTO folders(id,parent,name,owner_group_id,creator,request,fingerprint,created)
-     VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(creator,request) DO NOTHING`,
-    key,
-    parent.id,
-    data.name,
-    ownerGroup,
-    c.var.member.id,
-    request,
-    fingerprint,
-    now(),
-  ).run();
+  const inserted = isAdmin
+    ? await sql(
+        c,
+        `INSERT INTO folders(id,parent,name,owner_group_id,creator,request,fingerprint,created)
+         VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(creator,request) DO NOTHING`,
+        key,
+        parent.id,
+        data.name,
+        ownerGroup,
+        c.var.member.id,
+        request,
+        fingerprint,
+        now(),
+      ).run()
+    : await sql(
+        c,
+        `INSERT INTO folders(id,parent,name,owner_group_id,creator,request,fingerprint,created)
+         SELECT ?,p.id,?,p.owner_group_id,?,?,?,?
+         FROM folders p
+         JOIN roster r ON r.group_id=p.owner_group_id
+         WHERE p.id=? AND p.owner_group_id=? AND r.member=? AND r.rank='lead'
+         ON CONFLICT(creator,request) DO NOTHING`,
+        key,
+        data.name,
+        c.var.member.id,
+        request,
+        fingerprint,
+        now(),
+        parent.id,
+        ownerGroup,
+        c.var.member.id,
+      ).run();
   if (!inserted.meta.changes) {
     const existing = await sql(
       c,
@@ -189,7 +218,8 @@ library.post("/folders", async (c) => {
       c.var.member.id,
       request,
     ).first<{ id: string; fingerprint: string }>();
-    if (!existing || existing.fingerprint !== fingerprint) deny(409);
+    if (!existing) deny(403);
+    if (existing.fingerprint !== fingerprint) deny(409);
     return c.json({ id: existing.id });
   }
   return c.json({ id: key });
@@ -206,20 +236,26 @@ library.post("/folders/:id", async (c) => {
       group: z.uuid().nullable().optional(),
     })
     .parse(await c.req.json());
-  if (
-    c.var.member.role !== "admin" &&
-    data.group !== undefined &&
-    data.group !== folder.owner_group_id
-  ) {
+  const isAdmin = c.var.member.role === "admin";
+  if (!isAdmin && data.group !== undefined && data.group !== folder.owner_group_id) {
     deny();
   }
-  await sql(
-    c,
-    "UPDATE folders SET name=?,owner_group_id=? WHERE id=?",
-    data.name ?? folder.name,
-    data.group === undefined ? folder.owner_group_id : data.group,
-    folderId,
-  ).run();
+  const updated = isAdmin
+    ? await sql(
+        c,
+        "UPDATE folders SET name=?,owner_group_id=? WHERE id=?",
+        data.name ?? folder.name,
+        data.group === undefined ? folder.owner_group_id : data.group,
+        folderId,
+      ).run()
+    : await sql(
+        c,
+        `UPDATE folders SET name=? WHERE id=? AND ${SUBFOLDER_LEAD_GUARD}`,
+        data.name ?? folder.name,
+        folderId,
+        c.var.member.id,
+      ).run();
+  if (!updated.meta.changes) deny(403);
   return c.json({});
 });
 
@@ -228,16 +264,32 @@ library.post("/folders/:id/delete", async (c) => {
   if (folderId === "root") deny();
   const folder = await loadFolder(c, folderId);
   if (!(await canManageSubfolder(c, folder))) deny();
-  const deleted = await sql(
-    c,
-    `DELETE FROM folders WHERE id=?
-       AND NOT EXISTS(SELECT 1 FROM folders WHERE parent=?)
-       AND NOT EXISTS(SELECT 1 FROM library_entries WHERE folder_id=?)`,
-    folderId,
-    folderId,
-    folderId,
-  ).run();
-  if (!deleted.meta.changes) deny(409);
+  const isAdmin = c.var.member.role === "admin";
+  const deleted = isAdmin
+    ? await sql(
+        c,
+        `DELETE FROM folders WHERE id=?
+           AND NOT EXISTS(SELECT 1 FROM folders WHERE parent=?)
+           AND NOT EXISTS(SELECT 1 FROM library_entries WHERE folder_id=?)`,
+        folderId,
+        folderId,
+        folderId,
+      ).run()
+    : await sql(
+        c,
+        `DELETE FROM folders WHERE id=?
+           AND ${SUBFOLDER_LEAD_GUARD}
+           AND NOT EXISTS(SELECT 1 FROM folders WHERE parent=?)
+           AND NOT EXISTS(SELECT 1 FROM library_entries WHERE folder_id=?)`,
+        folderId,
+        c.var.member.id,
+        folderId,
+        folderId,
+      ).run();
+  if (!deleted.meta.changes) {
+    if (!isAdmin && !(await canManageSubfolder(c, await loadFolder(c, folderId)))) deny(403);
+    deny(409);
+  }
   return c.json({});
 });
 
@@ -258,19 +310,81 @@ library.post("/library/entries", async (c) => {
   ).first<{ id: string; name: string }>();
   if (!asset) deny(404);
   const entryId = id();
-  await sql(
+  const isAdmin = c.var.member.role === "admin" ? 1 : 0;
+  const inserted = await sql(
     c,
     `INSERT INTO library_entries(id,folder_id,asset_id,name,creator,created)
-     VALUES(?,?,?,?,?,?)`,
+     SELECT ?,f.id,a.id,coalesce(?,a.name),?,?
+     FROM folders f
+     JOIN assets a ON a.id=? AND a.status='active'
+     WHERE f.id=? AND ${writeFolderGuard("f")}`,
     entryId,
-    folder.id,
-    asset.id,
-    data.name ?? asset.name,
+    data.name ?? null,
     c.var.member.id,
     now(),
+    asset.id,
+    folder.id,
+    isAdmin,
+    c.var.member.id,
   ).run();
+  if (!inserted.meta.changes) deny(403);
   return c.json({ id: entryId });
 });
+
+const ENTRY_AUTH_GUARD = `(? = 1 OR library_entries.creator = ? OR EXISTS(
+  SELECT 1 FROM folders f JOIN roster r ON r.group_id=f.owner_group_id
+  WHERE f.id=library_entries.folder_id AND r.member=? AND r.rank='lead'
+))`;
+
+const entryUpdateSchema = z.object({
+  name: title.optional(),
+  folderId: folderIdSchema.optional(),
+  trash: z.boolean().optional(),
+  restore: z.boolean().optional(),
+  purge: z.boolean().optional(),
+});
+
+async function canManageEntry(c: C, entry: EntryRow) {
+  if (c.var.member.role === "admin" || entry.creator === c.var.member.id) return true;
+  return Boolean(entry.owner_group_id && (await isGroupLead(c, entry.owner_group_id)));
+}
+
+async function applyEntryUpdate(
+  c: C,
+  entry: EntryRow,
+  data: z.infer<typeof entryUpdateSchema>,
+  isAdmin: number,
+  actorId: string,
+) {
+  const destId = data.folderId;
+  const moving = destId !== undefined && destId !== entry.folder_id;
+  if (moving && !(await canWriteFolder(c, await loadFolder(c, destId)))) deny();
+
+  const targetFolder = moving ? destId : entry.folder_id;
+  const nextTrashed = data.trash ? now() : data.restore ? null : entry.trashed_at;
+  const moveGuard = moving
+    ? ` AND EXISTS(SELECT 1 FROM folders d WHERE d.id=? AND ${writeFolderGuard("d")})`
+    : "";
+  const extraParams = moving ? [targetFolder, isAdmin, actorId] : [];
+  const updated = await sql(
+    c,
+    `UPDATE library_entries SET name=?,folder_id=?,trashed_at=?
+     WHERE id=? AND folder_id=? AND ${ENTRY_AUTH_GUARD}${moveGuard}`,
+    data.name ?? entry.name,
+    targetFolder,
+    nextTrashed,
+    entry.id,
+    entry.folder_id,
+    isAdmin,
+    actorId,
+    actorId,
+    ...extraParams,
+  ).run();
+  if (!updated.meta.changes) {
+    if (moving && !(await canWriteFolder(c, await loadFolder(c, targetFolder)))) deny(403);
+    deny(409);
+  }
+}
 
 library.post("/library/entries/:id", async (c) => {
   const entryId = c.req.param("id");
@@ -282,37 +396,18 @@ library.post("/library/entries/:id", async (c) => {
     entryId,
   ).first<EntryRow>();
   if (!entry) deny(404);
+  if (!(await canManageEntry(c, entry))) deny();
+
+  const data = entryUpdateSchema.parse(await c.req.json());
+  if (data.trash && data.restore) deny(400);
 
   const isAdmin = c.var.member.role === "admin" ? 1 : 0;
   const actorId = c.var.member.id;
-  const authGuard = `(? = 1 OR library_entries.creator = ? OR EXISTS(
-    SELECT 1 FROM folders f JOIN roster r ON r.group_id=f.owner_group_id
-    WHERE f.id=library_entries.folder_id AND r.member=? AND r.rank='lead'
-  ))`;
-
-  if (
-    !isAdmin &&
-    entry.creator !== actorId &&
-    (!entry.owner_group_id || !(await isGroupLead(c, entry.owner_group_id)))
-  ) {
-    deny();
-  }
-
-  const data = z
-    .object({
-      name: title.optional(),
-      folderId: folderIdSchema.optional(),
-      trash: z.boolean().optional(),
-      restore: z.boolean().optional(),
-      purge: z.boolean().optional(),
-    })
-    .parse(await c.req.json());
-
   if (data.purge) {
     if (entry.trashed_at === null) deny(409);
     const removed = await sql(
       c,
-      `DELETE FROM library_entries WHERE id=? AND trashed_at IS NOT NULL AND ${authGuard}`,
+      `DELETE FROM library_entries WHERE id=? AND trashed_at IS NOT NULL AND ${ENTRY_AUTH_GUARD}`,
       entryId,
       isAdmin,
       actorId,
@@ -322,28 +417,7 @@ library.post("/library/entries/:id", async (c) => {
     return c.json({});
   }
 
-  let targetFolder = entry.folder_id;
-  if (data.folderId !== undefined && data.folderId !== entry.folder_id) {
-    const dest = await loadFolder(c, data.folderId);
-    if (!(await canWriteFolder(c, dest))) deny();
-    targetFolder = dest.id;
-  }
-
-  const nextTrashed = data.trash ? now() : data.restore ? null : entry.trashed_at;
-  const updated = await sql(
-    c,
-    `UPDATE library_entries SET name=?,folder_id=?,trashed_at=?
-     WHERE id=? AND folder_id=? AND ${authGuard}`,
-    data.name ?? entry.name,
-    targetFolder,
-    nextTrashed,
-    entryId,
-    entry.folder_id,
-    isAdmin,
-    actorId,
-    actorId,
-  ).run();
-  if (!updated.meta.changes) deny(409);
+  await applyEntryUpdate(c, entry, data, isAdmin, actorId);
   return c.json({});
 });
 

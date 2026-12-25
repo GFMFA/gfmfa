@@ -27,6 +27,8 @@ function safe(name: string) {
   return name.replace(/[^\p{L}\p{N} .-]/gu, " ");
 }
 
+const NATIVE_MENTION = /(?<![\w@/\\])@([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)(?![\w-])/g;
+
 export function compose(input: string, people: Person[]) {
   const targets = new Set<string>();
   const body = prose(input, (s) =>
@@ -37,7 +39,7 @@ export function compose(input: string, people: Person[]) {
         targets.add(id);
         return `＠${safe(p.name)}`;
       })
-      .replace(/(?<![\w@/\\])@([\w-]+)\b/g, (raw, login) => {
+      .replace(NATIVE_MENTION, (raw, login) => {
         const p = people.find((person) => person.login?.toLowerCase() === login.toLowerCase());
         if (!p) return raw;
         targets.add(p.id);
@@ -50,7 +52,7 @@ export function compose(input: string, people: Person[]) {
 export function nativeMentions(input: string, people: Person[]) {
   const targets = new Set<string>();
   const body = prose(input, (s) =>
-    s.replace(/(?<![\w@/\\])@([\w-]+)\b/g, (raw, login) => {
+    s.replace(NATIVE_MENTION, (raw, login) => {
       const p = people.find((person) => person.login?.toLowerCase() === login.toLowerCase());
       if (!p) return raw;
       targets.add(p.id);

@@ -208,12 +208,17 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
   await expect(page.locator(".thread-bar")).toContainText("Open");
   await expect(page.locator(".prose")).toContainText("discussions/12");
   await expect(page.locator(".prose")).toContainText("scene.mp4");
+  await page.getByLabel("Catalog to folder").selectOption({ label: "Library" });
+  await expect(page.getByText("Cataloged")).toBeVisible();
   await page.getByLabel("Body").fill("Ready");
   await retry(page, "Comment");
   await expect(page.getByText("Ready", { exact: true })).toHaveCount(1);
 
-  // Three-layer Library: inline Asset appears under Assets, can be cataloged into a Folder, trashed & purged while inline Asset stays live!
+  // Three-layer Library: inline cataloged entry keeps clean Asset filename (not size suffix),
+  // and trashing/purging Library Entries never harms the underlying inline Asset!
   await page.getByRole("navigation").getByText("Library").click();
+  await expect(page.locator(".library-main")).toContainText("scene.mp4");
+  await expect(page.locator(".library-main")).not.toContainText("8388609 B");
   await page.getByText("New folder").click();
   await page.getByLabel("Name").fill("Studio");
   await retry(page, "Create");
@@ -225,6 +230,7 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
     await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/library-assets-1280.png` });
   }
   await page.getByLabel("Catalog to folder").selectOption({ label: "Studio" });
+  await expect(page.getByText("Cataloged")).toBeVisible();
   await page.getByRole("button", { name: "Library", exact: true }).click();
   await page.locator(".folder-tree").getByRole("link", { name: "Studio" }).click();
   await expect(page.locator("video")).toHaveCount(1);
@@ -252,6 +258,7 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
 
   await page.getByRole("navigation").getByText("Members").click();
   await expect(page.getByText("Alex Example", { exact: false })).toBeVisible();
+  await expect(page.getByText("Manage", { exact: true })).toHaveCount(0);
   if (process.env.PORTAL_TEST_OUTPUT) {
     await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/members-1280.png` });
   }

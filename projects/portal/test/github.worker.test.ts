@@ -67,31 +67,56 @@ it("mints without D1 for the sandbox probe", async () => {
   expect(handler.mints).toBe(2);
 });
 
-it("isolates malformed YAML templates per file, supports non-ASCII filenames, and exposes diagnostics only to admins", async () => {
-  const { handler, member, owner, request } = await network();
+it("isolates malformed and alias YAML templates per file, keys submissions by filename, and exposes diagnostics only to admins", async () => {
+  const { handler, member, owner, request, bindings } = await network();
   handler.templateFiles = {
     "config.yml": "blank_issues_enabled: false",
     "Bug Report.yml":
       "name: Bug\ntype: Bug\nbody:\n  - type: textarea\n    attributes: {label: Details}\n    validations: {required: true}",
     "broken.yml": "name: Broken\nbody: [",
+    "alias.yml": "base: &b\n  label: Info\nname: Alias\nbody:\n  - type: input\n    attributes: *b",
   };
   const ownerOpts = await (await request("/options", undefined, owner)).json<{
-    forms: { name: string }[];
+    forms: { file: string; name: string }[];
     blank: boolean;
     diagnostics?: { file: string; reason: string }[];
   }>();
-  expect(ownerOpts.forms.map((f) => f.name)).toEqual(["Bug"]);
+  expect(ownerOpts.forms).toMatchObject([{ file: "Bug Report.yml", name: "Bug" }]);
   expect(ownerOpts.blank).toBe(false);
-  expect(ownerOpts.diagnostics).toMatchObject([{ file: "broken.yml" }]);
+  expect(ownerOpts.diagnostics).toMatchObject([
+    { file: "broken.yml", reason: "Invalid YAML syntax" },
+    { file: "alias.yml", reason: "YAML aliases are not supported" },
+  ]);
 
   const memberOpts = await (await request("/options", undefined, member)).json<{
-    forms: { name: string }[];
+    forms: { file: string; name: string }[];
     blank: boolean;
     diagnostics?: unknown;
   }>();
-  expect(memberOpts.forms.map((f) => f.name)).toEqual(["Bug"]);
+  expect(memberOpts.forms).toMatchObject([{ file: "Bug Report.yml", name: "Bug" }]);
   expect(memberOpts.blank).toBe(false);
   expect(memberOpts.diagnostics).toBeUndefined();
+
+  // Adding a new template before Bug Report.yml does not shift filename-keyed submission.
+  handler.templateFiles = {
+    "A-Task.yml":
+      "name: Task\ntype: Task\nbody:\n  - type: input\n    attributes: {label: Summary}\n    validations: {required: true}",
+    ...handler.templateFiles,
+  };
+  await bindings.DB.prepare("DELETE FROM cache WHERE key='templates'").run();
+  expect(
+    (
+      await request(
+        "/issues",
+        { title: "Crash", form: "Bug Report.yml", values: ["Stack trace"] },
+        member,
+      )
+    ).status,
+  ).toBe(200);
+  expect(
+    (await request("/issues", { title: "Missing", form: "removed.yml", values: ["Body"] }, member))
+      .status,
+  ).toBe(400);
 });
 
 it("refreshes templates but reuses the installation token after a signed webhook", async () => {

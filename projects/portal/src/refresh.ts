@@ -135,14 +135,27 @@ async function notify(e: Bindings, rootThread: RootThread, job: Job, contributio
       sidecars.find((s) => s.node === p.id),
     )?.id;
 
+  const sidecar = sidecars.find((s) => s.node === contribution.id);
+  const nativeSender = Boolean(job.sender && members.some((m) => m.github === job.sender));
+  if (!job.actor && !nativeSender) {
+    // Portal already dispatches notifications for its own creations, edits, and state changes.
+    if ((job.reason === "created" || job.reason === "opened") && sidecar?.author) {
+      return;
+    }
+    if (resolveEchoActor(job, sidecar, members) && sidecar?.last_action_at !== null && sidecar) {
+      await e.DB.prepare(
+        "UPDATE sidecars SET last_action=NULL WHERE node=? AND last_action=? AND last_action_at=?",
+      )
+        .bind(sidecar.node, sidecar.last_action, sidecar.last_action_at)
+        .run();
+      return;
+    }
+  }
+
   const targets = collectTargets(rootThread, job, contribution, owner, assignees);
   const mentions = new Set(nativeMentions(contribution.body, members).targets);
   const postOwner = job.reason === "created" ? owner(contribution) : undefined;
-  const actingMember = resolveEchoActor(
-    job,
-    sidecars.find((s) => s.node === contribution.id),
-    members,
-  );
+  const actingMember = resolveEchoActor(job, sidecar, members);
   const allowMention = ["created", "opened", "edited"].includes(job.reason);
 
   for (const m of members) {

@@ -131,7 +131,7 @@ const createSchema = z.object({
   labels: z.array(title).default([]),
   assigned: assignmentsSchema,
   reference: z.url().optional(),
-  form: z.int().nonnegative().optional(),
+  form: title.optional(),
   values: z.array(z.unknown()).default([]),
 });
 
@@ -174,7 +174,7 @@ async function resolveIssueInput(
     if (!blank) deny(400);
     return;
   }
-  const form = forms[input.form];
+  const form = forms.find((candidate) => candidate.file === input.form);
   if (!form) deny(400);
   try {
     input.body = renderForm(form, input.values);

@@ -4,7 +4,8 @@ import Markdown from "react-markdown";
 import { nativeMentions } from "../src/codec.ts";
 import type { Form as Template, TemplateDiagnostic } from "../src/forms.ts";
 import { Status } from "./boards.tsx";
-import { Editor, type FolderItem, Media } from "./files.tsx";
+import type { FolderItem } from "./files.tsx";
+import { Editor, Media } from "./media.tsx";
 import {
   Avatar,
   api,
@@ -268,16 +269,16 @@ function New({
   options: Options;
 }) {
   const issue = kind === "issues";
-  const [index, select] = useState(() => {
-    if (!issue) return -1;
-    const taskIdx = options.forms.findIndex((form) => form.type === "Task");
-    if (taskIdx >= 0) return taskIdx;
-    return !options.blank && options.forms.length ? 0 : -1;
+  const [file, select] = useState(() => {
+    if (!issue) return "";
+    const task = options.forms.find((form) => form.type === "Task");
+    if (task) return task.file;
+    return !options.blank && options.forms.length ? options.forms[0].file : "";
   });
   const original = useData<Thread>(source ? `/discussions/${source}` : "/me");
   if (source && !original) return <Loading />;
   const ref = source ? (original?.url ?? "") : "";
-  const form = options.forms[index];
+  const form = options.forms.find((candidate) => candidate.file === file);
   const first = form?.fields.findIndex((f) => ["input", "textarea"].includes(f.kind));
 
   const header = (
@@ -294,25 +295,25 @@ function New({
       )}
       {issue && <TemplateDiagnostics diagnostics={options.diagnostics} />}
       {issue && options.forms.length > 0 && (
-        <div className="row">
+        <div className="template-picker">
           <label>
             {t("Template")}
             <select
               aria-label={t("Template")}
-              value={index}
-              onChange={(e) => select(Number(e.target.value))}
+              value={file}
+              onChange={(e) => select(e.target.value)}
             >
-              {!options.blank && index === -1 && (
-                <option value="-1" disabled>
+              {!options.blank && !file && (
+                <option value="" disabled>
                   {t("Choose a template")}
                 </option>
               )}
-              {options.forms.map((f, i) => (
-                <option value={i} key={f.name}>
+              {options.forms.map((f) => (
+                <option value={f.file} key={f.file}>
                   {f.name}
                 </option>
               ))}
-              {options.blank && <option value="-1">{t("Free form")}</option>}
+              {options.blank && <option value="">{t("Free form")}</option>}
             </select>
           </label>
         </div>
@@ -326,13 +327,13 @@ function New({
     <>
       {header}
       <Form
-        key={index}
+        key={file}
         submit={async (data, requestId) => {
           const body = {
             ...Object.fromEntries(data),
             assigned: data.getAll("assigned"),
             labels: data.getAll("labels"),
-            form: form ? index : undefined,
+            form: form?.file,
             reference: first === -1 && ref ? ref : undefined,
             values: form?.fields.map((_, i) => data.getAll(`field${i}`)),
           };
