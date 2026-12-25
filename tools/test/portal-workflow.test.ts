@@ -64,6 +64,12 @@ test("main pushes and manual main runs release only after both checks pass", () 
   assert.ok(workflow.on.push.paths.includes("projects/portal/**"));
   assert.deepEqual(workflow.on.pull_request.paths, workflow.on.push.paths);
   assert.deepEqual(new Set(deploy.needs), new Set(["portal-verify", "browser"]));
+  const { group, "cancel-in-progress": cancel } = workflow.concurrency;
+  const key = (context: object) =>
+    group.replace(/\$\{\{.*?\}\}/g, (expr: string) => evaluate(expr, context, true));
+  const production = key({
+    github: { workflow: "Portal", ref: "refs/heads/main", event_name: "push", run_id: 0 },
+  });
   const results = ["success", "failure", "skipped", "cancelled"];
   for (const [event_name, ref, checkPortal, runBrowser, release] of [
     ["pull_request", "refs/pull/1/merge", false, true, false],
@@ -71,7 +77,9 @@ test("main pushes and manual main runs release only after both checks pass", () 
     ["workflow_dispatch", "refs/heads/main", true, true, true],
     ["workflow_dispatch", "refs/heads/topic", false, false, false],
   ] as const) {
-    const context = { github: { event_name, ref } };
+    const context = { github: { workflow: "Portal", event_name, ref, run_id: 1 } };
+    assert.equal(key(context) === production, release, JSON.stringify(context));
+    assert.equal(enabled(cancel, context, true), event_name === "pull_request");
     assert.equal(enabled(verify.if, context, true), checkPortal, JSON.stringify(context));
     assert.equal(enabled(browser.if, context, true), runBrowser, JSON.stringify(context));
     for (const check of results) {
@@ -87,39 +95,6 @@ test("main pushes and manual main runs release only after both checks pass", () 
     }
   }
   assert.doesNotMatch(JSON.stringify(workflow), /PORTAL_DEPLOY/);
-});
-
-test("production runs serialize through verification and deployment without cancellation", () => {
-  const push = {
-    github: {
-      workflow: "Portal",
-      event_name: "push",
-      ref: "refs/heads/main",
-      run_id: 1,
-      event: {},
-    },
-  };
-  const nextPush = { github: { ...push.github, run_id: 2 } };
-  const dispatch = {
-    github: { ...push.github, event_name: "workflow_dispatch", run_id: 3 },
-  };
-  const pull = {
-    github: {
-      ...push.github,
-      event_name: "pull_request",
-      ref: "refs/pull/1/merge",
-      event: { pull_request: { number: 1 } },
-    },
-  };
-  const { group, "cancel-in-progress": cancel } = workflow.concurrency;
-  const key = (context: object) =>
-    group.replace(/\$\{\{.*?\}\}/g, (expr: string) => evaluate(expr, context, true));
-  assert.equal(key(push), key(nextPush));
-  assert.equal(key(push), key(dispatch));
-  assert.notEqual(key(push), key(pull));
-  assert.ok(!enabled(cancel, push, true));
-  assert.ok(!enabled(cancel, dispatch, true));
-  assert.ok(enabled(cancel, pull, true));
 });
 
 type Step = {

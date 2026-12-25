@@ -108,20 +108,7 @@ Pass one or more targets, such as `pnpm run probe github drive`:
 
 Schedule downtime because D1 cannot serve queries during export. Use the [D1 export API](https://developers.cloudflare.com/api/resources/d1/subresources/database/methods/export/) with a D1 Write token to export the full schema and data. Keep polling until the export completes, then download the SQL file from `signed_url` into an operator-only encrypted directory. Proceed only after the export succeeds, the HTTP download completes successfully, and you verify that the nonempty SQL file restores the expected schema and data in an isolated database.
 
-## Release to production
-
-### Routine releases
-
-A push to `main` affecting Portal or its shared inputs automatically runs the [Portal workflow](../../../.github/workflows/portal.yml), validates the candidate and builds it, applies D1 migrations, and deploys the Worker. Production runs share one concurrency group: newer releases can replace a pending run but do not cancel a running release. Pull requests verify changes without deploying. Use **Run workflow** on `main` to retry or release the current revision manually. Re-running an older Actions run instead uses its original commit and can redeploy an older revision; use a revert pull request for an intentional rollback.
-
-Before merging changes, run the applicable [sandbox acceptance](#acceptance-evidence) checks. Keep routine schema and Queue changes compatible with the running and candidate revisions, since migrations precede Worker deployment. After a release, inspect the Actions run and verify sign-in and authenticated access on the production Custom Domain as appropriate.
-
-### Provisioning and exceptional releases
-
-For initial provisioning or an incompatible schema, Queue, or data change, pause automatic releases before merging that change. Disable the Portal workflow from GitHub Actions, cancel pending releases, and wait for any running release to finish (do not cancel an in-progress migration or deploy). Pause other merges until the exceptional release is verified. Stop traffic or drain pending work as necessary.
-
-1. Record the accepted candidate SHA and provision the production resources separately if needed. Store secrets `PORTAL_CONFIG`, `PORTAL_SETTINGS`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `PORTAL_DB`, plus variable `PORTAL_WORKER`. Match the two JSON secret layers to [Prepare private configuration](#prepare-private-configuration).
-2. For an initial deployment, verify `PORTAL_DB` is an empty database ready for [migrations/0001_portal.sql](../migrations/0001_portal.sql). Before an incompatible update, set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `PORTAL_DB` for production in your shell and [save a SQL backup](#save-a-sql-backup). Record a [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) bookmark with the database ID and running revision in the private inventory. The bookmark identifies a restore point within the plan's retention window, not a SQL backup:
+Before a planned data change, record a [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) bookmark with the database ID and running revision in the private inventory. A bookmark is a restore point within the plan's retention window, not a SQL backup.
 
 ```powershell
 $result = pnpm exec cf d1 time-travel get-bookmark "$env:PORTAL_DB"
@@ -131,12 +118,17 @@ if ([string]::IsNullOrWhiteSpace($bookmark)) { throw "Missing D1 bookmark" }
 $bookmark
 ```
 
-3. Prepare the required database or Queue changes, confirm the tip of `main` is the accepted SHA and that the repository verification passed, then re-enable the Portal workflow and manually dispatch it on `main`. Confirm the run shows the accepted SHA.
-4. After the release succeeds, verify sign-in and authenticated access. Resume normal traffic and merges only after verifying the release or a compatible rollback.
+## Release to production
+
+Portal changes merged into `main` deploy automatically after Portal verification and browser checks pass. To redeploy the current `main`, select **Run workflow** in [Portal Actions](../../../.github/workflows/portal.yml).
+
+For initial provisioning, configure the production secrets `PORTAL_CONFIG`, `PORTAL_SETTINGS`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `PORTAL_DB`, plus variable `PORTAL_WORKER`. Use an empty D1 database for [migrations/0001_portal.sql](../migrations/0001_portal.sql).
+
+Run applicable [sandbox acceptance](#acceptance-evidence) checks before merging. Normal releases keep D1 and Queue changes compatible with the running Worker. For an incompatible cutover, disable the Portal workflow before merging, finish any active release, [save a SQL backup](#save-a-sql-backup), and prepare the resources. Re-enable the workflow and dispatch it on `main` when ready.
 
 ## Roll back a release
 
-Inspect the deployed revision against applied D1 migrations, [src/confirmations.ts](../src/confirmations.ts), and [src/storage.ts](../src/storage.ts). Prepare a revert compatible with the live D1 schema and Queue, merge it into `main`, and verify the resulting automatic release. If releases are paused, follow [Provisioning and exceptional releases](#provisioning-and-exceptional-releases) instead.
+Prepare a revert compatible with the live D1 schema and Queue, merge it into `main`, and verify the resulting release.
 
 Restore D1 only if the data itself needs recovery. A restore overwrites the database in place. Stop writes, account for later D1 changes and GitHub or Drive writes that D1 cannot undo, and verify the target schema works with the Worker and Queue. Match `PORTAL_DB` to the production database ID and set `$bookmark` to the affected release's pre-deployment bookmark, not the revert's. Within the retention window, run:
 
