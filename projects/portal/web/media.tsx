@@ -7,7 +7,7 @@ export type FolderOption = {
   name: string;
 };
 
-async function uploadAsset(file: File, progress: (n: number) => void) {
+export async function uploadAsset(file: File, progress: (n: number) => void) {
   const { id } = await api<{ id: string }>("/uploads", {
     name: file.name,
     mime: file.type || "application/octet-stream",
@@ -79,6 +79,10 @@ export function Upload({
   );
 }
 
+export function assetLink(id: string, file: File) {
+  return `[${file.name.replace(/[[\]\\\n\r]/g, "_")} (${file.size} B)](${location.origin}/assets/${id})`;
+}
+
 export function Editor({
   initial = "",
   name = "body",
@@ -104,9 +108,7 @@ export function Editor({
   }
 
   function attach(id: string, file: File) {
-    insert(
-      `[${file.name.replace(/[[\]\\\n]/g, "_")} (${file.size} B)](${location.origin}/assets/${id})`,
-    );
+    insert(assetLink(id, file));
   }
 
   return (

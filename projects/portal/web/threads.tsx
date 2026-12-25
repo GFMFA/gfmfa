@@ -1,11 +1,11 @@
 import { ArrowLeft, Check, MessageSquare, Plus, Search } from "lucide-react";
-import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
-import Markdown from "react-markdown";
-import { nativeMentions } from "../src/codec.ts";
+import { useEffect, useState } from "react";
 import type { Form as Template, TemplateDiagnostic } from "../src/forms.ts";
 import { Status } from "./boards.tsx";
+import { Body } from "./body.tsx";
 import type { FolderItem } from "./files.tsx";
-import { Editor, Media } from "./media.tsx";
+import { Editor } from "./media.tsx";
+import { ReferenceView } from "./reference-view.tsx";
 import {
   Avatar,
   api,
@@ -40,7 +40,7 @@ type Options = {
   issueTypes: { nodes: Term[] };
   discussionCategories: { nodes: Term[] };
 };
-type ContributionItem = {
+export type ContributionItem = {
   id: string;
   body: string;
   author?: Person;
@@ -91,7 +91,7 @@ export function Threads({
   if (detail === "new") {
     return <New kind={kind} source={source} people={people} options={options} />;
   }
-  if (detail) return <Read kind={kind} detail={detail} people={people} />;
+  if (detail) return <Read kind={kind} detail={detail} people={people} view={source} />;
   return <Browse kind={kind} people={people} options={options} />;
 }
 
@@ -476,79 +476,17 @@ function New({
   );
 }
 
-type BodyMediaContext = {
-  path: string;
-  contributionId: string;
-  writableFolders: FolderItem[];
-  attachments: Map<string, number>;
-};
-
-const BodyContext = createContext<BodyMediaContext | null>(null);
-
-function renderMediaLink(ctx: BodyMediaContext | null, src: string, name: string) {
-  if (!ctx) return null;
-  const prefix = `${location.origin}/assets/`;
-  if (src.startsWith(prefix)) {
-    const assetId = src.slice(prefix.length).split(/[?#]/, 1)[0];
-    return <Media src={src} name={name} assetId={assetId} writableFolders={ctx.writableFolders} />;
-  }
-  if (src.startsWith("https://github.com/user-attachments/")) {
-    if (!ctx.attachments.has(src)) ctx.attachments.set(src, ctx.attachments.size);
-    return (
-      <Media
-        src={`/attachments${ctx.path}/${ctx.contributionId}/${ctx.attachments.get(src)}`}
-        name={name}
-      />
-    );
-  }
-  return null;
-}
-
-// Keep Markdown element renderers module-scoped so thread UI state changes do not remount <Media>.
-function MarkdownImg({ src, alt }: { src?: string; alt?: string }) {
-  const ctx = useContext(BodyContext);
-  if (typeof src !== "string") return null;
-  return renderMediaLink(ctx, src, alt ?? "") ?? <a href={src}>{alt}</a>;
-}
-
-function MarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
-  const ctx = useContext(BodyContext);
-  return (
-    renderMediaLink(ctx, href ?? "", String(children)) ?? (
-      <a href={href} rel="noreferrer">
-        {children}
-      </a>
-    )
-  );
-}
-
-const markdownComponents = { img: MarkdownImg, a: MarkdownLink };
-
-function Body({
-  contribution,
-  path,
+function Read({
+  kind,
+  detail,
   people,
-  writableFolders,
+  view,
 }: {
-  contribution: ContributionItem;
-  path: string;
+  kind: Kind;
+  detail: string;
   people: Directory;
-  writableFolders: FolderItem[];
+  view?: string;
 }) {
-  const attachments = new Map<string, number>();
-  const { body } = nativeMentions(contribution.body, people.members);
-  return (
-    <div className="prose">
-      <BodyContext.Provider
-        value={{ path, contributionId: contribution.id, writableFolders, attachments }}
-      >
-        <Markdown components={markdownComponents}>{body}</Markdown>
-      </BodyContext.Provider>
-    </div>
-  );
-}
-
-function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Directory }) {
   const path = `/${kind}/${detail}`;
   const item = useData<Thread>(path);
   const lib = useData<{ folders: FolderItem[] }>("/files");
@@ -665,6 +603,34 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
     );
   }
 
+  const [mode, selected] = (view ?? "").split(":");
+  if (!issue && !item.poll && (mode === "references" || mode === "table")) {
+    const base = `#discussions/${detail}`;
+    const entry = selected && item.comments.find((p) => p.id === selected);
+    if (entry)
+      return (
+        <>
+          <a className="back-link" href={`${base}/${mode}`}>
+            <ArrowLeft size={15} />
+            {t("Back to overview")}
+          </a>
+          <h1>{item.title}</h1>
+          {render(entry, 1)}
+        </>
+      );
+    return (
+      <ReferenceView
+        base={base}
+        mode={mode}
+        title={item.title}
+        comments={item.comments}
+        submit={(body, requestId) => change({ action: "comment", body, requestId })}
+        brief={
+          <Body contribution={item} path={path} people={people} writableFolders={writableFolders} />
+        }
+      />
+    );
+  }
   return (
     <>
       <a className="back-link" href={`#${kind}`}>
@@ -705,6 +671,7 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
                 {term(l.name)}
               </span>
             ))}
+            {!item.poll && <a href={`#discussions/${detail}/references`}>{t("Reference view")}</a>}
             {!item.poll && item.canEdit && (
               <a href={`#issues/new/${detail}`}>{t("Convert to issue")}</a>
             )}

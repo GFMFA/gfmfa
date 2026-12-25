@@ -421,6 +421,110 @@ async function draft(page: Page) {
   await page.getByLabel("Body").fill("When do we open?");
 }
 
+test("existing comments open as references without converting the discussion", async ({ page }) => {
+  await draft(page);
+  await submit(page, "Publish");
+  await page.getByLabel("Body").fill("Blue hour\n\n[Source](https://example.org/look)");
+  await submit(page, "Comment");
+  await expect(page.getByText("Blue hour")).toBeVisible();
+  await page.getByLabel("Body").fill("What about the rain?");
+  await submit(page, "Comment");
+  await expect(page.getByText("What about the rain?")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Reference view" })).toBeVisible();
+  await page.getByRole("link", { name: "Reference view" }).click();
+  await expect(page).toHaveURL(/#discussions\/13\/references$/);
+  await expect(page.getByText("What about the rain?")).toBeVisible();
+  await page.getByRole("link", { name: "Table", exact: true }).click();
+  await page.getByLabel("Search comments").fill("example.org");
+  await expect(page.getByText("What about the rain?")).toHaveCount(0);
+  await page.getByText("Blue hour").click();
+  await page.getByRole("button", { name: "Reply" }).click();
+  await page.getByLabel("Body").fill("Keep this light");
+  await retry(page, "Reply");
+  await expect(page.getByText("Keep this light")).toBeVisible();
+  await page.getByRole("link", { name: "Back to overview" }).click();
+  await expect(page.getByText("Replies 1")).toBeVisible();
+  await page.getByRole("link", { name: "Full discussion" }).click();
+  await expect(page.getByText("Keep this light")).toBeVisible();
+});
+
+test("a mobile shoot submission keeps both sources and retries only the failed work", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/#discussions/12/references");
+  const add = page.getByRole("button", { name: "Add reference" });
+  await expect(add).toBeVisible();
+  await add.click();
+  const buffer = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  await page
+    .getByLabel("Choose images")
+    .setInputFiles(
+      ["coat.png", "shoes.png"].map((name) => ({ name, mimeType: "image/png", buffer })),
+    );
+  await page.getByLabel("What should we borrow?").fill("Coat and shoes");
+  await page.getByLabel("Shared source").fill("https://example.org/look");
+  await page.getByLabel("Image source 2").fill("https://example.org/shoes");
+  const uploads: string[] = [];
+  await page.route("**/uploads", async (route) => {
+    uploads.push(route.request().postDataJSON().name);
+    if (uploads.length === 2) return route.fulfill({ status: 429 });
+    await route.continue();
+  });
+  const comments: { body: string; requestId: string }[] = [];
+  await page.route("**/discussions/12", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    comments.push(route.request().postDataJSON());
+    if (comments.length === 1) return route.fulfill({ response: await route.fetch(), body: "" });
+    await route.continue();
+  });
+  const post = page.getByRole("button", { name: "Post reference" });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+  await post.click();
+  await page.locator(".error").click();
+  await post.click();
+  await page.locator(".error").click();
+  await post.click();
+  await expect(page.getByText("Coat and shoes")).toHaveCount(1);
+  expect(uploads).toEqual(["coat.png", "shoes.png", "shoes.png"]);
+  expect(comments).toHaveLength(2);
+  expect(comments[0].requestId).toBeTruthy();
+  expect(comments[1]).toEqual(comments[0]);
+  expect(comments[0].body).not.toContain("<!--");
+  await expect(page.getByRole("img", { name: /Reference view/ })).toHaveCount(2);
+  await expect(page.locator('a[href="https://example.org/look"]')).toHaveCount(1);
+  await expect(page.locator('a[href="https://example.org/shoes"]')).toHaveCount(1);
+  await page.getByRole("link", { name: "Full discussion" }).click();
+  await expect(page.getByText("Coat and shoes")).toBeVisible();
+  await expect(page.locator('a[href*="/assets/"][download]')).toHaveCount(2);
+});
+
+test("a large overview limits previews but searches the entire discussion", async ({ page }) => {
+  await page.route("**/discussions/12", async (route) => {
+    const response = await route.fetch();
+    const thread = await response.json();
+    thread.comments = Array.from({ length: 200 }, (_, i) => ({
+      id: `c${i}`,
+      author: { name: `Photo ${i}` },
+      updatedAt: thread.updatedAt,
+      body: `Scene ${i}\n\nhttps://example.org/source/${i}\n\n![remote](https://external.example/${i}.jpg)`,
+    }));
+    await route.fulfill({ response, json: thread });
+  });
+  await page.goto("/#discussions/12/references");
+  const entries = page.getByRole("link", { name: /Scene \d+/ });
+  await expect(entries).toHaveCount(18);
+  await expect(page.locator('img[src^="https://external.example/"]')).toHaveCount(0);
+  await page.getByRole("button", { name: "Show more" }).click();
+  await expect(entries).toHaveCount(36);
+  await page.getByLabel("Search comments").fill("Photo 0");
+  await expect(entries).toHaveCount(1);
+  await expect(page.locator('a[href="https://example.org/source/0"]')).toBeVisible();
+});
+
 test("replays a discussion, comments and replies but allows a deliberate identical comment", async ({
   page,
 }) => {
