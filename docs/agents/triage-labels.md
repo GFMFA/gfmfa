@@ -12,7 +12,7 @@ The skills speak in terms of five canonical triage state roles. This file maps t
 
 New issues, whether blank raw observations or issue-form submissions, start without a state label so they land in `/triage`'s **Unlabeled** intake bucket; `needs-triage` is applied only once evaluation starts. Reopening an issue strips `wontfix` and leaves it unlabeled for fresh intake.
 
-The five state labels are mutually exclusive, and `.github/workflows/triage-labels.yml` reconciles transitions on label, close, and reopen events. Delivery issues created by `/to-tickets` start directly with `ready-for-agent` or `ready-for-human`.
+The five state labels are mutually exclusive. The first four apply while an issue is active, `wontfix` marks a rejected resolution and clears open-queue labels immediately if applied before closing, and `.github/workflows/triage-labels.yml` reconciles transitions on label, close, and reopen events. Close rejected issues separately using [issue-tracker.md](issue-tracker.md). Delivery issues created by `/to-tickets` start directly with `ready-for-agent` or `ready-for-human`.
 
 When a skill mentions a state role, use the corresponding label string from this table.
 
