@@ -1,9 +1,19 @@
 import { bindings, defineConfig, triggers } from "cf/config";
 import { runtime } from "./runtime.ts";
 
+function buildTarget(key: "PORTAL_DOMAIN" | "PORTAL_DB") {
+  const value = process.env[key];
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  if (value !== trimmed) {
+    throw new Error(`${key} must not contain leading or trailing whitespace`);
+  }
+  return value;
+}
+
 const name = process.env.PORTAL_WORKER ?? "portal";
-const hostname = process.env.PORTAL_DOMAIN?.trim();
-const databaseId = process.env.PORTAL_DB?.trim() || undefined;
+const hostname = buildTarget("PORTAL_DOMAIN");
+const databaseId = buildTarget("PORTAL_DB");
 const queue = `${name}-events`;
 
 if (hostname && !databaseId) {

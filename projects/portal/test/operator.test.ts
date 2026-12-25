@@ -239,8 +239,24 @@ test("a Custom Domain requires a non-blank PORTAL_DB", async () => {
   }
 });
 
+test("builds reject padded database IDs instead of changing the migration target", async () => {
+  for (const database of [" test-db-id", "test-db-id ", " test-db-id "]) {
+    await assert.rejects(loadWorker("private.portal.example", database), {
+      message: "PORTAL_DB must not contain leading or trailing whitespace",
+    });
+  }
+});
+
+test("builds reject padded Custom Domains instead of changing the hostname", async () => {
+  for (const domain of [" private.portal.example", "private.portal.example "]) {
+    await assert.rejects(loadWorker(domain, "test-db-id"), {
+      message: "PORTAL_DOMAIN must not contain leading or trailing whitespace",
+    });
+  }
+});
+
 test("a Custom Domain binds the target D1 database", async () => {
-  const worker = await loadWorker(" private.portal.example ", " test-db-id ");
+  const worker = await loadWorker("private.portal.example", "test-db-id");
   assert.equal(worker.workersDev, false);
   assert.equal(worker.previewUrls, false);
   assert.deepEqual(worker.domains, ["private.portal.example"]);
