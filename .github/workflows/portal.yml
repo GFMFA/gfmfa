@@ -24,6 +24,7 @@ permissions:
 
 jobs:
   portal-verify:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -37,6 +38,7 @@ jobs:
       - run: pnpm --dir projects/portal test
 
   browser:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -52,9 +54,7 @@ jobs:
       - run: pnpm --dir projects/portal exec cf build
 
   deploy:
-    if: >-
-      success() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      github.ref == 'refs/heads/main' && vars.PORTAL_DEPLOY == 'true'
+    if: success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: [portal-verify, browser]
     runs-on: ubuntu-latest
     timeout-minutes: 15

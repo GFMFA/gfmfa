@@ -91,7 +91,7 @@ Set `SANDBOX_CONFIG` to the `$merged` file and `CONFIRM_SANDBOX` to the exact ca
 
 ### Verify the deployment
 
-Wait at least 60 seconds after the previous sign-in request for `OWNER`, then run `pnpm run verify:deployment`. The command verifies GitHub taxonomy and repository contents readability, exclusive `drive.file` scope, a flat resumable Drive round-trip under `DRIVE_ROOT`, `ORIGIN` reachability, and sign-in delivery for `OWNER`. Confirm the inbox message matches the printed UTC timestamp, includes a six-digit code in the subject, and links to `ORIGIN` before typing `received`. Absent `.github/ISSUE_TEMPLATE` directories and absent Projects v2 status boards still pass.
+Wait at least 60 seconds after the previous sign-in request for `OWNER`, then run `pnpm run verify:deployment`. The probe verifies the GitHub App identity with an uncached `GET /app` and requires a nonempty slug. It records only `appBotLogin: true` for this check. It also checks GitHub taxonomy and repository contents, exclusive `drive.file` scope, a flat resumable Drive round-trip under `DRIVE_ROOT`, `ORIGIN` reachability, and sign-in delivery for `OWNER`. Confirm the inbox message matches the printed UTC timestamp, includes a six-digit code in the subject, and links to `ORIGIN` before typing `received`. Absent `.github/ISSUE_TEMPLATE` directories and absent Projects v2 status boards still pass.
 
 ### Probe upstream contracts
 
@@ -103,7 +103,7 @@ Pass one or more targets, such as `pnpm run probe github drive`:
 
 ## Release to production
 
-1. Keep Actions variable `PORTAL_DEPLOY` set to `false` until sandbox acceptance passes.
+1. Record the candidate commit SHA that passed [sandbox acceptance](#acceptance-evidence) and confirm that `verify` passed for that SHA on `main`.
 2. Provision production separately and store secrets `PORTAL_CONFIG`, `PORTAL_SETTINGS`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `PORTAL_DB`, plus variable `PORTAL_WORKER`. Match the two JSON secret layers to [Prepare private configuration](#prepare-private-configuration).
 3. For an initial deployment, verify `PORTAL_DB` is an empty database ready for [migrations/0001_portal.sql](../migrations/0001_portal.sql). For later updates, export a non-empty D1 backup into an operator-only encrypted directory and verify schema and Queue compatibility between the running and candidate revisions:
 
@@ -114,12 +114,13 @@ if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $backupSqlPath) -or (Get-It
 }
 ```
 
-4. Pause merges to `main`, confirm `main` matches the accepted candidate commit, and confirm no unrelated `Portal` workflow runs are queued. Set `PORTAL_DEPLOY` to `true`, dispatch [portal.yml](../../../.github/workflows/portal.yml) on `main`, set `PORTAL_DEPLOY` back to `false` as soon as the release run starts, and verify the workflow deploys the accepted commit SHA.
-5. After `portal-verify`, `browser`, and `deploy` succeed, verify sign-in and authenticated access on the production Custom Domain. Resume merges to `main` only after confirming `PORTAL_DEPLOY` is `false`, no unintended deployment runs are queued, and the live release or a compatible rollback is verified.
+4. Pause merges and confirm that the tip of `main` still matches the accepted SHA. Check for pending or active deployments. If the SHA differs or another deployment is in progress, stop.
+5. In GitHub Actions, select [Portal](../../../.github/workflows/portal.yml), choose **Run workflow** on `main` and confirm the run shows the accepted SHA. Only this manual event (`workflow_dispatch`) on `main` can deploy. Cancel the run before deployment if the SHA differs.
+6. After `portal-verify`, `browser`, and `deploy` succeed, verify sign-in and authenticated access on the production Custom Domain. Resume merges only after you verify the release or a compatible rollback.
 
 ## Roll back a release
 
-Set `PORTAL_DEPLOY` to `false` and inspect the deployed revision against applied D1 migrations, [src/confirmations.ts](../src/confirmations.ts), and [src/storage.ts](../src/storage.ts). Redeploy only a revision compatible with the live D1 schema. Because restoring D1 cannot undo external GitHub or Drive writes, account for external changes since the backup before restoring D1.
+Pause releases and inspect the deployed revision against applied D1 migrations, [src/confirmations.ts](../src/confirmations.ts), and [src/storage.ts](../src/storage.ts). Prepare a revert compatible with the live D1 schema and Queue, merge it into `main`, then follow [Release to production](#release-to-production) for the new SHA. Because restoring D1 cannot undo external GitHub or Drive writes, account for external changes since the backup before restoring D1.
 
 ## Investigate a Contribution
 

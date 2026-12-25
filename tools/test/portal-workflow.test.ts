@@ -34,36 +34,53 @@ function enabled(condition: string | undefined, context: object, success: boolea
   return evaluator.evaluate().coerceString() === "true";
 }
 
-test("Portal releases require main, a supported event, approval and two successful checks", () => {
+test("repository verification covers every Portal PR event and main push", () => {
+  const repo = parse(
+    readFileSync(new URL("../../.github/workflows/verify.yml", import.meta.url), "utf8"),
+  );
+  assert.deepEqual(repo.on.push, { branches: ["main"] });
+  assert.deepEqual(repo.on.pull_request, { types: ["opened", "reopened", "synchronize"] });
+  assert.deepEqual(workflow.on.pull_request.types, repo.on.pull_request.types);
+  const job = repo.jobs.verify;
+  const step = job.steps.find((step: Step) => step.run === "pnpm run verify:all");
+  assert.ok(step);
+  for (const event_name of ["pull_request", "push"]) {
+    const ref = event_name === "push" ? "refs/heads/main" : "refs/pull/1/merge";
+    const context = { github: { event_name, ref } };
+    assert.ok(enabled(job.if, context, true) && enabled(step.if, context, true));
+  }
+});
+
+test("only manual runs on main repeat Portal verification and deploy after both checks pass", () => {
   assert.ok("workflow_dispatch" in workflow.on);
-  assert.ok("pull_request" in workflow.on);
-  assert.ok(workflow.on.push.branches.includes("main"));
+  assert.deepEqual(workflow.on.push.branches, ["main"]);
   assert.ok(workflow.on.push.paths.includes("projects/portal/**"));
+  assert.deepEqual(workflow.on.pull_request.paths, workflow.on.push.paths);
   assert.deepEqual(new Set(deploy.needs), new Set(["portal-verify", "browser"]));
+  assert.equal(deploy.concurrency, "portal-production");
   const results = ["success", "failure", "skipped", "cancelled"];
-  for (const event_name of ["push", "workflow_dispatch", "pull_request"]) {
-    for (const ref of ["refs/heads/main", "refs/heads/topic", "refs/pull/1/merge"]) {
-      for (const PORTAL_DEPLOY of ["true", "false", ""]) {
-        const context = { github: { event_name, ref }, vars: { PORTAL_DEPLOY } };
-        const release = ref === "refs/heads/main" && event_name !== "pull_request";
-        if (release || (event_name === "pull_request" && ref === "refs/pull/1/merge")) {
-          assert.ok(enabled(verify.if, context, true));
-          assert.ok(enabled(browser.if, context, true));
-        }
-        for (const check of results) {
-          for (const journey of results) {
-            const needs = { "portal-verify": { result: check }, browser: { result: journey } };
-            const passed = check === "success" && journey === "success";
-            assert.equal(
-              enabled(deploy.if, { ...context, needs }, passed),
-              release && PORTAL_DEPLOY === "true" && passed,
-              JSON.stringify({ ...context, needs }),
-            );
-          }
-        }
+  for (const [event_name, ref, checkPortal, runBrowser, release] of [
+    ["pull_request", "refs/pull/1/merge", false, true, false],
+    ["push", "refs/heads/main", false, true, false],
+    ["workflow_dispatch", "refs/heads/main", true, true, true],
+    ["workflow_dispatch", "refs/heads/topic", false, false, false],
+  ] as const) {
+    const context = { github: { event_name, ref } };
+    assert.equal(enabled(verify.if, context, true), checkPortal, JSON.stringify(context));
+    assert.equal(enabled(browser.if, context, true), runBrowser, JSON.stringify(context));
+    for (const check of results) {
+      for (const journey of results) {
+        const needs = { "portal-verify": { result: check }, browser: { result: journey } };
+        const passed = check === "success" && journey === "success";
+        assert.equal(
+          enabled(deploy.if, { ...context, needs }, passed),
+          release && passed,
+          JSON.stringify({ ...context, needs }),
+        );
       }
     }
   }
+  assert.doesNotMatch(JSON.stringify(workflow), /PORTAL_DEPLOY/);
 });
 
 type Step = {
