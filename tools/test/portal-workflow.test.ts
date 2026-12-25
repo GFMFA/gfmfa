@@ -12,7 +12,7 @@ const workflow = parse(
 );
 const { deploy, browser, "portal-verify": verify } = workflow.jobs;
 
-function enabled(condition: string | undefined, context: object, success: boolean) {
+function evaluate(condition: string | undefined, context: object, success: boolean) {
   const source = condition?.trim().replace(/^\$\{\{(.*)\}\}$/s, "$1") ?? "success()";
   const functions = [
     ["success", success],
@@ -34,7 +34,11 @@ function enabled(condition: string | undefined, context: object, success: boolea
     JSON.parse(JSON.stringify(context), data.reviver),
     new Map(definitions.map((fn) => [fn.name, fn])),
   );
-  return evaluator.evaluate().coerceString() === "true";
+  return evaluator.evaluate().coerceString();
+}
+
+function enabled(condition: string | undefined, context: object, success: boolean) {
+  return evaluate(condition, context, success) === "true";
 }
 
 test("repository verification covers every Portal PR event and main push", () => {
@@ -54,21 +58,28 @@ test("repository verification covers every Portal PR event and main push", () =>
   }
 });
 
-test("only manual runs on main repeat Portal verification and deploy after both checks pass", () => {
+test("main pushes and manual main runs release only after both checks pass", () => {
   assert.ok("workflow_dispatch" in workflow.on);
   assert.deepEqual(workflow.on.push.branches, ["main"]);
   assert.ok(workflow.on.push.paths.includes("projects/portal/**"));
   assert.deepEqual(workflow.on.pull_request.paths, workflow.on.push.paths);
   assert.deepEqual(new Set(deploy.needs), new Set(["portal-verify", "browser"]));
-  assert.equal(deploy.concurrency, "portal-production");
+  const { group, "cancel-in-progress": cancel } = workflow.concurrency;
+  const key = (context: object) =>
+    group.replace(/\$\{\{.*?\}\}/g, (expr: string) => evaluate(expr, context, true));
+  const production = key({
+    github: { workflow: "Portal", ref: "refs/heads/main", event_name: "push", run_id: 0 },
+  });
   const results = ["success", "failure", "skipped", "cancelled"];
   for (const [event_name, ref, checkPortal, runBrowser, release] of [
     ["pull_request", "refs/pull/1/merge", false, true, false],
-    ["push", "refs/heads/main", false, true, false],
+    ["push", "refs/heads/main", true, true, true],
     ["workflow_dispatch", "refs/heads/main", true, true, true],
     ["workflow_dispatch", "refs/heads/topic", false, false, false],
   ] as const) {
-    const context = { github: { event_name, ref } };
+    const context = { github: { workflow: "Portal", event_name, ref, run_id: 1 } };
+    assert.equal(key(context) === production, release, JSON.stringify(context));
+    assert.equal(enabled(cancel, context, true), event_name === "pull_request");
     assert.equal(enabled(verify.if, context, true), checkPortal, JSON.stringify(context));
     assert.equal(enabled(browser.if, context, true), runBrowser, JSON.stringify(context));
     for (const check of results) {

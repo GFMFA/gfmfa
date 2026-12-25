@@ -108,13 +108,7 @@ Pass one or more targets, such as `pnpm run probe github drive`:
 
 Schedule downtime because D1 cannot serve queries during export. Use the [D1 export API](https://developers.cloudflare.com/api/resources/d1/subresources/database/methods/export/) with a D1 Write token to export the full schema and data. Keep polling until the export completes, then download the SQL file from `signed_url` into an operator-only encrypted directory. Proceed only after the export succeeds, the HTTP download completes successfully, and you verify that the nonempty SQL file restores the expected schema and data in an isolated database.
 
-## Release to production
-
-1. Record the candidate commit SHA that passed [sandbox acceptance](#acceptance-evidence) and confirm that `verify` passed for that SHA on `main`.
-2. Provision production separately and store secrets `PORTAL_CONFIG`, `PORTAL_SETTINGS`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `PORTAL_DB`, plus variable `PORTAL_WORKER`. Match the two JSON secret layers to [Prepare private configuration](#prepare-private-configuration).
-3. For an initial deployment, verify `PORTAL_DB` is an empty database ready for [migrations/0001_portal.sql](../migrations/0001_portal.sql). For updates, verify schema and Queue compatibility between the running and candidate revisions. Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `PORTAL_DB` for production in your shell and [save a SQL backup](#save-a-sql-backup).
-
-   Before deploying an update, record the current [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) bookmark with the database ID and candidate SHA in the private inventory. The bookmark identifies a restore point within the plan's retention window, not a SQL backup:
+Before a planned data change, record a [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) bookmark with the database ID and running revision in the private inventory. A bookmark is a restore point within the plan's retention window, not a SQL backup.
 
 ```powershell
 $result = pnpm exec cf d1 time-travel get-bookmark "$env:PORTAL_DB"
@@ -124,13 +118,17 @@ if ([string]::IsNullOrWhiteSpace($bookmark)) { throw "Missing D1 bookmark" }
 $bookmark
 ```
 
-4. Pause merges and confirm that the tip of `main` still matches the accepted SHA. Check for pending or active deployments. If the SHA differs or another deployment is in progress, stop.
-5. In GitHub Actions, select [Portal](../../../.github/workflows/portal.yml), choose **Run workflow** on `main` and confirm the run shows the accepted SHA. Only this manual event (`workflow_dispatch`) on `main` can deploy. Cancel the run before deployment if the SHA differs.
-6. After `portal-verify`, `browser`, and `deploy` succeed, verify sign-in and authenticated access on the production Custom Domain. Resume merges only after you verify the release or a compatible rollback.
+## Release to production
+
+Portal changes merged into `main` deploy automatically after Portal verification and browser checks pass. To redeploy the current `main`, select **Run workflow** in [Portal Actions](../../../.github/workflows/portal.yml).
+
+For initial provisioning, configure the production secrets `PORTAL_CONFIG`, `PORTAL_SETTINGS`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `PORTAL_DB`, plus variable `PORTAL_WORKER`. Use an empty D1 database for [migrations/0001_portal.sql](../migrations/0001_portal.sql).
+
+Run applicable [sandbox acceptance](#acceptance-evidence) checks before merging. Normal releases keep D1 and Queue changes compatible with the running Worker. For an incompatible cutover, disable the Portal workflow before merging, finish any active release, [save a SQL backup](#save-a-sql-backup), and prepare the resources. Re-enable the workflow and dispatch it on `main` when ready.
 
 ## Roll back a release
 
-Pause releases and inspect the deployed revision against applied D1 migrations, [src/confirmations.ts](../src/confirmations.ts), and [src/storage.ts](../src/storage.ts). Prepare a revert compatible with the live D1 schema and Queue, merge it into `main`, then follow [Release to production](#release-to-production) for the new SHA.
+Prepare a revert compatible with the live D1 schema and Queue, merge it into `main`, and verify the resulting release.
 
 Restore D1 only if the data itself needs recovery. A restore overwrites the database in place. Stop writes, account for later D1 changes and GitHub or Drive writes that D1 cannot undo, and verify the target schema works with the Worker and Queue. Match `PORTAL_DB` to the production database ID and set `$bookmark` to the affected release's pre-deployment bookmark, not the revert's. Within the retention window, run:
 

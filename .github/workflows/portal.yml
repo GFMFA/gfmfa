@@ -16,7 +16,7 @@ on:
     paths: *portal-paths
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   portal-verify:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -38,7 +38,7 @@ jobs:
       - run: pnpm --dir projects/portal test
 
   browser:
-    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -54,11 +54,10 @@ jobs:
       - run: pnpm --dir projects/portal exec cf build
 
   deploy:
-    if: success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: success() && github.ref == 'refs/heads/main'
     needs: [portal-verify, browser]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    concurrency: portal-production
     defaults:
       run:
         working-directory: projects/portal
