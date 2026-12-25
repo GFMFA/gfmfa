@@ -9,14 +9,14 @@
 
 ## Verification
 
-- **Local edits** — Run `pnpm run verify`. Text budgets, import boundaries, Markdown links and Biome checks cover the repository. Typechecks and tests cover projects with staged, unstaged or untracked changes relative to `HEAD`.
-- **Full verification** — Run `pnpm run verify:all` to include repository tooling and every project. Local verification takes this path when a change falls outside a project, the baseline is unavailable, the diff is empty or a project declares a workspace dependency.
-- **Push** — The [pre-push hook](tools/lib/pre-push.ts) requires a clean tree and the checked-out `HEAD` as the new tip of every ref that publishes a commit. It checks the union of changes from the previous remote tips to `HEAD`. New branches trigger full verification. Deletion-only pushes skip verification.
+- **Local edits**: run `pnpm run verify`. Text budgets, import boundaries, Markdown links, and Biome checks cover the repository. Typechecks and tests cover projects with staged, unstaged, or untracked changes relative to `HEAD`.
+- **Full verification**: run `pnpm run verify:all` to include repository tooling and every project. Local verification takes this path when a change falls outside a project, the baseline is unavailable, the diff is empty, or a project declares a workspace dependency.
+- **Push**: the [pre-push hook](tools/lib/pre-push.ts) requires a clean tree and the checked-out `HEAD` as the new tip of every ref that publishes a commit. It checks the union of changes from the previous remote tips to `HEAD`. New branches trigger full verification. Deletion-only pushes skip verification.
 
 ### Continuous integration
 
-- **Repository gates** — Both required checks run when you open a PR, reopen it or push to its branch. [`pull-request`](.github/workflows/pull-request.yml) checks the [head branch, title and body](#git-workflow) and [`verify`](.github/workflows/verify.yml) runs `pnpm run verify:all`. Changing a PR's title, body or base branch, or marking it ready for review, reruns only `pull-request`. Every push to `main` runs `verify`.
-- **Project workflows** — Scope specialized checks and deployments to changes in the project, its shared inputs or its workflow file. Gate deployment on checks in the same workflow. The [Portal workflow](.github/workflows/portal.yml) runs browser tests and builds the production bundle. See the [Portal operator guide](projects/portal/docs/operations.md) for live checks and release conditions.
+- **Repository gates**: both required checks run when you open a PR, reopen it, or push to its branch. [`pull-request`](.github/workflows/pull-request.yml) checks the [head branch, title, and body](#git-workflow) and [`verify`](.github/workflows/verify.yml) runs `pnpm run verify:all`. Changing a PR's title, body, or base branch, or marking it ready for review, reruns only `pull-request`. Every push to `main` runs `verify`.
+- **Project workflows**: scope specialized checks and deployments to changes in the project, its shared inputs, or its workflow file. Gate deployment on checks in the same workflow. Document project-specific checks and release procedures inside `projects/<name>/`.
 
 ## Issues
 
@@ -33,10 +33,11 @@ Branches, commits, and pull request titles share the Conventional Commit types d
 
 ## Documentation and decisions
 
-- **Repository conventions**: only explicit written guides and automated checks define repository conventions. Start from [AGENTS.md](AGENTS.md) to find the guide that owns a rule, and treat Git history as past context.
-- **Live documents**: give each fact one authoritative home. Link to it from entry points and update it in place when the rule changes.
-- **ADRs**: add an ADR in `docs/adr/` or `projects/<name>/docs/adr/` only for hard-to-reverse, non-obvious trade-offs after the decision is implemented. When a newer decision replaces an old one, record the superseded approach under `Considered Options` in the new ADR and delete the old file.
+- **Code facts**: source code, schemas, config files, tests, and workflows own what the system does and mechanically enforces. Reference the owning file directly rather than duplicating volatile implementation details in prose.
+- **Live documents**: guides, glossaries, and runbooks state current truth in one authoritative home. Keep `AGENTS.md` at the repository root as the sole agent progressive-disclosure entry, and place project-specific guides in `projects/<name>/README.md` and `projects/<name>/docs/`. Update live documents in place when current truth changes, keep one-off migration or version history out of them, keep document navigation pointers strictly one-way toward more specific docs, and route readers to ADR directories rather than individual ADRs.
+- **ADRs**: record hard-to-reverse, non-obvious trade-offs in `docs/adr/` or `projects/<name>/docs/adr/` to explain why an active choice holds. When a newer decision replaces an old one, record the superseded approach under `Considered Options` in the new ADR and delete the old file.
+- **Historical records**: Git history, issues, and pull requests hold past context and one-off transition notes rather than active conventions.
 - **Links**: match each reference format to its resolution boundary.
   - **Live repository files**: use relative paths in tracked Markdown so links stay valid across branches and pass `pnpm run verify`.
-  - **GitHub tracker surfaces**: use bare `#N` or `owner/repo#N` inside issues and pull requests.
+  - **GitHub issues and pull requests**: use bare `#N` or `owner/repo#N` inside GitHub issues and pull requests.
   - **Tracker records and historical snapshots in Markdown**: use full GitHub URLs for issues, pull requests, comments, and attachments, and exact commit permalinks for historical files.

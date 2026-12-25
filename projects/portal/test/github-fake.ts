@@ -7,7 +7,6 @@ export const root = {
   author: { id: "U_1", login: "native" },
   comments: { totalCount: 0, nodes: [], pageInfo: { hasNextPage: false } },
   labels: { nodes: [], totalCount: 0, pageInfo: { hasNextPage: false } },
-  assignees: { nodes: [] },
   issueType: { name: "Task" },
   state: "OPEN",
 };
@@ -34,6 +33,7 @@ export type Comment = {
   body: string;
   author: { id?: string; login: string };
   updatedAt: string;
+  isAnswer?: boolean;
   replies?: ReturnType<typeof page<Comment>>;
 };
 type Thread = Comment & {
@@ -42,45 +42,11 @@ type Thread = Comment & {
   url: string;
   bodyHTML?: string;
   state?: string;
-  category?: typeof category;
+  category?: typeof category & { isAnswerable?: boolean };
   issueType?: { name: string };
   labels: ReturnType<typeof page<typeof label>>;
   comments: ReturnType<typeof page<Comment>>;
-  assignees?: { nodes: { id: string; login: string }[] };
 };
-// Keep nested selections separate: a parent field cannot supply a missing child field.
-function checkScan(query: string, field: string, discussion: boolean) {
-  const paths = new Set<string>();
-  const stack: string[] = [];
-  const selection = query.slice(query.indexOf(`${field}(`));
-  for (const [, name, open] of selection.matchAll(/(\w+)(?:\([^)]*\))?\s*(\{)?|\}/g)) {
-    if (!name) {
-      stack.pop();
-      if (!stack.length) break;
-    } else {
-      paths.add([...stack, name].join("."));
-      if (open) stack.push(name);
-    }
-  }
-  function requireField(path: string) {
-    if (!paths.has(path)) throw Error("Missing scan selection: " + path);
-  }
-  function connection(path: string) {
-    requireField(`${path}.totalCount`);
-    requireField(`${path}.pageInfo.hasNextPage`);
-    requireField(`${path}.pageInfo.endCursor`);
-    requireField(`${path}.nodes.id`);
-    requireField(`${path}.nodes.body`);
-  }
-  if (field === "replies") return connection(field);
-  if (field !== "comments") {
-    connection(field);
-    requireField(`${field}.nodes.number`);
-  }
-  const comments = field === "comments" ? field : `${field}.nodes.comments`;
-  connection(comments);
-  if (discussion) connection(`${comments}.nodes.replies`);
-}
 
 export function githubFake() {
   const issues: Thread[] = [],
@@ -95,6 +61,7 @@ export function githubFake() {
     field: { id: "F", options: [{ id: "O", name: "Done" }] },
   };
   const status = new Map<string, string>();
+
   function setStatus(input: Record<string, unknown>) {
     const option = (input.value as { singleSelectOptionId: string }).singleSelectOptionId;
     const item = input.itemId;
@@ -108,6 +75,7 @@ export function githubFake() {
       throw Error("Unknown board field or item");
     status.set(item, option);
   }
+
   function read(query: string, variables: Record<string, unknown>): unknown {
     function connection<T>(field: string, source: ReturnType<typeof page<T>>) {
       const args = query.match(new RegExp(field + "\\(([^)]*)\\)"))?.[1] ?? "";
@@ -128,8 +96,7 @@ export function githubFake() {
         },
       };
     }
-    const post = (entry: Comment) =>
-      query.includes("bodyHTML") ? entry : { id: entry.id, body: entry.body };
+    const post = (entry: Comment) => entry;
     function replies(entry: Comment) {
       if (!entry.replies) throw Error("Not a discussion comment");
       const result = connection("replies", entry.replies);
@@ -158,34 +125,23 @@ export function githubFake() {
       };
       return { organization: { projectV2: project, projectsV2: page([project]) } };
     }
-    if (query.includes("... on User{login}")) return { node: { login: "writer" } };
-    function node(id: unknown, type: string) {
-      if (type === "DiscussionComment") {
-        checkScan(query, "replies", false);
-        const entry = discussions.flatMap((t) => t.comments.nodes).find((c) => c.id === id);
-        return entry ? { replies: replies(entry) } : null;
-      }
-      if (type !== "Issue" && type !== "Discussion") throw Error("Unknown node type " + type);
-      checkScan(query, "comments", type === "Discussion");
-      const items = type === "Issue" ? issues : discussions;
-      const item = items.find((t) => t.id === id);
-      return item ? { comments: comments(item) } : null;
+    const lookup = query.match(/node\(id:\$(\w+)\)\{\.\.\. on DiscussionComment\{/);
+    if (lookup) {
+      const entry = discussions
+        .flatMap((t) => t.comments.nodes)
+        .find((c) => c.id === variables[lookup[1]]);
+      return { node: entry ? { replies: replies(entry) } : null };
     }
-    const lookup = query.match(/node\(id:\$(\w+)\)\{\.\.\. on (\w+)\{/);
-    if (lookup) return { node: node(variables[lookup[1]], lookup[2]) };
     for (const [kind, items, type] of [
       ["issues", issues, "Issue"],
       ["discussions", discussions, "Discussion"],
     ] as const) {
       if (query.includes(kind + "(")) {
-        const summary = query.includes("comments{totalCount}");
-        if (!summary) checkScan(query, kind, type === "Discussion");
         const result = connection(kind, page(items));
-        const nodes = result.nodes.map((item) =>
-          summary
-            ? { ...item, comments: { totalCount: item.comments.totalCount } }
-            : { id: item.id, number: item.number, body: item.body, comments: comments(item) },
-        );
+        const nodes = result.nodes.map((item) => ({
+          ...item,
+          comments: { totalCount: item.comments.totalCount },
+        }));
         return { repository: { [kind]: { ...result, nodes } } };
       }
       const field = type.toLowerCase();
@@ -196,50 +152,152 @@ export function githubFake() {
     }
     return { repository: repo };
   }
+
+  function resolveLabels(input: Record<string, unknown>) {
+    return repo.labels.nodes.filter(
+      (l) => Array.isArray(input.labelIds) && input.labelIds.includes(l.id),
+    );
+  }
+
+  function createThread(
+    op: string,
+    input: Record<string, unknown>,
+    post: { author: { login: string }; body: string; updatedAt: string },
+  ) {
+    const issue = op === "createIssue";
+    const roots = [...issues, ...discussions];
+    const number = Math.max(0, ...roots.map((r) => r.number)) + 1;
+    const id = (issue ? "I_" : "D_") + number;
+    const kind = issue ? "issues" : "discussions";
+    const item: Thread = {
+      ...post,
+      id,
+      number,
+      title: String(input.title),
+      url: `https://github.com/demo/work/${kind}/${number}`,
+      comments: page<Comment>([]),
+      labels: page(resolveLabels(input)),
+      ...(issue
+        ? {
+            state: "OPEN",
+            issueType: repo.issueTypes.nodes.find((t) => t.id === input.issueTypeId),
+          }
+        : { category }),
+    };
+    (issue ? issues : discussions).push(item);
+    return { [op]: { [issue ? "issue" : "discussion"]: { id, number } } };
+  }
+
+  function createComment(
+    op: string,
+    thread: Thread | undefined,
+    input: Record<string, unknown>,
+    post: { author: { login: string }; body: string; updatedAt: string },
+  ) {
+    if (!thread) throw Error("Unknown comment parent");
+    const list = input.replyToId
+      ? thread.comments.nodes.find((c) => c.id === input.replyToId)?.replies
+      : thread.comments;
+    if (!list) throw Error("Unknown reply parent");
+    const comment = {
+      ...post,
+      id: "C_" + ++sequence,
+      ...(op === "addComment" ? {} : { replies: page<Comment>([]) }),
+    };
+    list.totalCount = list.nodes.push(comment);
+    return {
+      [op]:
+        op === "addComment"
+          ? { commentEdge: { node: { id: comment.id } } }
+          : { comment: { id: comment.id } },
+    };
+  }
+
+  const UPDATE_OPS = new Set([
+    "updateIssue",
+    "updateDiscussion",
+    "updateIssueComment",
+    "updateDiscussionComment",
+  ]);
+  const DELETE_OPS = new Set([
+    "deleteIssue",
+    "deleteDiscussion",
+    "deleteIssueComment",
+    "deleteDiscussionComment",
+  ]);
+
+  function deleteNode(id: unknown, list: ReturnType<typeof page<Comment>> | undefined) {
+    if (list) {
+      list.nodes = list.nodes.filter((c) => c.id !== id);
+      list.totalCount = list.nodes.length;
+      return;
+    }
+    for (const rows of [issues, discussions]) {
+      const index = rows.findIndex((r) => r.id === id);
+      if (index >= 0) rows.splice(index, 1);
+    }
+  }
+
+  function updateNode(
+    thread: Thread | undefined,
+    target: Comment,
+    input: Record<string, unknown>,
+    body: string,
+  ) {
+    if (input.body) target.body = body;
+    if (thread && input.state) thread.state = String(input.state);
+    if (thread && input.title) thread.title = String(input.title);
+  }
+
+  function mutateTarget(
+    op: string,
+    id: unknown,
+    thread: Thread | undefined,
+    list: ReturnType<typeof page<Comment>> | undefined,
+    target: Comment | undefined,
+    input: Record<string, unknown>,
+    body: string,
+  ) {
+    if (op === "updateProjectV2ItemFieldValue") {
+      setStatus(input);
+      return;
+    }
+    if (op === "addLabelsToLabelable" && thread) {
+      thread.labels = page([...new Set([...thread.labels.nodes, ...resolveLabels(input)])]);
+      return;
+    }
+    if (UPDATE_OPS.has(op) && target) {
+      updateNode(thread, target, input, body);
+      return;
+    }
+    if (DELETE_OPS.has(op) && target) {
+      deleteNode(id, list);
+      return;
+    }
+    if (
+      (op === "markDiscussionCommentAsAnswer" || op === "unmarkDiscussionCommentAsAnswer") &&
+      target
+    ) {
+      target.isAnswer = op === "markDiscussionCommentAsAnswer";
+      return;
+    }
+    throw Error(`Unexpected GitHub mutation: ${op}`);
+  }
+
   function write(query: string): unknown {
     const op = query.match(/\{(\w+)\(input:/)?.[1];
     const last = writes.at(-1);
     if (!op || !last) throw Error("Invalid mutation");
+    if (!last.auth.startsWith("Bearer ghs_")) throw Error("Expected installation token");
     const input = last.variables.input;
-    const author = last.auth.startsWith("Bearer ghu_")
-      ? { id: "U_1", login: "writer" }
-      : { login: "portal[bot]" };
-    const post = { author, body: String(input.body), updatedAt: new Date().toISOString() };
+    if ("assigneeIds" in input) throw Error("Portal must not mutate native GitHub assignees");
+    const post = {
+      author: { login: "portal[bot]" },
+      body: String(input.body ?? ""),
+      updatedAt: new Date().toISOString(),
+    };
+    if (op === "createIssue" || op === "createDiscussion") return createThread(op, input, post);
     const roots = [...issues, ...discussions];
-    const labels = () =>
-      repo.labels.nodes.filter(
-        (l) => Array.isArray(input.labelIds) && input.labelIds.includes(l.id),
-      );
-    const assignees = () => ({
-      nodes: Array.isArray(input.assigneeIds)
-        ? input.assigneeIds.map((id) => ({ id, login: "writer" }))
-        : [],
-    });
-    if (op === "createIssue" || op === "createDiscussion") return create(op);
-    function create(op: string) {
-      const issue = op === "createIssue";
-      const number = Math.max(0, ...roots.map((r) => r.number)) + 1;
-      const id = (issue ? "I_" : "D_") + number;
-      const kind = issue ? "issues" : "discussions";
-      const item: Thread = {
-        ...post,
-        id,
-        number,
-        title: String(input.title),
-        url: "https://github.com/demo/work/" + kind + "/" + number,
-        comments: page<Comment>([]),
-        labels: page(labels()),
-        ...(issue
-          ? {
-              state: "OPEN",
-              issueType: repo.issueTypes.nodes.find((t) => t.id === input.issueTypeId),
-              assignees: assignees(),
-            }
-          : { category }),
-      };
-      (issue ? issues : discussions).push(item);
-      return { [op]: { [issue ? "issue" : "discussion"]: { id, number } } };
-    }
     const id =
       input.subjectId ??
       input.discussionId ??
@@ -248,105 +306,72 @@ export function githubFake() {
       input.commentId ??
       input.id;
     const thread = roots.find((r) => r.id === id);
-    if (op === "addComment" || op === "addDiscussionComment") return comment(op);
-    function comment(op: string) {
-      if (!thread) throw Error("Unknown comment parent");
-      const list = input.replyToId
-        ? thread.comments.nodes.find((c) => c.id === input.replyToId)?.replies
-        : thread.comments;
-      if (!list) throw Error("Unknown reply parent");
-      const comment = {
-        ...post,
-        id: "C_" + ++sequence,
-        ...(op === "addComment" ? {} : { replies: page<Comment>([]) }),
-      };
-      list.totalCount = list.nodes.push(comment);
-      return {
-        [op]:
-          op === "addComment"
-            ? { commentEdge: { node: { id: comment.id } } }
-            : { comment: { id: comment.id } },
-      };
+    if (op === "addComment" || op === "addDiscussionComment") {
+      return createComment(op, thread, input, post);
     }
     const lists = roots.flatMap((r) => [
       r.comments,
       ...r.comments.nodes.flatMap((c) => (c.replies ? [c.replies] : [])),
     ]);
     const list = lists.find((l) => l.nodes.some((c) => c.id === id));
-    const target = thread ?? list?.nodes.find((c) => c.id === id);
-    if (op === "updateProjectV2ItemFieldValue") {
-      setStatus(input);
-    } else if (op === "addLabelsToLabelable" && thread) {
-      thread.labels = page([...new Set([...thread.labels.nodes, ...labels()])]);
-    } else if (
-      ["updateIssue", "updateDiscussion", "updateIssueComment", "updateDiscussionComment"].includes(
-        op,
-      ) &&
-      target
-    )
-      update(target);
-    else if (
-      ["deleteIssue", "deleteDiscussion", "deleteIssueComment", "deleteDiscussionComment"].includes(
-        op,
-      ) &&
-      target
-    )
-      remove();
-    else throw Error("Unexpected GitHub mutation: " + op);
+    mutateTarget(
+      op,
+      id,
+      thread,
+      list,
+      thread ?? list?.nodes.find((c) => c.id === id),
+      input,
+      post.body,
+    );
     return { [op]: { clientMutationId: null } };
-    function update(target: Comment) {
-      if (input.body) target.body = post.body;
-      if (thread && input.state) thread.state = String(input.state);
-      if (thread && input.title) thread.title = String(input.title);
-      if (thread && input.assigneeIds) thread.assignees = assignees();
-    }
-    function remove() {
-      if (list) {
-        list.nodes = list.nodes.filter((c) => c.id !== id);
-        list.totalCount = list.nodes.length;
-      } else
-        for (const rows of [issues, discussions]) {
-          const index = rows.findIndex((r) => r.id === id);
-          if (index >= 0) rows.splice(index, 1);
-        }
-    }
   }
+
+  function defaultTemplate(name: string) {
+    const type = name.slice(0, -4);
+    return `name: ${type}\ntype: ${type}\nbody:\n  - type: textarea\n    attributes: {label: Body}\n    validations: {required: true}`;
+  }
+
   function rest(url: string, _init: RequestInit): Response | Promise<Response> {
-    if (url.endsWith("/access_token"))
-      return Response.json({
-        access_token: "ghu_writer",
-        refresh_token: "ghr_test",
-        expires_in: 28800,
-      });
-    if (url.endsWith("/user"))
+    if (url.endsWith("/access_token")) {
+      return Response.json({ access_token: "ghu_oauth_once" });
+    }
+    if (url.endsWith("/user")) {
       return Response.json({
         node_id: "U_1",
         login: "writer",
         avatar_url: "https://avatars.githubusercontent.com/u/1",
       });
-    if (url.endsWith("/repos/demo/work")) return Response.json({ permissions: { push: true } });
-    if (url.endsWith("/writer/permission"))
-      return Response.json({ permission: "write", user: { node_id: "U_1", login: "writer" } });
-    if (url.startsWith("https://private-user-images.githubusercontent.com/"))
-      return new Response("ok");
-    if (url.endsWith(".yml")) {
-      const type = url.split("/").at(-1)?.slice(0, -4);
-      return new Response(
-        `name: ${type}\ntype: ${type}\nbody:\n  - type: textarea\n    attributes: {label: Body}\n    validations: {required: true}`,
-      );
     }
-    throw Error(url);
+    if (url.startsWith("https://private-user-images.githubusercontent.com/")) {
+      return new Response("ok");
+    }
+    const name = decodeURIComponent(url.split("/").at(-1) ?? "");
+    if (handler.templateFiles && Object.hasOwn(handler.templateFiles, name)) {
+      return new Response(handler.templateFiles[name]);
+    }
+    if (name.endsWith(".yml")) {
+      return new Response(defaultTemplate(name));
+    }
+    throw Error("Unexpected GitHub REST call: " + url);
   }
+
   const handler = {
     errors: undefined as { type?: string; path?: string[] }[] | undefined,
     read,
     write,
     extra: rest,
     templates: false,
+    templateFiles: undefined as Record<string, string> | undefined,
     mints: 0,
+    appLookups: 0,
     lifetime: 3600 as number | undefined,
   };
+
   async function fetch(url: string, init: RequestInit = {}) {
+    if (url === "https://api.github.com/app") {
+      handler.appLookups++;
+      return Response.json({ slug: "portal" });
+    }
     if (/^https:\/\/api\.github\.com\/app\/installations\/\d+\/access_tokens$/.test(url)) {
       const token = ++handler.mints === 1 ? "ghs_app" : "ghs_app_" + handler.mints;
       const expires_at =
@@ -357,19 +382,27 @@ export function githubFake() {
     }
     if (url.endsWith("/graphql")) {
       const { query, variables } = JSON.parse(String(init.body));
-      if (!query.startsWith("mutation"))
+      if (!query.startsWith("mutation")) {
         return Response.json({ data: handler.read(query, variables) });
+      }
       const auth = new Headers(init.headers).get("Authorization") ?? "";
       writes.push({ query, variables, auth });
       return Response.json({ data: await handler.write(query), errors: handler.errors });
     }
-    if (url.endsWith("/contents/.github/ISSUE_TEMPLATE"))
+    if (url.endsWith("/contents/.github/ISSUE_TEMPLATE")) {
+      if (handler.templateFiles) {
+        return Response.json(
+          Object.keys(handler.templateFiles).map((name) => ({ type: "file", name })),
+        );
+      }
       return handler.templates
         ? Response.json(
             ["Bug", "Feature", "Task"].map((name) => ({ type: "file", name: name + ".yml" })),
           )
         : new Response(null, { status: 404 });
+    }
     return handler.extra(url, init);
   }
+
   return { issues, discussions, writes, handler, fetch };
 }

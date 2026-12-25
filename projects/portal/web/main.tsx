@@ -1,21 +1,13 @@
 import "@fontsource-variable/dm-sans";
 import "./style.css";
-import {
-  CircleDot,
-  Columns3,
-  Folder,
-  MessageCircle,
-  Orbit,
-  Settings,
-  Users,
-  X,
-} from "lucide-react";
+import { CircleDot, Columns3, FolderArchive, MessageSquareText, Users, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Boards } from "./boards.tsx";
 import { Files } from "./files.tsx";
 import { DirectoryPage, Profile } from "./people.tsx";
 import {
+  Avatar,
   api,
   Field,
   Form,
@@ -31,12 +23,25 @@ import {
 import { Threads } from "./threads.tsx";
 
 const links = [
-  ["discussions", "Discussions", MessageCircle],
+  ["discussions", "Discussions", MessageSquareText],
   ["issues", "Issues", CircleDot],
   ["boards", "Boards", Columns3],
-  ["files", "Files", Folder],
+  ["files", "Library", FolderArchive],
   ["members", "Members", Users],
 ] as const;
+
+function BrandMark() {
+  return (
+    <span className="brand-mark" aria-hidden="true">
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+        <rect x="1.5" y="1.5" width="4.5" height="11" rx="1" fill="currentColor" />
+        <rect x="8" y="1.5" width="4.5" height="5" rx="1" fill="currentColor" opacity="0.7" />
+        <rect x="8" y="8.5" width="4.5" height="4" rx="1" fill="currentColor" />
+      </svg>
+    </span>
+  );
+}
+
 function loginState() {
   const hash = location.hash;
   const params = new URLSearchParams(hash.slice(1));
@@ -48,6 +53,7 @@ function loginState() {
     mode: params.get("mode"),
   };
 }
+
 function Login() {
   const [state, set] = useState(loginState);
   const { hash, invite, email, link, mode } = state;
@@ -66,101 +72,126 @@ function Login() {
       location.reload();
     });
   }, [link, email, mode]);
+
   return (
-    <main className="login">
-      <Form
-        key={hash}
-        submit={async (form) => {
-          const data = Object.fromEntries([...form].filter(([, value]) => value !== ""));
-          if (!email) {
-            await api("/auth/start", { email: data.email, invite });
-            set((current) =>
-              current === state ? { ...state, email: String(data.email) } : current,
-            );
-          } else {
-            await api("/auth/verify", { email, ...data, ...(link ? { link } : {}) });
-            if (link || invite) history.replaceState(null, "", "/");
-            location.reload();
-          }
-        }}
-      >
-        <Orbit size={44} />
-        <h1>Portal</h1>
-        {!email ? (
-          <Field label="Email" name="email" type="email" required />
-        ) : (
-          <>
-            <strong>{email}</strong>
-            {!link && <Field label="Verification code" name="code" required />}
-            <p>{t("First visit? Enter your name to activate your profile.")}</p>
-            <Field label="Nickname" name="name" required={activation} />
-            <Field label="Real name" name="real" required={activation} />
-          </>
-        )}
-        <button type="submit" className="primary">
-          {t(email ? "Sign in" : "Send code")}
-        </button>
-        {email ? (
-          <button
-            type="button"
-            onClick={() => {
-              history.replaceState(null, "", "/");
-              set(loginState());
-            }}
-          >
-            {t("Start over")}
+    <div className="login-shell">
+      <section className="login-brand">
+        <div>
+          <div className="login-logo">
+            <BrandMark />
+            <h1>Portal</h1>
+          </div>
+          <p>
+            {t("Discussions, issues, project boards, and shared library for organization members.")}
+          </p>
+        </div>
+      </section>
+      <main className="login-panel">
+        <Form
+          key={hash}
+          submit={async (form) => {
+            const data = Object.fromEntries([...form].filter(([, value]) => value !== ""));
+            if (!email) {
+              await api("/auth/start", { email: data.email, invite });
+              set((current) =>
+                current === state ? { ...state, email: String(data.email) } : current,
+              );
+            } else {
+              await api("/auth/verify", { email, ...data, ...(link ? { link } : {}) });
+              if (link || invite) history.replaceState(null, "", "/");
+              location.reload();
+            }
+          }}
+        >
+          <h2>{t("Sign in")}</h2>
+          {!email ? (
+            <Field label="Email" name="email" type="email" required />
+          ) : (
+            <>
+              <strong>{email}</strong>
+              {!link && <Field label="Verification code" name="code" required />}
+              <p className="meta">{t("First visit? Enter your name to activate your profile.")}</p>
+              <Field label="Nickname" name="name" required={activation} />
+              <Field label="Real name" name="real" required={activation} />
+            </>
+          )}
+          <button type="submit" className="primary">
+            {t(email ? "Sign in" : "Send code")}
           </button>
-        ) : (
-          <button type="button" onClick={github}>
-            {t("Continue with GitHub")}
-          </button>
-        )}
-      </Form>
-    </main>
+          {email ? (
+            <button
+              type="button"
+              onClick={() => {
+                history.replaceState(null, "", "/");
+                set(loginState());
+              }}
+            >
+              {t("Start over")}
+            </button>
+          ) : (
+            <button type="button" onClick={github}>
+              {t("Continue with GitHub")}
+            </button>
+          )}
+        </Form>
+      </main>
+    </div>
   );
 }
+
 function Workspace({ me }: { me: Person }) {
-  const [route, update] = useState({ hash: location.hash, version: 0 });
+  const [route, update] = useState({ hash: location.hash, refreshVersion: 0 });
   useEffect(() => {
-    const change = () => {
-      update((prev) => ({ hash: location.hash, version: prev.version + 1 }));
+    const onHash = () => {
+      update((prev) => ({ ...prev, hash: location.hash }));
       window.scrollTo(0, 0);
     };
-    window.addEventListener("hashchange", change);
-    window.addEventListener("refresh", change);
+    const onRefresh = () => {
+      update((prev) => ({ hash: location.hash, refreshVersion: prev.refreshVersion + 1 }));
+    };
+    window.addEventListener("hashchange", onHash);
+    window.addEventListener("refresh", onRefresh);
     return () => {
-      window.removeEventListener("hashchange", change);
-      window.removeEventListener("refresh", change);
+      window.removeEventListener("hashchange", onHash);
+      window.removeEventListener("refresh", onRefresh);
     };
   }, []);
   const [page, detail, source] = (route.hash.slice(1) || "discussions").split("/");
+  const activeTab =
+    page === "issues" || page === "boards" || page === "files" || page === "members"
+      ? page
+      : page === "settings"
+        ? ""
+        : "discussions";
+  const mainKey = page === "files" ? "files" : `${route.hash}:${route.refreshVersion}`;
+
   return (
     <>
-      <header>
+      <header className="topbar">
         <a className="brand" href="#discussions">
-          <Orbit />
+          <BrandMark />
           Portal
         </a>
         <nav>
           {links.map(([path, label, Icon]) => (
-            <a key={path} href={`#${path}`} aria-current={page === path ? "page" : undefined}>
-              <Icon size={18} />
+            <a key={path} href={`#${path}`} aria-current={activeTab === path ? "page" : undefined}>
+              <Icon size={17} />
               {t(label)}
             </a>
           ))}
         </nav>
-        <button type="button" onClick={() => go("settings")}>
-          <Settings size={18} />
-          {me.name}
+        <button type="button" className="user-trigger" onClick={() => go("settings")}>
+          <Avatar person={me} small />
+          <span>{me.name}</span>
         </button>
       </header>
-      <main key={route.version}>
+      <main className="workspace" key={mainKey}>
         {page === "members" ? (
           <DirectoryPage me={me} />
         ) : page === "settings" ? (
           <Profile />
         ) : page === "files" ? (
-          <Files folder={detail} />
+          <Files me={me} folder={detail} />
         ) : page === "boards" ? (
           <Boards />
         ) : (
@@ -174,6 +205,7 @@ function Workspace({ me }: { me: Person }) {
     </>
   );
 }
+
 function Portal() {
   const [me, set] = useState<Person | null>();
   const [error, show] = useState("");
@@ -197,13 +229,14 @@ function Portal() {
     <>
       {error && (
         <button className="error" type="button" onClick={() => show("")}>
-          {error}
-          <X />
+          <span>{error}</span>
+          <X size={16} />
         </button>
       )}
       {me === undefined ? <Loading /> : me ? <Workspace me={me} /> : <Login />}
     </>
   );
 }
+
 const root = document.getElementById("root");
 if (root) createRoot(root).render(<Portal />);

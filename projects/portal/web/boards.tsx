@@ -1,16 +1,18 @@
+import { ExternalLink } from "lucide-react";
 import { useState } from "react";
 import type { board } from "../src/boards.ts";
-import { api, Heading, Loading, refresh, run, t, term, useData } from "./shared.tsx";
+import { api, Heading, refresh, run, Skeleton, t, term, useData } from "./shared.tsx";
 
 type Board = Awaited<ReturnType<typeof board>>;
+
 export function Status({ number }: { number: number }) {
   const boards = useData<Board[]>("/boards");
   return boards?.map((view) =>
     view.cards
       .filter((c) => !c.external && c.content?.number === number)
       .map((card) => (
-        <label key={card.id}>
-          {view.title}
+        <label className="inline-control" key={card.id}>
+          <span>{view.title}</span>
           <select
             value={card.value?.optionId ?? ""}
             onChange={(event) => {
@@ -22,7 +24,7 @@ export function Status({ number }: { number: number }) {
             }}
           >
             <option disabled value="">
-              —
+              -
             </option>
             {view.field.options.map((o) => (
               <option key={o.id} value={o.id}>
@@ -34,13 +36,14 @@ export function Status({ number }: { number: number }) {
       )),
   );
 }
+
 function Lanes({ view }: { view: Board }) {
   const [active, pick] = useState(0);
   const columns = [...view.field.options, { id: "", name: t("No status") }];
   return (
     <>
       <h2>{view.title}</h2>
-      <div className="filters narrow">
+      <div className="segmented narrow">
         {columns.map((col, i) => (
           <button type="button" aria-pressed={i === active} key={col.id} onClick={() => pick(i)}>
             {term(col.name)}
@@ -48,12 +51,15 @@ function Lanes({ view }: { view: Board }) {
         ))}
       </div>
       <div className="lanes">
-        {columns.map((col, i) => (
-          <section className={i === active ? "active" : ""} key={col.id}>
-            <h3>{term(col.name)}</h3>
-            {view.cards
-              .filter((c) => (c.value?.optionId ?? "") === col.id)
-              .map((card) => (
+        {columns.map((col, i) => {
+          const items = view.cards.filter((c) => (c.value?.optionId ?? "") === col.id);
+          return (
+            <section className={i === active ? "active" : ""} key={col.id}>
+              <div className="lane-head">
+                <h3>{term(col.name)}</h3>
+                <span className="meta tabular">{items.length}</span>
+              </div>
+              {items.map((card) => (
                 <a
                   key={card.id}
                   className="card"
@@ -61,29 +67,36 @@ function Lanes({ view }: { view: Board }) {
                   target={card.external ? "_blank" : undefined}
                   rel="noreferrer"
                 >
-                  {card.content?.title}
+                  <div>{card.content?.title}</div>
                   {card.external && card.content?.url && (
-                    <small>↗ {card.content.repository?.nameWithOwner}</small>
+                    <small className="row" style={{ margin: "6px 0 0", gap: 4 }}>
+                      <ExternalLink size={12} />
+                      {card.content.repository?.nameWithOwner}
+                    </small>
                   )}
                 </a>
               ))}
-          </section>
-        ))}
+            </section>
+          );
+        })}
       </div>
     </>
   );
 }
+
 export function Boards() {
   const data = useData<Board[]>("/boards");
   return (
     <>
       <Heading label="Boards" />
       {!data ? (
-        <Loading />
+        <Skeleton variant="boards" />
       ) : data.length ? (
         data.map((view) => <Lanes key={view.id} view={view} />)
       ) : (
-        <p>{t("No open boards")}</p>
+        <div className="sheet">
+          <p className="empty-state">{t("No open boards")}</p>
+        </div>
       )}
     </>
   );

@@ -1,52 +1,41 @@
 # Portal operations
 
-After [local verification](../README.md#local-verification), run the commands in PowerShell 7 from `projects/portal`. Start with an isolated sandbox. Live checks can create GitHub issues and Drive objects and send real email.
+Pass local verification first, then run these commands in PowerShell 7 from `projects/portal`. Validate changes in an isolated sandbox before touching production because live checks create GitHub issues, upload Drive files, and send email.
 
 ## Provision one environment
 
-Use a separate inventory for each environment. Record resource identifiers, owners and shared dependencies privately. Follow the rows in order to provision. For teardown, stop traffic and deployments, drain pending work, confirm data retention with the owner and follow the last column in order. Retain shared resources and remove only this environment's access and bindings.
+Keep a private inventory per environment with resource IDs, owners, and shared dependencies. Follow the Provision column in order when creating an environment. For teardown, stop traffic and deployments, drain pending work, confirm retention with the owner, and follow the Teardown column in order.
 
 | Resource | Provision | Teardown |
 | --- | --- | --- |
-| Cloudflare account and DNS | Activate Workers Paid. Use a zone with full DNS setup. Universal SSL covers the apex and single-level subdomains. Workers Custom Domains manage certificates per hostname. | Retain the shared zone and account. Cancel a dedicated subscription after removing its resources. |
-| Custom Domain | Reserve the hostname from `ORIGIN`. The [Worker configuration](../cloudflare.config.ts) binds it at deployment and disables workers.dev and preview URLs. | Remove the Custom Domain binding and verify removal of its managed DNS record. |
-| Worker and Queue | Choose `PORTAL_WORKER`, create the Queue named `<worker>-events` and verify the Worker becomes its consumer on deployment. | Delete the Queue consumer first, then the Worker, then the Queue. |
-| D1 | Create an empty database and record its ID as `PORTAL_DB`. | Delete the database after preserving required backups. |
-| Email Sending | Verify a dedicated sending subdomain and choose its sender address. | Remove the sending subdomain. Inspect remaining DNS records and delete only confirmed environment-owned residue, including any `_dmarc.<subdomain>` TXT record. Retain shared mail policy. |
-| GitHub | Create a private organization repository for the sandbox. Initialize its default branch with a commit so the first Contents check can read the repository root. Install the [GitHub App](#github-app) only on the environment's repository. | Uninstall the App, revoke dedicated tokens, keys and client secrets, then delete the dedicated App and disposable sandbox repository. Retain production history. |
-| Google Drive | Obtain the [Google grant](#google-drive) and create a dedicated root Folder through that client. | Match the root Folder, its contents and trashed Assets to the environment by ID. Permanently delete only confirmed objects. Revoke the dedicated grant and delete the dedicated OAuth client. |
-| Deployment credentials | Record `CLOUDFLARE_ACCOUNT_ID` and issue a scoped `CLOUDFLARE_API_TOKEN` for D1 migrations, Worker deployment, Queue consumer management and Custom Domain binding in the target zone. | Revoke dedicated API tokens, remove environment-specific Actions secrets and variables, and delete temporary configuration and probe files. Retain encrypted recovery material for the lifetime of backups. |
+| Cloudflare account and DNS | Enable Workers Paid on a zone with full DNS setup. Workers Custom Domains manage TLS certificates per hostname. | Retain shared account and zone resources. Cancel a dedicated subscription only after removing its resources. |
+| Custom Domain | Reserve the hostname from `ORIGIN`. [cloudflare.config.ts](../cloudflare.config.ts) binds it on deploy and disables `workers.dev` and preview URLs. | Remove the Custom Domain binding and confirm its managed DNS record is removed. |
+| Worker and Queue | Choose `PORTAL_WORKER`, create the Queue `<worker>-events`, and confirm the Worker binds as its consumer on deploy. | Remove the Queue consumer, delete the Worker, then delete the Queue. |
+| D1 | Create an empty database and record its ID as `PORTAL_DB`. | Export required backups, then delete the database. |
+| Email Sending | Verify a dedicated sending subdomain and choose the sender address. | Remove the sending subdomain and confirmed environment-owned DNS residue while retaining shared mail policy. |
+| GitHub | Create a private organization repository initialized with a commit on the default branch. Install the [GitHub App](#github-app) only on that repository. | Uninstall the App, revoke its keys and secrets, and delete a disposable sandbox repository. Retain production history. |
+| Google Drive | Obtain the [Google Drive grant](#google-drive) and create one dedicated root directory through that OAuth client. | Confirm the root directory and flat Asset files belong to this environment by ID, delete confirmed test objects, revoke the grant, and delete the dedicated OAuth client. |
+| Deployment credentials | Record `CLOUDFLARE_ACCOUNT_ID` and issue a scoped `CLOUDFLARE_API_TOKEN` for D1 migrations, Worker deploy, Queue consumer management, and Custom Domain binding. | Revoke dedicated API tokens, clear environment secrets and variables, and remove temporary local files. |
 
 ### GitHub App
 
-Grant read-only access to metadata and contents and read/write access to discussions, issues and organization projects. Enable expiring user tokens. Set the callback to `ORIGIN/callback` and the webhook to `ORIGIN/webhook`. Subscribe to `discussion`, `discussion_comment`, `issues` and `issue_comment`.
+Grant read-only access to repository metadata and contents, and read/write access to discussions, issues, and organization projects. Set the OAuth callback to `ORIGIN/callback` and the webhook URL to `ORIGIN/webhook`. Subscribe to `discussion`, `discussion_comment`, `issues`, and `issue_comment`. Portal uses the OAuth token only in memory during callback to identify the linked GitHub account and never stores user tokens.
 
 ### Google Drive
 
-Enable the Drive API and request offline access with only the `drive.file` scope. Use Production mode for long-lived access: External Testing grants with this scope expire after seven days. Provide an application home page and a privacy policy link for External publishing or brand verification.
+Enable the Google Drive API and request offline access with only the `https://www.googleapis.com/auth/drive.file` scope. Publish the OAuth app to Production mode so refresh tokens do not expire after seven days.
 
 ## Prepare private configuration
 
-Store both layers as JSON objects with string values outside the checkout in an operator-only directory. GitHub Actions secrets are write-only. Retain the validated fifteen-field `PORTAL_CONFIG` in an external encrypted vault so you can recover the original `KEY`.
+Portal merges two JSON layers, required `PORTAL_CONFIG` and optional `PORTAL_SETTINGS`, into Worker secret bindings. The exact field schema, defaults, and binding list live in [operator.ts](../operator.ts), [src/core.ts](../src/core.ts), [src/copy.ts](../src/copy.ts), and [cloudflare.config.ts](../cloudflare.config.ts).
 
-| Required fields | Values |
-| --- | --- |
-| `ORIGIN`, `OWNER` | The canonical HTTPS origin in the form `https://<hostname>` and the email address of the first admin. |
-| `FROM`, `SENDER` | An address on the verified sending subdomain and its display name. |
-| `REPO`, `INSTALLATION` | The organization’s private repository and its GitHub App installation ID. Copy GitHub’s `full_name` exactly, including case. [Boards](../src/boards.ts) query the organization and [webhooks](../src/events.ts) compare the full name. |
-| `CLIENT`, `CLIENT_SECRET`, `APP_KEY` | The GitHub App client ID, client secret and RSA private key in PEM format. |
-| `KEY`, `WEBHOOK` | Two independently generated random secrets of at least 32 characters each. Set the GitHub App webhook secret to the exact `WEBHOOK` value. Back up `KEY` and keep it stable across deployments. Changing it invalidates existing sessions, unused Invites, pending email and GitHub verifications and the fingerprints used to match repeated Contribution and Folder submissions. Existing External Identity tokens also require the original key for decryption. |
-| `DRIVE_CLIENT`, `DRIVE_SECRET`, `DRIVE_REFRESH`, `DRIVE_ROOT` | The Google OAuth client ID and secret, offline refresh token and ID of the dedicated root Folder created through the same application. |
+Follow these operator requirements when assembling the two JSON files outside the checkout in an operator-only directory:
 
-Use `PORTAL_SETTINGS` for these three fields only. An unset value, empty string or `{}` selects all [defaults](../operator.ts). Partial objects inherit omitted defaults. Supply positive base-10 safe integer strings for both limits.
+- **Vault `PORTAL_CONFIG`**: keep an encrypted copy so `KEY` can always be recovered. Rotating `KEY` invalidates active sessions, unused Invites, pending sign-in and OAuth challenges, and request idempotency fingerprints.
+- **Map external credentials and identifiers**: populate GitHub App credentials (`CLIENT`, `CLIENT_SECRET`, `INSTALLATION`, `APP_KEY`), Google Drive OAuth credentials (`DRIVE_CLIENT`, `DRIVE_SECRET`, `DRIVE_REFRESH`), and email display name (`SENDER`). Match `WEBHOOK` to the GitHub App webhook secret, `REPO` to the exact case-sensitive `owner/repo` full name, `ORIGIN` to the canonical HTTPS Custom Domain origin, `FROM` to an address on the verified sending subdomain, `OWNER` to the first admin email, and `DRIVE_ROOT` to the dedicated directory created by that environment's Drive OAuth client.
+- **Keep `PORTAL_SETTINGS` minimal**: leave it unset, empty, or `{}` unless overriding runtime defaults defined in [operator.ts](../operator.ts). When overriding `LOCALE`, encode its catalog JSON as a string value rather than a nested JSON object.
 
-| Optional field | Meaning |
-| --- | --- |
-| `MAX_BYTES` | Maximum size of one Asset in bytes. |
-| `GRACE` | Seconds an Orphan Asset must remain unreferenced before it qualifies for trashing. |
-| `LOCALE` | A JSON string following the [locale schema](../src/core.ts). Set `lang` for the document language, `signIn` for the email link, `invite` for the invitation subject and `code` for the verification subject. Map [English interface strings](../src/copy.ts) in `ui` and upstream names and descriptions in `taxonomy`. Keep private taxonomy in the authenticated map. |
-
-Load the two JSON strings into the corresponding environment variables from private storage. Set `$merged` and `$hostname` to unused absolute file paths in the private directory. Run in a fresh PowerShell session.
+Load `PORTAL_CONFIG` and `PORTAL_SETTINGS` in a fresh PowerShell session, point `$merged` and `$hostname` to unused absolute paths in the private directory, and run [operator.ts](../operator.ts):
 
 ```powershell
 try {
@@ -57,11 +46,11 @@ try {
 }
 ```
 
-The first file contains all eighteen Worker bindings with a PKCS#8 RSA key. The second holds the hostname derived from `ORIGIN`. Keep both private and delete them after use. On failure discard any partial output created by this run.
+On success, `$merged` contains the normalized Worker secret bindings and `$hostname` contains the hostname parsed from `ORIGIN`. On failure, [operator.ts](../operator.ts) deletes partial outputs and reports only the non-sensitive layer and stage without printing secret values or output paths.
 
 ## Deploy the sandbox
 
-Prepare the sandbox files above. Set the four Cloudflare environment variables from the inventory. Confirm the account, Worker, D1 database and Queue belong to the sandbox. Build and preview in the same session:
+Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `PORTAL_WORKER`, and `PORTAL_DB` for the sandbox. Build the prebuilt output, verify Custom Domain routing, and dry-run before applying migrations and deploying:
 
 ```powershell
 $env:SANDBOX_CONFIG = $merged
@@ -69,11 +58,7 @@ $env:PORTAL_DOMAIN = Get-Content -Raw -LiteralPath $hostname -ErrorAction Stop
 if (!$env:PORTAL_DOMAIN) { throw "Missing sandbox hostname" }
 pnpm exec cf build
 if ($LASTEXITCODE -ne 0) { throw "Sandbox build failed" }
-```
 
-Check routing in the emitted Worker configuration. The only Custom Domain must match the prepared hostname and both default URL flags must be false. The dry run previews bindings separately.
-
-```powershell
 $worker = Get-Content -Raw -LiteralPath '.cloudflare/output/v1/workers/default/worker.config.json' -ErrorAction Stop |
   ConvertFrom-Json -ErrorAction Stop
 if ($worker.domains.Count -ne 1 -or $worker.domains[0] -cne $env:PORTAL_DOMAIN -or
@@ -83,114 +68,78 @@ if ($worker.domains.Count -ne 1 -or $worker.domains[0] -cne $env:PORTAL_DOMAIN -
 pnpm exec cf deploy --prebuilt --dry-run --secrets-file "$env:SANDBOX_CONFIG"
 ```
 
-Continue only after a successful preview matching the sandbox D1, Queue, email and secret bindings. For first use, apply the [Day 1 migrations](../migrations) in order to an empty database. They define Members and Groups, GitHub identities, Node Sidecars, storage, events and submission receipts. Deploy only after all migrations succeed.
+After the preview matches the sandbox D1, Queue, Email Sending, and secret bindings, apply migrations and deploy:
 
 ```powershell
-if (!$env:PORTAL_DOMAIN) { throw "Missing sandbox hostname" }
 pnpm exec cf d1 migrations apply "$env:PORTAL_DB" &&
   pnpm exec cf deploy --prebuilt --secrets-file "$env:SANDBOX_CONFIG"
 ```
 
-After deployment, open `ORIGIN` and verify that the sign-in form appears. Activate the first admin with `OWNER`, a verification code, a nickname and a real name. Select **Members** and verify the new admin’s real name and nickname.
+Open `ORIGIN`, activate the first admin with `OWNER`, a verification code, a nickname, and a real name, then open **Members** and confirm the profile appears.
 
 ## Acceptance evidence
 
-Run every applicable check before release. Keep the [local checks](../README.md#local-verification) and [production checks](#release-to-production) for every release.
+Run every applicable sandbox command before release alongside local verification:
 
 | Change | Sandbox command |
 | --- | --- |
-| Initial deployment, deployment change or configuration change | `pnpm run verify:deployment` |
-| Provider adapter or test fake | `pnpm run probe` followed by every affected target: `github`, `drive`, `attachments` |
-| Both | Run deployment verification and all affected targets. |
+| Initial deployment, deployment workflow, or configuration change | `pnpm run verify:deployment` |
+| Provider adapter or boundary fake change | `pnpm run probe` with every affected target: `github`, `drive`, `attachments` |
+| Both | Run `verify:deployment` and all affected probe targets. |
 
-Use the merged eighteen-field `SANDBOX_CONFIG` file from [sandbox deployment](#deploy-the-sandbox). Set `CONFIRM_SANDBOX` to the exact case-sensitive `REPO`. This checks only the repository name. Verify separately against the inventory that `DRIVE_ROOT`, `ORIGIN` and `OWNER` belong to that same isolated sandbox.
-
-Keep terminal output private. To save sanitized JSON, set `PROBE_OUTPUT` to a fresh path outside the checkout before each command. Existing files cause failure. Leave it unset for a file-free run. Accept only a successful exit. Record the date and tested commit alongside any saved evidence.
+Set `SANDBOX_CONFIG` to the `$merged` file and `CONFIRM_SANDBOX` to the exact case-sensitive sandbox `REPO`. Confirm privately that `DRIVE_ROOT`, `ORIGIN`, and `OWNER` belong to the same sandbox. Optionally set `PROBE_OUTPUT` to a fresh private path to save the allowlisted JSON evidence produced by [probe.ts](../probe.ts).
 
 ### Verify the deployment
 
-Wait at least 60 seconds after the last sign-in request for `OWNER`. Run `pnpm run verify:deployment`. The command uses one operator account and reads GitHub directly with a fresh installation token. It checks Drive with a temporary Folder under `DRIVE_ROOT`, opens `ORIGIN` and posts to `/auth/start`.
-
-Check the `OWNER` inbox for a new message matching the displayed UTC request time. Verify a six-digit code in its subject and a sign-in link to `ORIGIN`. Type `received` only when all three checks pass. Any other answer fails. During cooldown the [sign-in handler](../src/auth.ts) can return HTTP 200 without sending mail. [Investigate delivery](#check-outbound-email) before retrying.
+Wait at least 60 seconds after the previous sign-in request for `OWNER`, then run `pnpm run verify:deployment`. The command verifies GitHub taxonomy and repository contents readability, exclusive `drive.file` scope, a flat resumable Drive round-trip under `DRIVE_ROOT`, `ORIGIN` reachability, and sign-in delivery for `OWNER`. Confirm the inbox message matches the printed UTC timestamp, includes a six-digit code in the subject, and links to `ORIGIN` before typing `received`. Absent `.github/ISSUE_TEMPLATE` directories and absent Projects v2 status boards still pass.
 
 ### Probe upstream contracts
 
-Pass one or more space-separated targets. `pnpm run probe github drive` runs both automated checks. Only `attachments` needs a prepared issue or waits for expiry.
+Pass one or more targets, such as `pnpm run probe github drive`:
 
-- **GitHub** — `pnpm run probe github` checks the existing login `octocat`. Set `PROBE_LOGIN` to another existing login with no repository access if needed. The command creates a temporary issue, checks rendered HTML and requests deletion. After a failed deletion the probe attempts closure. Confirmed closure passes only for an explicit policy or permission denial. Other deletion failures fail the run even after closure. Keep the printed number private and retain the [App permissions](#github-app).
-- **Drive** — `pnpm run probe drive` creates a Folder, uploads an Asset in two chunks, trashes the Asset and permanently deletes both objects.
-- **Attachments** — Paste exactly one private GitHub image into the body of a dedicated sandbox issue. Set `ATTACHMENT_ISSUE` to its positive issue number. Keep the body stable. `pnpm run probe attachments` reads the issue without changing it. The [workerd extractor](../src/attachments.ts) must yield one signed URL. Allow up to 20 minutes for expiry. Timeout or a different attachment path on refresh fails the check.
-
-A lost creation response leaves the write outcome unknown. Before retrying, match the printed recovery identifier to the sandbox. Find the exact generated issue title and close the surviving temporary issue. For a Folder or Asset, use the same OAuth application to query the printed `appProperties.portalId`. Inspect `DRIVE_ROOT` and trash for the matching object. After interruption or unconfirmed cleanup, follow the same checks with the available private identifiers. Remove only confirmed test objects.
-
-### Interpret the evidence
-
-Use these fields to compare live observations with the indicated consumer. The JSON records checks rather than provider fixtures.
-
-| Section | Fields and consumer |
-| --- | --- |
-| `deployment` | `taxonomy` confirms the [repository query](../src/upstream.ts). `contents` confirms a readable root listing before issue form reads. `templates` reports directory presence after reading matching YAML files. A directory 404 means absence only after the root check succeeds. |
-| `deployment` | `statusBoard` reports whether the [organization Projects v2 query](../src/boards.ts) found an open board with a Status field. An empty result passes. |
-| `deployment` | `driveFileOnly` confirms the exclusive `https://www.googleapis.com/auth/drive.file` grant. `driveRoundTrip` confirms creation, parent and trash state on read, and deletion for the [Drive adapter](../src/drive.ts). |
-| `deployment` | `origin` and `email` record HTTP statuses for the home page and sign-in request. Only `inbox` records manual confirmation of delivery against the [sign-in expectations](../test/auth.worker.test.ts). |
-| `github` | `marker` and `mentionFree` check that GitHub renders the [codec's](../test/codec.test.ts) fullwidth `＠local` without a user mention. `closed` records operator cleanup by closure instead of deletion. |
-| `github` | `status` and `permission` record the [recipient access](../src/github.ts) endpoint result after verifying the login with `/users/{login}`. HTTP 200 requires `none` and accepts a null user or a matching node ID and login. HTTP 404 records `null` only after a separate repository read confirms access to `REPO`. The [Worker tests](../test/github.worker.test.ts) separately cover repository 404 routing for Direct Authorship and Proxied Authorship. |
-| `drive` | Compare `upload.status` of 308, `upload.range` of `bytes=0-262143` and 2xx `upload.completion` with the [Drive fake](../test/drive-fake.ts) and [chunk relay](../src/assets.ts). |
-| `drive` | `folder.lookup` and `asset.lookup` verify [private appProperties.portalId lookup](../src/drive.ts). Compare `parentMatched` and `trashed` under `folder`, `asset.active` and `asset.trash` with [placement recovery](../src/drive-recovery.ts). Only the last reports a trashed object. |
-| `drive` | Under both `folder` and `asset`, `deleteStatus` confirms permanent deletion and `getStatus` confirms a subsequent 404. Compare both with the Drive fake and the Asset result with [purge recovery](../src/drive-recovery.ts). |
-| `attachments` | Compare Range statuses `initial` and `refreshed` of 200 or 206 and `expired` of 401, 403 or 404 with the [proxy retry logic](../src/attachments.ts) and [proxy tests](../test/assets.worker.test.ts). |
+- **GitHub**: verifies non-pinging mention rendering on GitHub. Cleanup deletes the temporary issue and accepts closure only on explicit permission denial.
+- **Drive**: verifies multi-chunk resumable upload, `DRIVE_ROOT` parenting, private identifier lookup, and deletion against live Google Drive.
+- **Attachments**: requires `ATTACHMENT_ISSUE` pointing to a sandbox issue whose body contains one private GitHub image. Expect up to 20 minutes while waiting for signed URL expiry before verifying refresh.
 
 ## Release to production
 
-1. Keep the Actions variable `PORTAL_DEPLOY` disabled until sandbox acceptance passes. Provision production separately. Store the production core and optional settings as separate Actions secrets named `PORTAL_CONFIG` and `PORTAL_SETTINGS`. Set secrets `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `PORTAL_DB`, and variable `PORTAL_WORKER` from the inventory.
-2. Check the [Day 1 schema](../migrations) against an empty database for the first deployment. For later releases, record a D1 recovery point and verify that both Worker versions support the proposed schema and pending messages.
-3. Match the target revision to the accepted candidate and check for pending runs. Set `PORTAL_DEPLOY` to `true`. Matching pushes to `main` and manual runs of the [Portal workflow](../../../.github/workflows/portal.yml) on `main` can deploy after both `portal-verify` and `browser` pass. For a single release, isolate that run and disable the variable once deployment starts.
-4. Confirm build, migration and deployment success for the accepted revision. Verify sign-in and authenticated directory access on the production Custom Domain.
+1. Keep Actions variable `PORTAL_DEPLOY` set to `false` until sandbox acceptance passes.
+2. Provision production separately and store secrets `PORTAL_CONFIG`, `PORTAL_SETTINGS`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `PORTAL_DB`, plus variable `PORTAL_WORKER`. Match the two JSON secret layers to [Prepare private configuration](#prepare-private-configuration).
+3. For an initial deployment, verify `PORTAL_DB` is an empty database ready for [migrations/0001_portal.sql](../migrations/0001_portal.sql). For later updates, export a non-empty D1 backup into an operator-only encrypted directory and verify schema and Queue compatibility between the running and candidate revisions:
 
-**Settings-only release**: Validate the new settings with the vaulted core. Replace only `PORTAL_SETTINGS`, then dispatch the workflow manually on `main` under the same release checks. Use `{}` to restore defaults.
+```powershell
+pnpm exec cf d1 export "$env:PORTAL_DB" --remote --output "$backupSqlPath"
+if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $backupSqlPath) -or (Get-Item -LiteralPath $backupSqlPath).Length -eq 0) {
+  throw "D1 backup failed or is empty"
+}
+```
 
-## Upgrade an enabled deployment
-
-The [workflow at `0b5998e`](https://github.com/GFMFA/gfmfa/blob/0b5998e/.github/workflows/portal.yml) passes a single secret to the [validator at `0b5998e`](https://github.com/GFMFA/gfmfa/blob/0b5998e/projects/portal/operator.ts). After splitting secrets, never rerun a pre-split workflow run. It uses its original revision and silently defaults missing settings. Redeploy with `workflow_dispatch` on current `main` or complete the older workflow rollback below.
-
-1. Set `PORTAL_DEPLOY` to `false`. Confirm every active or queued production deployment has finished or been cancelled.
-2. Retrieve the validated eighteen-field backup. Move only the three runtime fields into [settings](#prepare-private-configuration). If `MAX_BYTES` or `GRACE` used non-decimal syntax accepted by that validator, convert each such value to a positive base-10 integer string preserving its exact numeric value. Prepare the split files locally. Compare all eighteen merged fields privately against the backup. Require numeric equality for converted limits and byte-for-byte equality for every other value, including `KEY`.
-3. Save the split core and optional settings to the corresponding Actions secrets. Verify the production Cloudflare API token can apply Worker Custom Domain bindings in the target zone.
-4. Keep `PORTAL_DEPLOY` disabled through the merge and its checks. Once they pass, follow [Release to production](#release-to-production) from the start. Enable deployment only at step 3 and dispatch the workflow on `main`.
-
-**Older workflow rollback**: Repeat the deployment freeze and drain. Restore the complete merged eighteen-field payload with the original `KEY` to `PORTAL_CONFIG` before restoring the older workflow. Complete the [compatibility checks](#roll-back-a-release) before enabling an eligible push to `main`. Verify Custom Domain routing and default URL exposure after rollback.
+4. Pause merges to `main`, confirm `main` matches the accepted candidate commit, and confirm no unrelated `Portal` workflow runs are queued. Set `PORTAL_DEPLOY` to `true`, dispatch [portal.yml](../../../.github/workflows/portal.yml) on `main`, set `PORTAL_DEPLOY` back to `false` as soon as the release run starts, and verify the workflow deploys the accepted commit SHA.
+5. After `portal-verify`, `browser`, and `deploy` succeed, verify sign-in and authenticated access on the production Custom Domain. Resume merges to `main` only after confirming `PORTAL_DEPLOY` is `false`, no unintended deployment runs are queued, and the live release or a compatible rollback is verified.
 
 ## Roll back a release
 
-Disable `PORTAL_DEPLOY` and compare the deployed Worker revision with the applied migrations. Restore only a version that understands the live schema, [submission receipts](../src/submissions.ts), [queued messages](../src/refresh.ts) and [Drive intents](../src/drive-recovery.ts). Otherwise fix the failure in place. A database restore cannot undo provider writes. Account for every external change since the recovery point before restoring D1.
-
-Verify sign-in and directory access. Check that keyed retries return the original nodes, authors can edit their Contributions and interrupted Drive writes converge on the next scheduled run.
+Set `PORTAL_DEPLOY` to `false` and inspect the deployed revision against applied D1 migrations, [src/confirmations.ts](../src/confirmations.ts), and [src/storage.ts](../src/storage.ts). Redeploy only a revision compatible with the live D1 schema. Because restoring D1 cannot undo external GitHub or Drive writes, account for external changes since the backup before restoring D1.
 
 ## Investigate a Contribution
 
-Start with the acting Member, request ID and GitHub node or Root Thread number. The [submission store](../src/submissions.ts) covers issues, discussions, comments and replies under both authorship modes. Use the [Worker fault tests](../test/contributions.worker.test.ts) to reproduce failures without publishing live content.
+Start with the acting Member, submission identifier, and GitHub node ID or thread number. Inspect the implementation in [src/confirmations.ts](../src/confirmations.ts), [src/refresh.ts](../src/refresh.ts), [src/reconcile.ts](../src/reconcile.ts), and [web/shared.tsx](../web/shared.tsx) for exact log events and retry behavior.
 
-| Observation | Next check |
+| Observation | Action |
 | --- | --- |
-| The browser lost the response | Retry in the same unchanged [form](../web/shared.tsx). Editing, even back to the original text, or confirming success starts a new request. API clients must reuse the same Member, request ID and input. Omitting the ID makes every creation independent. |
-| HTTP 409 | Check for changed input, an unresolved reservation or a conflicting write. A [definite rejection](../src/github.ts) releases the reservation. If the outcome is ambiguous, verify GitHub before starting another request. A creation reservation never expires automatically. For changes to an existing node, a complete GitHub scan releases unconfirmed locks older than one hour. Verify the live body, state and Local Assignments before retrying; releasing the lock does not replay the change. |
-| `receipt_failed` | Check whether the [queue consumer](../src/refresh.ts) restored the mapping from the private message. A retry can return 409 until D1 has the confirmed node. |
-| `followup_pending` or missing editing rights | Check Node Sidecar repair and discussion labels. For Direct Authorship verify the bound External Identity. For Proxied Authorship verify the authenticated receipt. Confirm the original Member can edit and newer Local Assignments remain intact. |
-| `enqueue_failed` or `ack_failed` | Check the least recently attempted pending receipts on the [scheduled run](../src/reconcile.ts). It retries up to 50, including notifications for edits, assignments, issue state and board changes. Check Queue retries, recipient eligibility and unread Root Thread state if email is missing after acceptance. |
-| `recovery_required` or an admin warning | The Contribution exists but neither D1 nor Queue confirmed retention of its receipt. Preserve the GitHub node. Establish authorship and assignments independently of editable Markdown. Do not resubmit. |
+| Browser lost response before confirmation | Retry only from the same open, unchanged form without reloading the page so the client reuses the submission identifier. If the form was edited, reopened, or reloaded, check GitHub for an existing Contribution before submitting again. |
+| Submission rejected as a conflict | The submission identifier matches different input or an unresolved creation reservation. Inspect GitHub for an existing Contribution before starting a new submission. |
+| Persisted receipt or notification failed immediate delivery | Scheduled reconciliation retries persisted creation receipts and notification entries automatically. Confirm Queue delivery and scheduled runs succeed. |
+| Both local persistence and direct Queue send failed for a notification | No durable retry record exists. Inspect the affected thread and notify impacted Members manually if needed. |
+| Recovery-required warning after creation | GitHub confirmed the Contribution, but both local receipt storage and Queue handoff failed. Keep the GitHub node, avoid resubmitting, and preserve the acting Member, submission identifier, GitHub node, and original input so a maintainer can reconcile full Sidecar authorship, Assignments, mentions, discussion labels, and notifications. |
 
 ## Recover a Drive write
 
-A `drive_pending` event means Drive confirmed a change but D1 still needs repair. Check the Portal ID, the configured OAuth application and the [six-hour schedule](../cloudflare.config.ts). [Reconciliation](../src/drive-recovery.ts) checks interrupted transitions after one hour. Conflicting changes return HTTP 409 while the intent is outstanding.
+A deferred Drive-recovery log event indicates Google Drive confirmed a chunk transfer, upload completion, or explicit admin physical purge while D1 failed to commit. Inspect [src/storage.ts](../src/storage.ts) for exact recovery states and retry behavior:
 
-- **Upload or Folder creation** — Probe the original upload or retry the unchanged Folder request with the same ID. Check Drive for the private `appProperties.portalId` using the same application. Only a unique, untrashed match of the correct kind under the expected parent can be linked. If the final chunk failed, the client can probe the original session for the accepted offset without taking another transfer's lock. Before removing a seven-day-old placeholder, reconciliation checks for a completed object. A recovered Asset follows the usual [reachability rules](adr/0003-asset-lifetime.md).
-- **Move, restore or trash** — Compare `parents` and `trashed` with the intended placement. Library root and inline-only Assets share the physical Drive root. Confirm D1 reflects the live state before attempting another change.
-- **Permanent purge** — Only a pending purge treats a Drive 404 as confirmation. If the file survives in trash, verify it returns to the trash list before deciding whether to purge again. If Drive reports a surviving untrashed file, recovery restores active status at its observed parent and restarts grace for an unplaced Asset.
-
-Each scheduled run checks one page of Folders marked with the private `portalKind=folder` property under managed parents. Only Folders missing both local identifiers and showing no live children are eligible for permanent removal. Keep the Drive tree exclusive to Portal: the `drive.file` grant cannot see arbitrary files added manually. A failed repair is reported after unrelated maintenance runs.
-
-If a lookup is incomplete, ambiguous or denied, verify application access and inspect the matching objects before intervening. Never create a replacement to clear a pending intent.
+- **Interrupted chunk or upload completion**: distinguish partial chunk progress from final completion before intervening. The client can resume or probe upload status, or scheduled reconciliation can inspect Drive under `DRIVE_ROOT` to activate completed files or prune abandoned upload sessions.
+- **Interrupted physical purge**: scheduled reconciliation retries idempotent deletion on Drive until missing before finalizing purge state and removing remaining Library Entries and avatar references. An interrupted purge never restores a purging Asset to active.
 
 ## Check outbound email
 
-A failed [single-recipient Invite](../src/governance.ts) send removes the new Invite and its default Group assignments. A failed [sign-in send](../src/auth.ts) removes the new challenge and cooldown so the Member can retry immediately. If the provider accepted the message, check delivery separately and allow the normal 60-second sign-in interval.
+Failed single-recipient Invite sends in [src/governance.ts](../src/governance.ts) and failed sign-in verification sends in [src/auth.ts](../src/auth.ts) compensate by deleting their newly created local rows so the actor can retry immediately. If Email Sending accepted a sign-in verification message, wait for the sign-in cooldown to expire before retrying; if it accepted a single-recipient Invite, share the Invite link directly or revoke and reissue it, and inspect provider delivery logs separately.

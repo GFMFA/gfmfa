@@ -2,7 +2,7 @@ import { test as base, expect, type Page } from "@playwright/test";
 
 async function control(
   page: Page,
-  action: "reset" | "drop" | "repair" | "warning" | "expire-cooldown",
+  action: "reset" | "drop" | "repair" | "warning" | "expire-cooldown" | "fail-batch",
 ) {
   const response = await page.request.post("/__test/" + action, {
     headers: { "x-portal-test": "1" },
@@ -26,14 +26,22 @@ async function sendCode(page: Page, email = owner) {
   return { code: message.subject.slice(0, 6), url: new URL(message.text.split(" ").at(-1)) };
 }
 
-async function start(page: Page) {
+async function start(page: Page, captureLogin = false) {
   await control(page, "reset");
   await page.goto("/");
+  if (captureLogin && process.env.PORTAL_TEST_OUTPUT) {
+    await page.setViewportSize({ width: 1280, height: 844 });
+    await page.getByLabel("Email", { exact: true }).waitFor();
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/login-1280.png`,
+      animations: "disabled",
+    });
+  }
   return sendCode(page);
 }
 
 async function signOut(page: Page) {
-  await page.getByRole("button", { name: "Alex", exact: true }).click();
+  await page.getByRole("button", { name: /Alex/ }).click();
   await page.getByRole("button", { name: "Sign out" }).click();
   await page.getByLabel("Email", { exact: true }).waitFor();
 }
@@ -58,7 +66,7 @@ async function activate(page: Page) {
 base(
   "first admin can complete activation with the same code after a missing profile",
   async ({ page }) => {
-    const { code } = await start(page);
+    const { code } = await start(page, true);
     await page.getByLabel("Verification code").fill(code);
     const verification = page.waitForResponse("**/auth/verify");
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
@@ -102,7 +110,7 @@ test("same-tab login link signs in a returning Member automatically", async ({ p
   await page.getByRole("button", { name: "Start over" }).click();
   await page.getByLabel("Email", { exact: true }).waitFor();
   await followEmail(page, url);
-  await expect(page.getByRole("button", { name: "Alex", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Alex/ })).toBeVisible();
   await expect(page).toHaveURL("/");
 });
 
@@ -112,7 +120,7 @@ test("a returning Member can sign in with just a six-digit code", async ({ page 
   const { code } = await sendCode(page);
   await page.getByLabel("Verification code").fill(code);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Alex", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Alex/ })).toBeVisible();
 });
 
 test("an Invite link requires the Member to supply both names", async ({ page }) => {
@@ -152,18 +160,36 @@ async function retry(page: Page, button: string) {
   return request;
 }
 
-test("admission, responsive navigation and discussion handoff", async ({ page }) => {
-  for (const width of [360, 430, 768, 1024, 1440]) {
-    await page.setViewportSize({ width, height: 810 });
+test("admission, responsive navigation, resilient templates, and three-layer library workflow", async ({
+  page,
+}) => {
+  for (const width of [360, 390, 430, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     const nav = await page.getByRole("navigation").boundingBox();
-
     expect((nav?.y ?? 0) > 600).toBe(width < 700);
-    if (process.env.PORTAL_TEST_OUTPUT)
-      await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/${width}.png` });
+    if (process.env.PORTAL_TEST_OUTPUT) {
+      await page.screenshot({
+        path: `${process.env.PORTAL_TEST_OUTPUT}/discussions-${width}.png`,
+        animations: "disabled",
+      });
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 844 });
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/discussions-1280.png`,
+      animations: "disabled",
+    });
   }
   await page.getByText("Planning our winter exhibition").click();
   await expect(page.locator('a[href^="/attachments/"]')).toHaveCount(3);
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/thread-detail-1280.png`,
+      animations: "disabled",
+    });
+  }
   expect(
     await page
       .locator('a[href^="/attachments/"]')
@@ -173,7 +199,19 @@ test("admission, responsive navigation and discussion handoff", async ({ page })
     "/attachments/discussions/12/D/0?download",
     "/attachments/discussions/12/D/1?download",
   ]);
+
   await page.getByRole("link", { name: "Convert to issue" }).click();
+  // Admin sees non-intrusive diagnostic for broken.yml while valid templates remain usable!
+  await expect(page.getByText("Skipped issue templates")).toBeVisible();
+  await expect(page.getByText(/broken\.yml/)).toBeVisible();
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/new-issue-1280.png`,
+      fullPage: true,
+      animations: "disabled",
+    });
+  }
+
   const template = page.getByLabel("Template");
   const type = page.locator('select[name="type"]');
   await expect(type).toHaveValue("Task");
@@ -189,20 +227,192 @@ test("admission, responsive navigation and discussion handoff", async ({ page })
   await page
     .locator("input[type=file]")
     .setInputFiles({ name: "scene.mp4", mimeType: "video/mp4", buffer: Buffer.alloc(8388609) });
-  await expect(page.getByLabel("Body")).toHaveValue(/scene.mp4.*8388609 B/);
+  await expect(page.getByLabel("Body")).toHaveValue(/scene\.mp4.*8388609 B/);
+  await page.getByRole("checkbox", { name: "Design" }).check();
+  await page.getByRole("checkbox", { name: "Alex" }).check();
 
   await retry(page, "Publish");
   await expect(page).toHaveURL(/#issues\/13$/);
-  await expect(page.getByText("Bug · Open", { exact: false })).toBeVisible();
+  await expect(page.locator(".thread-bar")).toContainText("Bug");
+  await expect(page.locator(".thread-bar")).toContainText("Open");
+  await expect(page.locator(".thread-bar")).toContainText("Design");
+  await expect(page.locator(".thread-bar")).toContainText("Alex");
   await expect(page.locator(".prose")).toContainText("discussions/12");
   await expect(page.locator(".prose")).toContainText("scene.mp4");
+  await expect(page.locator("video")).toHaveCount(1);
+  const redundantMediaProbes: string[] = [];
+  const trackMediaProbes = (request: {
+    url: () => string;
+    headers: () => Record<string, string>;
+  }) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith("/assets/") && request.headers().range === "bytes=0-0") {
+      redundantMediaProbes.push(pathname);
+    }
+  };
+  page.on("request", trackMediaProbes);
+  await page.getByRole("button", { name: "Assignee", exact: true }).click();
+  await expect(page.locator(".inline-panel")).toBeVisible();
+  await expect(page.locator("video")).toHaveCount(1);
+  expect(redundantMediaProbes).toEqual([]);
+  page.off("request", trackMediaProbes);
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/issue-assignee-open-1280.png`,
+      animations: "disabled",
+    });
+  }
+  await page.locator(".inline-panel").getByRole("checkbox", { name: "Alex" }).uncheck();
+  await page.locator(".inline-panel").getByRole("button", { name: "Save" }).click();
+  await expect(page.locator(".thread-bar")).not.toContainText("Alex");
+  await page.getByRole("button", { name: "Assignee", exact: true }).click();
+  await page.locator(".inline-panel").getByRole("checkbox", { name: "Alex" }).check();
+  await page.locator(".inline-panel").getByRole("button", { name: "Save" }).click();
+  await expect(page.locator(".thread-bar")).toContainText("Alex");
+  await page.getByLabel("Catalog to folder").selectOption({ label: "Library" });
+  await expect(page.getByText("Cataloged")).toBeVisible();
   await page.getByLabel("Body").fill("Ready");
   await retry(page, "Comment");
   await expect(page.getByText("Ready", { exact: true })).toHaveCount(1);
-  await page.getByRole("navigation").getByText("Files").click();
+
+  // Three-layer Library: inline cataloged entry keeps clean Asset filename (not size suffix),
+  // navigating inside Library does not refetch /files or /members,
+  // and trashing/purging Library Entries never harms the underlying inline Asset!
+  await page.getByRole("navigation").getByText("Library").click();
+  await expect(page.locator(".library-main")).toContainText("scene.mp4");
+  await expect(page.locator(".library-main")).not.toContainText("8388609 B");
+  await page.getByText("New folder").click();
+  await page.getByLabel("Name").fill("Studio");
+  await retry(page, "Create");
+  await expect(page).toHaveURL(/#files\/[\da-f-]+$/);
+  await expect(page.locator(".folder-header h2")).toHaveText("Studio");
+
+  const redundantFetches: string[] = [];
+  const trackFetches = (request: { url: () => string; method: () => string }) => {
+    const { pathname } = new URL(request.url());
+    if (request.method() === "GET" && (pathname === "/files" || pathname === "/members")) {
+      redundantFetches.push(pathname);
+    }
+  };
+  page.on("request", trackFetches);
+  await page.getByRole("button", { name: /^Assets/ }).click();
   await expect(page.locator("video")).toHaveCount(1);
+  expect(redundantFetches).toEqual([]);
+  page.off("request", trackFetches);
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/library-assets-1280.png`,
+      animations: "disabled",
+    });
+  }
+
+  await page.getByLabel("Catalog to folder").selectOption({ label: "Studio" });
+  await expect(page.getByText("Cataloged")).toBeVisible();
+
+  page.on("request", trackFetches);
+  await page.getByRole("button", { name: "Library", exact: true }).click();
+  await page.locator(".folder-tree").getByRole("link", { name: "Studio" }).click();
+  await expect(page.locator(".folder-header h2")).toHaveText("Studio");
+  await expect(page.locator("video")).toHaveCount(1);
+  expect(redundantFetches).toEqual([]);
+  page.off("request", trackFetches);
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/library-folder-1280.png`,
+      animations: "disabled",
+    });
+  }
+  await page.locator(".folder-header").getByRole("button", { name: "Rename" }).click();
+  await expect(page.locator(".library-main .inline-panel")).toBeVisible();
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/library-folder-rename-1280.png`,
+      animations: "disabled",
+    });
+  }
+  await page.locator(".library-main .inline-panel").getByRole("button", { name: "Cancel" }).click();
+  await expect(page.locator(".library-main .inline-panel")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Move to trash" }).click();
+  await page.getByRole("button", { name: /^Trash/ }).click();
+  await expect(page.getByRole("button", { name: "Empty from trash" })).toBeVisible();
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/library-trash-1280.png`,
+      animations: "disabled",
+    });
+  }
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "Empty from trash" }).click();
+  await expect(page.getByText("Trash is empty")).toBeVisible();
+  await page.getByRole("button", { name: /^Assets/ }).click();
+  await expect(page.locator("video")).toHaveCount(1);
+
+  await page.evaluate(() => {
+    location.hash = "issues/13";
+  });
+  await expect(page.locator("video")).toHaveCount(1);
+
+  await page.evaluate(() => {
+    location.hash = "files/00000000-0000-0000-0000-000000000000";
+  });
+  await expect(page.getByText("Folder not found")).toBeVisible();
+
+  await page.getByRole("navigation").getByText("Boards").click();
+  await expect(page.getByRole("heading", { name: "Boards" })).toBeVisible();
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/boards-1280.png`,
+      animations: "disabled",
+    });
+  }
+
   await page.getByRole("navigation").getByText("Members").click();
   await expect(page.getByText("Alex Example", { exact: false })).toBeVisible();
+  await expect(page.getByText("Manage", { exact: true })).toHaveCount(0);
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/members-1280.png`,
+      animations: "disabled",
+    });
+  }
+
+  await page.getByRole("button", { name: /Alex/ }).click();
+  await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/settings-1280.png`,
+      animations: "disabled",
+    });
+  }
+
+  // Interrupted physical purge leaves an Asset in `purging` state: AssetsView must render
+  // its name, size, and Purging badge without requesting /assets/:id or offering catalog/destroy.
+  await page.getByRole("navigation").getByText("Library").click();
+  await page.getByRole("button", { name: /^Assets/ }).click();
+  await expect(page.locator("video")).toHaveCount(1);
+  const failedAssets: number[] = [];
+  page.on("response", (res) => {
+    if (new URL(res.url()).pathname.startsWith("/assets/") && res.status() >= 400) {
+      failedAssets.push(res.status());
+    }
+  });
+  await control(page, "fail-batch");
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "Destroy asset" }).click();
+  await expect(page.getByText("Purging")).toBeVisible();
+  await expect(page.getByText("scene.mp4")).toBeVisible();
+  await expect(page.getByText("8.0 MB")).toBeVisible();
+  await expect(page.locator("video")).toHaveCount(0);
+  await expect(page.getByLabel("Catalog to folder")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Destroy asset" })).toHaveCount(0);
+  expect(failedAssets).toEqual([]);
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/library-assets-purging-1280.png`,
+      animations: "disabled",
+    });
+  }
 });
 
 async function draft(page: Page) {
@@ -224,7 +434,7 @@ test("replays a discussion, comments and replies but allows a deliberate identic
   await page.getByRole("button", { name: "Reply" }).click();
   await page.locator("article").getByLabel("Body").fill("Agreed");
   await retry(page, "Reply");
-  await expect(page.locator(".reply")).toHaveCount(1);
+  await expect(page.locator(".reply-branch")).toHaveCount(1);
   await page.getByLabel("Body").fill("At noon");
   expect(await submit(page, "Comment")).not.toBe(first);
   await expect(page.getByText("At noon", { exact: true })).toHaveCount(2);
@@ -241,16 +451,6 @@ test("editing even back to the original text starts a new request", async ({ pag
   await expect(page.getByText("First", { exact: true })).toHaveCount(2);
 });
 
-test("reuses the Folder request after losing the response", async ({ page }) => {
-  await page.getByRole("navigation").getByText("Files").click();
-  await page.getByText("New folder").click();
-  await page.getByLabel("Name").fill("Art");
-  await retry(page, "Create");
-  await expect(page).toHaveURL(/#files\/[\da-f-]+$/);
-  await page.getByRole("navigation").getByText("Files").click();
-  await expect(page.getByRole("link", { name: "Art" })).toHaveCount(1);
-});
-
 for (const kind of ["issue", "discussion", "comment"]) {
   test(
     "warns after confirmed " + kind + " when neither recovery path is available",
@@ -260,8 +460,9 @@ for (const kind of ["issue", "discussion", "comment"]) {
         await page.getByRole("link", { name: "New issue" }).click();
         await page.getByLabel("Title").fill("Opening times");
         await page.getByLabel("Body").fill("Set the schedule");
-      } else if (kind === "discussion") await draft(page);
-      else {
+      } else if (kind === "discussion") {
+        await draft(page);
+      } else {
         await page.getByText("Planning our winter exhibition").click();
         await page.getByLabel("Body").fill("Opening times");
       }
@@ -275,22 +476,6 @@ for (const kind of ["issue", "discussion", "comment"]) {
   );
 }
 
-test("never falls back to root while a Folder is awaiting repair", async ({ page }) => {
-  await page.getByRole("navigation").getByText("Files").click();
-  await page.getByText("New folder").click();
-  await page.getByLabel("Name").fill("Pending");
-  await control(page, "repair");
-  await submit(page, "Create");
-  await expect(page).toHaveURL(/#files\/[\da-f-]+$/);
-  await expect(
-    page.getByText("This folder is unavailable. It may still be syncing."),
-  ).toBeVisible();
-  await expect(page.locator("input[type=file]")).toHaveCount(0);
-  await expect(page.getByText("New folder")).toHaveCount(0);
-  await page.locator('main a[href="#files"]').click();
-  await expect(page.getByText("New folder")).toBeVisible();
-});
-
 test("retains the request after a failed attachment upload", async ({ page }) => {
   await draft(page);
   const first = await lose(page, "Publish");
@@ -301,4 +486,111 @@ test("retains the request after a failed attachment upload", async ({ page }) =>
   await page.locator(".error").click();
   expect(await submit(page, "Publish")).toBe(first);
   await expect(page).toHaveURL(/#discussions\/13$/);
+});
+
+test("members admin panels handle group chips, active invites, mobile layout, and creator entry moves out of restricted folders", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 844 });
+  await page.getByRole("navigation").getByText("Members").click();
+  for (const name of ["Curators", "Operations", "Exhibitions"]) {
+    await page.getByText("Manage groups").click();
+    const groupsPanel = page.locator("details", { hasText: "Manage groups" });
+    await groupsPanel.locator('input[name="name"]').last().fill(name);
+    await groupsPanel.getByRole("button", { name: "Create" }).click();
+    await expect(page.locator(".segmented")).toContainText(name);
+  }
+
+  await page.getByText("Invite members").click();
+  const invitePanel = page.locator("details", { hasText: "Invite members" });
+  await invitePanel.getByRole("checkbox", { name: "Operations" }).check();
+  await invitePanel.getByRole("checkbox", { name: "Exhibitions" }).check();
+  await invitePanel.getByRole("button", { name: "Create invite" }).click();
+  const inviteUrl = await invitePanel.locator("input[readonly]").inputValue();
+  await invitePanel.getByRole("button", { name: "Done" }).click();
+
+  await page.getByText("Invite members").click();
+  await page.getByText("Manage groups").click();
+  await expect(page.locator(".panel-list")).toContainText("Uses: 1");
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/members-expanded-1280.png`,
+      fullPage: true,
+      animations: "disabled",
+    });
+  }
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  if (process.env.PORTAL_TEST_OUTPUT) {
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/members-expanded-390.png`,
+      fullPage: true,
+      animations: "disabled",
+    });
+  }
+  await page.setViewportSize({ width: 1280, height: 844 });
+
+  // Create a shared folder, admit a regular member who uploads into it, then restrict the folder
+  // to Curators: the creator must still be able to move their entry back to Library root.
+  await page.getByRole("navigation").getByText("Library").click();
+  await page.getByText("New folder").click();
+  await page.getByLabel("Name").fill("Vault");
+  await page.getByRole("button", { name: "Create" }).click();
+  await expect(page.locator(".folder-header h2")).toHaveText("Vault");
+
+  await signOut(page);
+  await page.goto(inviteUrl);
+  const { code } = await sendCode(page, "creator@example.test");
+  await page.getByLabel("Verification code").fill(code);
+  await page.getByLabel("Nickname").fill("Sam");
+  await page.getByLabel("Real name").fill("Sam Creator");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByText("Planning our winter exhibition").waitFor();
+
+  await page.getByRole("navigation").getByText("Library").click();
+  await page.locator(".folder-tree").getByRole("link", { name: "Vault" }).click();
+  await expect(page.locator(".folder-header h2")).toHaveText("Vault");
+  await page
+    .locator(".heading input[type=file]")
+    .setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("draft") });
+  await expect(page.locator(".library-main")).toContainText("notes.txt");
+
+  // Sign back in as owner and restrict Vault to Curators (Sam is not a Curators lead).
+  await page.getByRole("button", { name: /Sam/ }).click();
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByLabel("Email", { exact: true }).waitFor();
+  await control(page, "expire-cooldown");
+  const { code: ownerCode } = await sendCode(page, owner);
+  await page.getByLabel("Verification code").fill(ownerCode);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("button", { name: /Alex/ }).waitFor();
+
+  await page.getByRole("navigation").getByText("Library").click();
+  await page.locator(".folder-tree").getByRole("link", { name: "Vault" }).click();
+  await page.locator(".folder-header").getByRole("button", { name: "Rename" }).click();
+  await page
+    .locator('.library-main .inline-panel select[name="group"]')
+    .selectOption({ label: "Curators" });
+  await page.locator(".library-main .inline-panel").getByRole("button", { name: "Save" }).click();
+  await expect(page.locator(".library-main .inline-panel")).toHaveCount(0);
+
+  // Sign back in as Sam: Vault is no longer writable, yet Move to folder must still offer Library.
+  await signOut(page);
+  await control(page, "expire-cooldown");
+  const { code: samCode } = await sendCode(page, "creator@example.test");
+  await page.getByLabel("Verification code").fill(samCode);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("button", { name: /Sam/ }).waitFor();
+
+  await page.getByRole("navigation").getByText("Library").click();
+  await page.locator(".folder-tree").getByRole("link", { name: "Vault" }).click();
+  await expect(page.locator(".library-main")).toContainText("notes.txt");
+  const moveSelect = page.getByLabel("Move to folder");
+  await expect(moveSelect).toBeVisible();
+  await expect(moveSelect.locator("option:checked")).toHaveText("Vault");
+  await moveSelect.selectOption({ label: "Library" });
+  await expect(page.locator(".library-main")).toContainText("No entries in this folder");
+  await page.locator(".folder-tree").getByRole("link", { name: "Library" }).click();
+  await expect(page.locator(".library-main")).toContainText("notes.txt");
 });

@@ -1,6 +1,17 @@
 import { type Bindings, deny } from "./core.ts";
+
 export const files = "https://www.googleapis.com/drive/v3/files";
-type DriveAuth = Bindings | { accessToken: string };
+export const folderMime = "application/vnd.google-apps.folder";
+export type DriveAuth = Bindings | { accessToken: string };
+
+export class DriveRejectedError extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super(`Drive rejected request (${status})`);
+    this.status = status;
+  }
+}
+
 async function credential(e: DriveAuth) {
   if ("accessToken" in e) return e.accessToken;
   const token = await fetch("https://oauth2.googleapis.com/token", {
@@ -18,70 +29,47 @@ async function credential(e: DriveAuth) {
   return access_token;
 }
 
-export async function drive(
+export async function driveFetch(
   e: DriveAuth,
   url: string,
   options: RequestInit = {},
-  rollback?: D1PreparedStatement,
   allowMissing = false,
 ) {
-  const access_token = await credential(e).catch(async (error) => {
-    await rollback?.run();
-    throw error;
-  });
-  const r = await fetch(url, {
+  const accessToken = await credential(e);
+  const response = await fetch(url, {
     ...options,
     redirect: "manual",
-    headers: { Authorization: `Bearer ${access_token}`, ...options.headers },
+    headers: { Authorization: `Bearer ${accessToken}`, ...options.headers },
   });
-  if (allowMissing && r.status === 404) return r;
+  if (allowMissing && response.status === 404) return response;
   if (
-    !r.ok &&
-    !(options.method === "PUT" && r.status === 308) &&
-    !(options.method === undefined && r.status === 416)
+    !response.ok &&
+    !(options.method === "PUT" && response.status === 308) &&
+    !(options.method === undefined && response.status === 416)
   ) {
-    if (r.status >= 400 && r.status < 500 && r.status !== 408) await rollback?.run();
-    if (r.status === 403 || r.status === 429) deny(429);
+    if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+      throw new DriveRejectedError(response.status);
+    }
     deny(502);
   }
-  return r;
+  return response;
 }
-export const folderMime = "application/vnd.google-apps.folder";
+
 type Metadata = { id: string; trashed: boolean; parents: string[]; mimeType: string };
-export async function search<T>(
-  e: DriveAuth,
-  q: string,
-  fields: string,
-  pageSize: number,
-  cursor?: string,
-) {
+
+export async function locateAsset(e: DriveAuth, portalId: string, rootFolderId: string) {
   const params = new URLSearchParams({
-    q,
-    fields: "nextPageToken,incompleteSearch,files(" + fields + ")",
-    pageSize: String(pageSize),
+    q: `appProperties has { key='portalId' and value='${portalId}' }`,
+    fields: "nextPageToken,incompleteSearch,files(id,trashed,parents,mimeType)",
+    pageSize: "2",
   });
-  if (cursor) params.set("pageToken", cursor);
-  const response = await drive(e, files + "?" + params);
+  const response = await driveFetch(e, `${files}?${params}`);
   const page = await response.json<{
-    files: T[];
+    files: Metadata[];
     incompleteSearch?: boolean;
     nextPageToken?: string;
   }>();
   if (!Array.isArray(page.files) || page.incompleteSearch) deny(502);
-  return page;
-}
-export async function locate(
-  e: DriveAuth,
-  portalId: string,
-  parent: string,
-  kind: "folder" | "asset",
-) {
-  const page = await search<Metadata>(
-    e,
-    `appProperties has { key='portalId' and value='${portalId}' }`,
-    "id,trashed,parents,mimeType",
-    2,
-  );
   if (page.nextPageToken || page.files.length > 1) deny(502);
   const file = page.files[0];
   if (!file) return;
@@ -89,36 +77,24 @@ export async function locate(
     !file.id ||
     file.trashed !== false ||
     file.parents?.length !== 1 ||
-    file.parents[0] !== parent ||
+    file.parents[0] !== rootFolderId ||
     !file.mimeType ||
-    (file.mimeType === folderMime) !== (kind === "folder")
-  )
+    file.mimeType === folderMime
+  ) {
     deny(502);
+  }
   return file.id;
 }
 
-// A confirmed write already has a durable intent. Leave it for reconciliation on D1 failure.
-export async function commit(
-  statement: D1PreparedStatement,
-  key: string,
-  unlock?: D1PreparedStatement,
-) {
-  try {
-    await statement.run();
-  } catch {
-    console.error({ event: "drive_pending", id: key });
-    await unlock?.run().catch(() => console.error({ event: "upload_locked", id: key }));
-  }
-}
-export async function start(
+export async function startResumableUpload(
   e: DriveAuth,
   portalId: string,
   name: string,
   mime: string,
   size: number,
-  parent: string,
+  rootFolderId: string,
 ) {
-  const r = await drive(
+  const response = await driveFetch(
     e,
     "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable",
     {
@@ -128,29 +104,26 @@ export async function start(
         "X-Upload-Content-Type": mime,
         "X-Upload-Content-Length": String(size),
       },
-      body: JSON.stringify({ name, parents: [parent], appProperties: { portalId } }),
+      body: JSON.stringify({ name, parents: [rootFolderId], appProperties: { portalId } }),
     },
   );
-  const uri = r.headers.get("location");
+  const uri = response.headers.get("location");
   if (!uri?.startsWith("https://www.googleapis.com/upload/drive/")) deny(502);
   return uri;
 }
-export function stream(r: Response, mime: string, name: string, download: boolean) {
-  const safe =
-    /^(image\/(jpeg|png|webp|gif|avif)|video\/(mp4|webm|ogg)|audio\/(mpeg|ogg|mp4|wav|webm)|application\/pdf)$/.test(
-      mime,
-    );
-  const headers = new Headers({
-    "Cache-Control": "private, no-store",
-    "Content-Type": safe ? mime : "application/octet-stream",
-    "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "sandbox; default-src 'none'",
-    "Content-Disposition": `${safe && !download ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(name).replaceAll("'", "%27")}`,
-    "Accept-Ranges": "bytes",
+
+export async function deleteDriveFile(e: DriveAuth, driveId: string) {
+  return driveFetch(e, `${files}/${driveId}`, { method: "DELETE" }, true);
+}
+
+export async function checkDriveFileExists(e: DriveAuth, driveId: string) {
+  const response = await driveFetch(e, `${files}/${driveId}?fields=id,trashed`, {}, true);
+  if (response.status === 404) return false;
+  return true;
+}
+
+export async function streamDriveFile(e: DriveAuth, driveId: string, range?: string) {
+  return driveFetch(e, `${files}/${driveId}?alt=media`, {
+    headers: range ? { Range: range } : {},
   });
-  for (const key of ["Content-Range", "Content-Length", "ETag"]) {
-    const value = r.headers.get(key);
-    if (value) headers.set(key, value);
-  }
-  return new Response(r.body, { status: r.status, headers });
 }

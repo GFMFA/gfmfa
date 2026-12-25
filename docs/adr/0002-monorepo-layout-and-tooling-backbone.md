@@ -4,7 +4,7 @@ GFMFA hosts independent projects in multiple languages while repository checks n
 
 ## Considered Options
 
-- **Zero extra tooling dependencies.** ADR-0001 limited root `devDependencies` to `@biomejs/biome`, `typescript`, and `@types/node` with no separate tooling package. We dropped this limit because maintaining custom CommonMark and HTML scanners produced recurring edge-case bugs.
+- **Zero extra tooling dependencies.** Our earlier monorepo setup limited root `devDependencies` to `@biomejs/biome`, `typescript`, and `@types/node` with no separate tooling package. We dropped this limit because maintaining custom CommonMark and HTML scanners produced recurring edge-case bugs.
 - **Parsers in root `devDependencies`.** Node searches ancestor `node_modules` directories, so projects could import direct root dependencies even with `hoist: false`.
 - **Separate `apps/*` and `packages/*` trees.** Splitting apps from libraries forces an early classification on unrelated projects.
 - **Independent installs without workspaces.** Omitting a workspace manager requires custom dependency management to share TypeScript packages across projects.

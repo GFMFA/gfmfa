@@ -13,11 +13,14 @@ import {
   sql,
   title,
 } from "./core.ts";
+
 export function admin(c: C) {
   if (c.var.member.role !== "admin") deny();
 }
+
 const role = z.enum(["admin", "member"]);
 export const people = new Hono<Portal>();
+
 people.post("/invites", async (c) => {
   admin(c);
   const data = z
@@ -30,8 +33,8 @@ people.post("/invites", async (c) => {
     })
     .parse(await c.req.json());
   if (!data.email && data.role === "admin") deny();
-  const key = id(),
-    token = id();
+  const key = id();
+  const token = id();
   await c.env.DB.batch([
     sql(
       c,
@@ -56,6 +59,7 @@ people.post("/invites", async (c) => {
   }
   return c.json({ id: key, token, url });
 });
+
 people.get("/invites", async (c) => {
   admin(c);
   return c.json(
@@ -67,11 +71,13 @@ people.get("/invites", async (c) => {
     ).results,
   );
 });
+
 people.post("/invites/:id", async (c) => {
   admin(c);
   await sql(c, "UPDATE invites SET revoked=? WHERE id=?", now(), c.req.param("id")).run();
   return c.json({});
 });
+
 people.post("/members/:id", async (c) => {
   admin(c);
   const key = c.req.param("id");
@@ -83,7 +89,7 @@ people.post("/members/:id", async (c) => {
     "disable" in data
       ? await sql(
           c,
-          "UPDATE members SET status='disabled', phone='',contact='',notify=0 WHERE id=? AND status='active'",
+          "UPDATE members SET status='disabled', phone='', contact='', notify=0 WHERE id=? AND status='active'",
           key,
         ).run()
       : await sql(
@@ -95,20 +101,27 @@ people.post("/members/:id", async (c) => {
   if (!result.meta.changes) deny(404);
   return c.json({});
 });
+
 people.get("/members", async (c) => {
   const group_id = c.req.query("group") || null;
   const [members, groups, roster] = await c.env.DB.batch([
     sql(
       c,
-      "SELECT id,email,real,name,role,summary,phone,contact,avatar,sync_avatar,(SELECT login FROM identities WHERE member=members.id) AS login,(SELECT avatar FROM identities WHERE member=members.id) AS github_avatar FROM members WHERE status='active' AND (? IS NULL OR id IN (SELECT member FROM roster WHERE group_id=?)) ORDER BY name",
+      `SELECT id,email,real,name,role,summary,phone,contact,avatar,sync_avatar,
+         (SELECT login FROM identities WHERE member=members.id) AS login,
+         (SELECT avatar FROM identities WHERE member=members.id) AS github_avatar
+       FROM members
+       WHERE status='active' AND (? IS NULL OR id IN (SELECT member FROM roster WHERE group_id=?))
+       ORDER BY name`,
       group_id,
       group_id,
     ),
-    sql(c, "SELECT * FROM groups ORDER BY name"),
-    sql(c, "SELECT * FROM roster"),
+    sql(c, "SELECT id,name FROM groups ORDER BY name"),
+    sql(c, "SELECT group_id,member,rank FROM roster"),
   ]);
   return c.json({ members: members.results, groups: groups.results, roster: roster.results });
 });
+
 const profile = z.string().trim().max(500).default("");
 people.post("/profile", async (c) => {
   const data = z
@@ -118,7 +131,7 @@ people.post("/profile", async (c) => {
       summary: profile,
       phone: profile,
       contact: profile,
-      notify: z.boolean().nullable(),
+      notify: z.boolean().default(true),
     })
     .parse(await c.req.json());
   await sql(
@@ -129,59 +142,77 @@ people.post("/profile", async (c) => {
     data.summary,
     data.phone,
     data.contact,
-    data.notify,
+    data.notify ? 1 : 0,
     c.var.member.id,
   ).run();
   return c.json({});
 });
+
 people.post("/groups", async (c) => {
   admin(c);
-  const data = z
-    .object({ name: title, slug: profile, id: z.uuid().optional() })
-    .parse(await c.req.json());
+  const data = z.object({ name: title, id: z.uuid().optional() }).parse(await c.req.json());
   const key = data.id ?? id();
   await sql(
     c,
-    "INSERT INTO groups VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,slug=excluded.slug",
+    "INSERT INTO groups(id,name) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name",
     key,
     data.name,
-    data.slug,
   ).run();
   return c.json({ id: key });
 });
+
 people.post("/groups/:id/delete", async (c) => {
   admin(c);
   await sql(c, "DELETE FROM groups WHERE id=?", c.req.param("id")).run();
   return c.json({});
 });
+
 people.post("/groups/:id/roster", async (c) => {
   const group_id = c.req.param("id");
   const { member, rank } = z
     .object({ member: z.uuid(), rank: z.enum(["member", "lead", "remove"]) })
     .parse(await c.req.json());
-  if (c.var.member.role !== "admin") {
-    if (
-      rank === "lead" ||
-      !(await sql(
-        c,
-        "SELECT 1 FROM roster WHERE group_id=? AND rank='lead' AND member=? AND NOT EXISTS(SELECT 1 FROM roster WHERE group_id=? AND member=? AND rank='lead')",
-        group_id,
-        c.var.member.id,
-        group_id,
-        member,
-      ).first())
-    )
-      deny();
+  const isAdmin = c.var.member.role === "admin";
+  if (!isAdmin && rank === "lead") deny();
+  const leadGuard =
+    "EXISTS(SELECT 1 FROM roster WHERE group_id=? AND rank='lead' AND member=?) AND NOT EXISTS(SELECT 1 FROM roster WHERE group_id=? AND member=? AND rank='lead')";
+
+  if (rank === "remove") {
+    const result = isAdmin
+      ? await sql(c, "DELETE FROM roster WHERE group_id=? AND member=?", group_id, member).run()
+      : await sql(
+          c,
+          `DELETE FROM roster WHERE group_id=? AND member=? AND ${leadGuard}`,
+          group_id,
+          member,
+          group_id,
+          c.var.member.id,
+          group_id,
+          member,
+        ).run();
+    if (!isAdmin && !result.meta.changes) deny();
+  } else {
+    const result = isAdmin
+      ? await sql(
+          c,
+          "INSERT OR REPLACE INTO roster SELECT ?,id,? FROM members WHERE id=? AND status='active'",
+          group_id,
+          rank,
+          member,
+        ).run()
+      : await sql(
+          c,
+          `INSERT OR REPLACE INTO roster
+           SELECT ?,id,? FROM members WHERE id=? AND status='active' AND ${leadGuard}`,
+          group_id,
+          rank,
+          member,
+          group_id,
+          c.var.member.id,
+          group_id,
+          member,
+        ).run();
+    if (!isAdmin && !result.meta.changes) deny();
   }
-  if (rank === "remove")
-    await sql(c, "DELETE FROM roster WHERE group_id=? AND member=?", group_id, member).run();
-  else
-    await sql(
-      c,
-      "INSERT OR REPLACE INTO roster SELECT ?,id,? FROM members WHERE id=? AND status='active'",
-      group_id,
-      rank,
-      member,
-    ).run();
   return c.json({});
 });

@@ -1,97 +1,182 @@
-import { nativeMentions, strip } from "./codec.ts";
-import { type Bindings, send } from "./core.ts";
+import { nativeMentions } from "./codec.ts";
+import { resolveAuthor } from "./collaboration.ts";
+import { repairConfirmed, retainBatch } from "./confirmations.ts";
+import { type Bindings, now, send } from "./core.ts";
 import type { Job } from "./events.ts";
-import { installation } from "./github.ts";
-import { links, repair, retain } from "./submissions.ts";
-import { type Kind, type Post, type Root, thread } from "./upstream.ts";
-export function posts(item: Root) {
-  return [item, ...item.comments.nodes.flatMap((p) => [p, ...(p.replies?.nodes ?? [])])];
+import { appBotLogin, installation } from "./github.ts";
+import {
+  type Contribution,
+  flattenContributions,
+  type Kind,
+  type RootThread,
+  thread,
+} from "./upstream.ts";
+
+export async function refreshSidecars(e: Bindings, kind: Kind, rootThread: RootThread) {
+  const statements = flattenContributions(rootThread).map((contribution) =>
+    e.DB.prepare("INSERT OR IGNORE INTO sidecars(node,root,kind,number) VALUES(?,?,?,?)").bind(
+      contribution.id,
+      rootThread.id,
+      kind,
+      rootThread.number,
+    ),
+  );
+  if (statements.length) await e.DB.batch(statements);
 }
 
-export async function refresh(e: Bindings, kind: Kind, item: Root) {
-  const statements = [];
-  for (const post of posts(item)) {
-    statements.push(
-      e.DB.prepare("INSERT OR IGNORE INTO sidecars(node,root,kind,number) VALUES(?,?,?,?)").bind(
-        post.id,
-        item.id,
-        kind,
-        item.number,
-      ),
-      links(e, post.id, post.body),
+type Recipient = {
+  id: string;
+  name: string;
+  email: string;
+  notify: number;
+  github: string | null;
+  login: string | null;
+};
+
+type SidecarMeta = {
+  node: string;
+  author: string | null;
+  last_actor: string | null;
+  last_action: string | null;
+  last_action_at: number | null;
+};
+
+function collectTargets(
+  rootThread: RootThread,
+  job: Job,
+  contribution: Contribution,
+  owner: (p: Contribution) => string | undefined,
+  assignees: Set<string>,
+) {
+  const targets = new Set(job.targets ?? []);
+  const parent = rootThread.comments.nodes.find((p) =>
+    p.replies?.nodes.some((r) => r.id === contribution.id),
+  );
+  if ((job.reason === "created" && contribution.id !== rootThread.id) || job.reason === "comment") {
+    const parentOwner = owner(parent ?? rootThread);
+    if (parentOwner) targets.add(parentOwner);
+  }
+  if (["closed", "reopened", "state"].includes(job.reason)) {
+    const rootOwner = owner(rootThread);
+    if (rootOwner) targets.add(rootOwner);
+    for (const memberId of assignees) targets.add(memberId);
+  }
+  return targets;
+}
+
+async function deliverNotice(
+  e: Bindings,
+  rootThread: RootThread,
+  job: Job,
+  contribution: Contribution,
+  recipient: Recipient,
+) {
+  const locked = await e.DB.prepare("INSERT OR IGNORE INTO unread VALUES(?,?)")
+    .bind(recipient.id, rootThread.id)
+    .run();
+  if (!locked.meta.changes) return;
+  try {
+    await send(
+      e,
+      recipient.email,
+      `Re: ${rootThread.title.replace(/[\n\r]/g, " ")}`,
+      `${contribution.body.slice(0, 300)}\n\n${e.ORIGIN}/#${job.kind}/${rootThread.number}`,
     );
-  }
-  await e.DB.batch(statements);
-}
-type Recipient = { name: string; id: string; email: string; github: string; login: string };
-async function notify(e: Bindings, item: Root, job: Job, post: Post) {
-  const members = (
-    await e.DB.prepare(
-      "SELECT id,name,email,github,login FROM members LEFT JOIN identities ON member=id WHERE status='active' AND coalesce(notify,coalesce(access,'none')='none')=1",
-    ).all<Recipient>()
-  ).results;
-  const authors = (
-    await e.DB.prepare("SELECT node,author FROM sidecars WHERE root=?")
-      .bind(item.id)
-      .all<{ node: string; author: string }>()
-  ).results;
-  const owner = (p: Post) =>
-    members.find((m) => m.github && m.github === p.author?.id)?.id ??
-    authors.find((a) => a.node === p.id)?.author;
-  const targets = new Set(job.targets);
-  const parent = item.comments.nodes.find((p) => p.replies?.nodes.some((r) => r.id === post.id));
-  if ((job.reason === "created" && post.id !== item.id) || job.reason === "comment")
-    targets.add(owner(parent ?? item) ?? "");
-  if (["closed", "reopened", "state"].includes(job.reason)) targets.add(owner(item) ?? "");
-  const body = strip(post.body).body;
-  const mentions = new Set(nativeMentions(body, members).targets);
-  for (const m of members) {
-    if (job.reason === "created" && m.id === owner(post)) continue;
-    if (m.id === job.actor || (job.sender && m.github === job.sender)) continue;
-    if (
-      !targets.has(m.id) &&
-      !(job.reason === "assigned" && job.assignee && job.assignee === m.github) &&
-      !(["created", "opened", "edited"].includes(job.reason) && mentions.has(m.id))
-    )
-      continue;
-    const locked = await e.DB.prepare("INSERT OR IGNORE INTO unread VALUES(?,?)")
-      .bind(m.id, item.id)
+  } catch (error) {
+    await e.DB.prepare("DELETE FROM unread WHERE member=? AND root=?")
+      .bind(recipient.id, rootThread.id)
       .run();
-    if (!locked.meta.changes) continue;
-    try {
-      await send(
-        e,
-        m.email,
-        `Re: ${item.title.replace(/[\n\r]/g, " ")}`,
-        `${body.slice(0, 300)}\n\n${e.ORIGIN}/#${job.kind}/${item.number}`,
-      );
-    } catch (error) {
-      await e.DB.prepare("DELETE FROM unread WHERE member=? AND root=?").bind(m.id, item.id).run();
-      throw error;
-    }
+    throw error;
   }
 }
-export async function queue(batch: { messages: readonly { body: Job }[] }, e: Bindings) {
-  // Queue may hold the only confirmed mapping. Save the whole batch before any upstream reads.
-  for (const { body } of batch.messages) await retain(e, body);
-  const token = await installation(e);
-  for (const { body: job } of batch.messages) {
-    const item = await thread(e, token, job.kind, job.number);
-    if (
-      job.reason === "deleted" &&
-      job.node &&
-      (!item || !posts(item).some((p) => p.id === job.node))
-    ) {
+
+async function isPortalAppSender(e: Bindings, job: Job) {
+  if (job.actor || job.senderType !== "Bot" || !job.senderLogin) return false;
+  return job.senderLogin.toLowerCase() === (await appBotLogin(e)).toLowerCase();
+}
+
+function hasPendingActionEcho(job: Job, sidecar: SidecarMeta | undefined) {
+  return Boolean(
+    !job.actor &&
+      sidecar?.last_actor &&
+      sidecar.last_action === job.reason &&
+      sidecar.last_action_at !== null &&
+      sidecar.last_action_at >= now() - 600,
+  );
+}
+
+async function notify(e: Bindings, rootThread: RootThread, job: Job, contribution: Contribution) {
+  const [membersRes, sidecarsRes, assigneesRes] = await e.DB.batch([
+    e.DB.prepare(
+      `SELECT m.id,m.name,m.email,m.notify,i.github,i.login
+       FROM members m LEFT JOIN identities i ON i.member=m.id
+       WHERE m.status='active'`,
+    ),
+    e.DB.prepare(
+      "SELECT node,author,last_actor,last_action,last_action_at FROM sidecars WHERE root=?",
+    ).bind(rootThread.id),
+    e.DB.prepare(
+      `SELECT a.member FROM assignments a
+       JOIN members m ON m.id=a.member AND m.status='active'
+       WHERE a.node=?`,
+    ).bind(rootThread.id),
+  ]);
+  const members = membersRes.results as Recipient[];
+  const sidecars = sidecarsRes.results as SidecarMeta[];
+  const assignees = new Set((assigneesRes.results as { member: string }[]).map((r) => r.member));
+
+  const owner = (p: Contribution) =>
+    resolveAuthor(
+      p,
+      members,
+      sidecars.find((s) => s.node === p.id),
+    )?.id;
+
+  const sidecar = sidecars.find((s) => s.node === contribution.id);
+  const createdEcho =
+    (job.reason === "created" || job.reason === "opened") && Boolean(sidecar?.author);
+  const actionEcho = hasPendingActionEcho(job, sidecar);
+  // Portal already dispatches notifications for its own creations, edits, and state changes.
+  if ((createdEcho || actionEcho) && (await isPortalAppSender(e, job))) {
+    if (actionEcho && sidecar && sidecar.last_action_at !== null) {
       await e.DB.prepare(
-        "DELETE FROM refs WHERE node=? OR node IN (SELECT node FROM sidecars WHERE root=?)",
+        "UPDATE sidecars SET last_action=NULL WHERE node=? AND last_action=? AND last_action_at=?",
       )
-        .bind(job.node, job.node)
+        .bind(sidecar.node, sidecar.last_action, sidecar.last_action_at)
         .run();
     }
-    await repair(e, job, token, item?.id);
-    if (!item) continue;
-    await refresh(e, job.kind, item);
-    const post = posts(item).find((p) => p.id === job.node);
-    if (post) await notify(e, item, job, post);
+    return;
+  }
+
+  const targets = collectTargets(rootThread, job, contribution, owner, assignees);
+  const mentions = new Set(nativeMentions(contribution.body, members).targets);
+  const postOwner = job.reason === "created" ? owner(contribution) : undefined;
+  const actingMember = job.actor;
+  const allowMention = ["created", "opened", "edited"].includes(job.reason);
+
+  for (const m of members) {
+    if (!m.notify) continue;
+    if (m.id === postOwner || m.id === actingMember || (job.sender && m.github === job.sender)) {
+      continue;
+    }
+    if (!targets.has(m.id) && !(allowMention && mentions.has(m.id))) continue;
+    await deliverNotice(e, rootThread, job, contribution, m);
+  }
+}
+
+export async function queue(batch: { messages: readonly { body: Job }[] }, e: Bindings) {
+  // Queue may hold the only confirmed mapping; persist the whole batch before upstream reads.
+  await retainBatch(
+    e,
+    batch.messages.map((m) => m.body),
+  );
+  const token = await installation(e);
+  for (const { body: job } of batch.messages) {
+    const rootThread = await thread(e, token, job.kind, job.number);
+    await repairConfirmed(e, job, token, rootThread?.id);
+    if (!rootThread) continue;
+    await refreshSidecars(e, job.kind, rootThread);
+    const contribution = flattenContributions(rootThread).find((p) => p.id === job.node);
+    if (contribution) await notify(e, rootThread, job, contribution);
   }
 }
