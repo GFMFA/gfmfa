@@ -143,6 +143,16 @@ describe("pr validation", () => {
         checkPrBody(VALID_BODY.replace(heading, `> ${annotated}`)).includes(`missing "${heading}"`),
       );
     }
+    for (const shifted of [
+      "Refs #12 <!--\n\n-->## Summary",
+      "<!--\n\n-->## Summary",
+      "- ## Summary",
+    ]) {
+      assert.ok(
+        checkPrBody(VALID_BODY.replace("## Summary", shifted)).includes('missing "## Summary"'),
+        shifted,
+      );
+    }
   });
 
   it("counts visible text and media in raw HTML across all required sections", () => {
