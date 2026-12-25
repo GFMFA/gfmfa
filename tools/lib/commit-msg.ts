@@ -19,14 +19,6 @@ const ALLOWED_TYPE_LIST = [...ALLOWED_COMMIT_TYPES].sort().join(", ");
 const TYPE_RE = /^[A-Za-z0-9_]+$/;
 const SCISSORS_RE = /^# -+ >8 -+$/;
 
-export function checkBranchName(branch: string): string[] {
-  const match = /^([^/]+)\/[a-z0-9]+(?:-[a-z0-9]+)*$/.exec(branch);
-  if (match && ALLOWED_COMMIT_TYPES.has(match[1])) return [];
-  return [
-    `invalid branch "${branch}": expected <type>/<topic> with a lowercase ASCII kebab-case topic and type in ${ALLOWED_TYPE_LIST}`,
-  ];
-}
-
 function parseTitleHeader(title: string): {
   commitType: string;
   scope: string;
@@ -54,7 +46,8 @@ function parseTitleHeader(title: string): {
 }
 
 export function checkTitle(title: string): string[] {
-  const parsed = parseTitleHeader(title);
+  const normalized = title.trimEnd();
+  const parsed = parseTitleHeader(normalized);
   if (!parsed) {
     return [`"${title}" is not "<type>: <subject>"`];
   }
@@ -69,8 +62,8 @@ export function checkTitle(title: string): string[] {
   if (parsed.subject.endsWith(".")) {
     problems.push("the subject ends with a period");
   }
-  if (title.length > 100) {
-    problems.push(`the title is ${title.length} characters, over 100`);
+  if (normalized.length > 100) {
+    problems.push(`the title is ${normalized.length} characters, over 100`);
   }
   return problems;
 }
@@ -91,8 +84,8 @@ export function checkCommitMsgFile(filePath: string): string[] {
   }
   const firstLine = kept[0] ?? "";
   const problems = checkTitle(firstLine);
-  if (kept.length > 1) {
-    problems.push("the message has a body or trailers");
+  if (kept.length > 1 && kept[1]?.trim() !== "") {
+    problems.push("separate commit body or trailers from the subject with a blank line");
   }
   return problems;
 }

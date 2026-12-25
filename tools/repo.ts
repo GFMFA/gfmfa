@@ -1,28 +1,41 @@
-import { runCommitMsg } from "./lib/commit-msg.ts";
 import { findRepoRoot, RepoError } from "./lib/git.ts";
-import { runPr } from "./lib/pr.ts";
-import { runPrePush } from "./lib/pre-push.ts";
-import { runTriageLabels } from "./lib/triage-labels.ts";
-import { runTests, runVerify } from "./lib/verify.ts";
+
+function parseVerifyBaseline(args: readonly string[]): "local" | "all" | "structural" {
+  if (args.length === 0) return "local";
+  if (args.length === 1 && args[0] === "--all") return "all";
+  if (args.length === 1 && args[0] === "--structural") return "structural";
+  throw new RepoError("usage: node tools/repo.ts verify [--all|--structural]", 2);
+}
 
 async function main(argv: readonly string[]): Promise<number> {
   const [command, ...rest] = argv;
   switch (command) {
-    case "verify":
-      if (rest.length && rest.join(" ") !== "--all") throw new RepoError("usage: verify [--all]");
-      await runVerify(findRepoRoot(), rest.length ? "all" : "local");
+    case "verify": {
+      const { runVerify } = await import("./lib/verify.ts");
+      await runVerify(findRepoRoot(), parseVerifyBaseline(rest));
       return 0;
-    case "test":
+    }
+    case "test": {
+      const { runTests } = await import("./lib/verify.ts");
       await runTests(findRepoRoot());
       return 0;
-    case "commit-msg":
+    }
+    case "commit-msg": {
+      const { runCommitMsg } = await import("./lib/commit-msg.ts");
       return runCommitMsg(rest);
-    case "pre-push":
+    }
+    case "pre-push": {
+      const { runPrePush } = await import("./lib/pre-push.ts");
       return await runPrePush(findRepoRoot());
-    case "pr":
+    }
+    case "pr": {
+      const { runPr } = await import("./lib/pr.ts");
       return runPr(rest);
-    case "triage-labels":
+    }
+    case "triage-labels": {
+      const { runTriageLabels } = await import("./lib/triage-labels.ts");
       return runTriageLabels();
+    }
     default:
       throw new RepoError(
         "usage: node tools/repo.ts <verify|test|commit-msg|pre-push|pr|triage-labels>",

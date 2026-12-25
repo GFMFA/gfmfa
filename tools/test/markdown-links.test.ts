@@ -445,6 +445,32 @@ describe("tracked Markdown relative-link guardrail", () => {
     }
   });
 
+  it("enforces downward-only pointers and ADR-directory links", () => {
+    const dir = initTempGitRepo();
+    try {
+      mkdirSync(join(dir, "docs", "adr"), { recursive: true });
+      writeFileSync(
+        join(dir, "AGENTS.md"),
+        "# AGENTS\n\nSee [README](README.md) and [ADRs](docs/adr/).\n",
+      );
+      writeFileSync(join(dir, "README.md"), "# Root\n\nSee [ADRs](docs/adr/).\n");
+      writeFileSync(
+        join(dir, "docs", "adr", "0001-choice.md"),
+        "# Choice\n\nSee [0002](0002-next.md).\n",
+      );
+      writeFileSync(join(dir, "docs", "adr", "0002-next.md"), "# Next\n");
+      assert.doesNotThrow(() => checkMarkdownLinks(dir));
+
+      writeFileSync(join(dir, "README.md"), "# Root\n\nSee [AGENTS](AGENTS.md).\n");
+      assert.throws(() => checkMarkdownLinks(dir), /must not point back to AGENTS\.md/);
+
+      writeFileSync(join(dir, "README.md"), "# Root\n\nSee [ADR](docs/adr/0001-choice.md).\n");
+      assert.throws(() => checkMarkdownLinks(dir), /links an individual ADR/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("passes cleanly on this repository's tracked Markdown files", () => {
     assert.doesNotThrow(() => checkMarkdownLinks(REPO_ROOT));
   });

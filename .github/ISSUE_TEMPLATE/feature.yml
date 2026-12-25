@@ -1,7 +1,6 @@
 name: Feature
 description: Propose a new capability or project.
 type: Feature
-labels: ["needs-triage"]
 body:
   - type: dropdown
     id: scope

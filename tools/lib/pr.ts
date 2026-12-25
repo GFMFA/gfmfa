@@ -1,15 +1,15 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { toString as headingText } from "mdast-util-to-string";
-import { SKIP } from "unist-util-visit";
-import { checkBranchName, checkTitle } from "./commit-msg.ts";
+import { SKIP, visit } from "unist-util-visit";
+import { checkTitle } from "./commit-msg.ts";
 import { ghJson, isRecord, loadGithubEventPayload, RepoError } from "./git.ts";
-import { type MarkdownVisitor, visitMarkdown } from "./markdown.ts";
+import { type MarkdownVisitor, parseMarkdown, visitMarkdown } from "./markdown.ts";
 
 const MD_ISSUE_LINK_RE =
   /\[[^\]]+\]\((https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[0-9]+)(?:#[^\s)]+)?\)/g;
 const ISSUE_REF_RE =
   /(?:^|[^/A-Za-z0-9_])(https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[0-9]+|(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#[0-9]+)/;
-const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
+const UNESCAPED_COMMENT_OPEN_RE = /(?<!\\)(?:\\\\)*<!--/;
 const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const HTML_HEADERS = ["Accept: application/vnd.github.html+json"] as const;
 
@@ -17,10 +17,59 @@ export interface PrCommandDeps {
   ghJsonFn?: (args: readonly string[], headers?: readonly string[]) => unknown;
 }
 
-function stripHtmlComments(text: string): string {
-  const cleaned = text.replace(HTML_COMMENT_RE, "");
-  const unclosed = cleaned.indexOf("<!--");
-  return unclosed === -1 ? cleaned : cleaned.slice(0, unclosed);
+function collectHtmlCommentSpans(
+  header: string,
+  nodeStart: number,
+  value: string,
+  cursor: number,
+  spans: Array<[number, number]>,
+): number {
+  let nextCursor = cursor;
+  let idx = value.indexOf("<!--");
+  while (idx !== -1) {
+    const absStart = nodeStart + idx;
+    if (absStart >= nextCursor) {
+      const close = header.indexOf("-->", absStart + 4);
+      const absEnd = close === -1 ? header.length : close + 3;
+      spans.push([absStart, absEnd]);
+      nextCursor = absEnd;
+      idx = value.indexOf("<!--", absEnd - nodeStart);
+    } else {
+      idx = value.indexOf("<!--", idx + 4);
+    }
+  }
+  return nextCursor;
+}
+
+function stripHtmlComments(header: string): string {
+  const spans: Array<[number, number]> = [];
+  let cursor = 0;
+  visit(parseMarkdown(header), (node) => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start === undefined || end === undefined || end <= cursor) return;
+    if (node.type === "html") {
+      cursor = collectHtmlCommentSpans(header, start, node.value, cursor, spans);
+      return;
+    }
+    if (node.type !== "text" || !node.value.includes("<!--")) return;
+    const match = UNESCAPED_COMMENT_OPEN_RE.exec(header.slice(start, end));
+    if (!match) return;
+    const absStart = start + match.index + match[0].length - 4;
+    if (absStart < cursor) return;
+    const close = header.indexOf("-->", absStart + 4);
+    const absEnd = close === -1 ? header.length : close + 3;
+    spans.push([absStart, absEnd]);
+    cursor = absEnd;
+  });
+  if (spans.length === 0) return header;
+  let out = "";
+  let pos = 0;
+  for (const [s, e] of spans) {
+    out += header.slice(pos, s) + header.slice(s, e).replace(/[^\n]/g, "");
+    pos = e;
+  }
+  return out + header.slice(pos);
 }
 
 function countIssueRefs(line: string): number {
@@ -35,24 +84,32 @@ function countIssueRefs(line: string): number {
   return count;
 }
 
-const BEFORE = "**Before:**";
-const AFTER = "**After:**";
+const EVIDENCE_SCAFFOLD = new Set(["**Before:**", "**After:**"]);
+const EVIDENCE_SCAFFOLD_HEADINGS = new Set(["before", "after"]);
 const DANGER_LABELS = ["**Door:**", "**Blast Radius:**"];
 
 const SECTION_LABELS = new Map([
   ["## Summary", []],
-  ["## Evidence", [BEFORE, AFTER]],
+  ["## Evidence", []],
   ["## Merge Danger", DANGER_LABELS],
 ]);
 
 type MarkdownNode = Parameters<MarkdownVisitor>[0];
 
+function hasText(value: string): boolean {
+  return /[^\s\u200B]/.test(value);
+}
+
 function hasContent(node: MarkdownNode): boolean {
+  if (node.type === "image") {
+    return hasText(node.url);
+  }
+  if (node.type === "imageReference") {
+    return hasText(node.identifier);
+  }
   return (
-    node.type === "image" ||
-    node.type === "imageReference" ||
-    ((node.type === "text" || node.type === "code" || node.type === "inlineCode") &&
-      !!node.value.trim())
+    (node.type === "text" || node.type === "code" || node.type === "inlineCode") &&
+    hasText(node.value)
   );
 }
 
@@ -63,14 +120,34 @@ interface Field {
 }
 
 interface Section {
+  name: string;
   line: number;
   labels: string[];
   filled: boolean;
   fields: Field[];
 }
 
+function isEvidenceScaffoldNode(
+  node: MarkdownNode,
+  parent: MarkdownNode | undefined,
+  source: string,
+): boolean {
+  if (
+    node.type === "strong" &&
+    EVIDENCE_SCAFFOLD.has(source.slice(node.position?.start.offset, node.position?.end.offset))
+  ) {
+    return true;
+  }
+  if (
+    node.type === "heading" &&
+    EVIDENCE_SCAFFOLD_HEADINGS.has(headingText(node, { includeHtml: false }).trim().toLowerCase())
+  ) {
+    return true;
+  }
+  return node.type === "tableRow" && parent?.type === "table" && parent.children[0] === node;
+}
+
 function readSections(source: string) {
-  const lineCount = source.split("\n").length;
   const sections = new Map<string, Section>();
   const duplicates = new Set<string>();
   function startSection(heading: string, line: number) {
@@ -80,14 +157,13 @@ function readSections(source: string) {
       duplicates.add(heading);
       return;
     }
-    const section: Section = { line, labels, filled: false, fields: [] };
+    const section: Section = { name: heading, line, labels, filled: false, fields: [] };
     sections.set(heading, section);
     return section;
   }
 
   let section: Section | undefined;
   let field: Field | undefined;
-  const itemEnds: number[] = [];
 
   function markContent(line: number) {
     if (!section) return;
@@ -120,11 +196,12 @@ function readSections(source: string) {
         return SKIP;
       }
       if (!section) return;
-      while ((itemEnds.at(-1) ?? lineCount) < line) itemEnds.pop();
-      if (node.type === "listItem") itemEnds.push(node.position.end.line);
+      if (section.name === "## Evidence" && isEvidenceScaffoldNode(node, parent, source)) {
+        return SKIP;
+      }
       const label = fieldLabel(node, parent);
       if (label && section.labels.includes(label)) {
-        field = { label, filled: false, endLine: itemEnds.at(-1) ?? lineCount };
+        field = { label, filled: false, endLine: line };
         section.fields.push(field);
         return SKIP;
       }
@@ -133,13 +210,15 @@ function readSections(source: string) {
     {
       inlineCommentPlaceholders: true,
       onHtmlText(text, line) {
-        if (text.trim()) markContent(line);
+        if (hasText(text)) markContent(line);
       },
       onHtmlElement(element, line, parent) {
         if (parent?.type === "paragraph") midLineParagraph = parent;
         if (
-          element.tagName === "img" &&
-          element.attrs.some(({ name, value }) => name === "src" && value.trim())
+          (element.tagName === "img" ||
+            element.tagName === "video" ||
+            element.tagName === "source") &&
+          element.attrs.some(({ name, value }) => name === "src" && hasText(value))
         ) {
           markContent(line);
         }
@@ -147,18 +226,6 @@ function readSections(source: string) {
     },
   );
   return { sections, duplicates };
-}
-
-function checkEvidence({ fields, filled }: Section): string[] {
-  if (!filled) return ['"## Evidence" is empty'];
-  if (!fields.length) return [`"## Evidence" needs a "${BEFORE}" and "${AFTER}" pair`];
-  let expected = BEFORE;
-  for (const { label, filled } of fields) {
-    if (label !== expected) return [`"## Evidence" expected "${expected}" before "${label}"`];
-    if (!filled) return [`"## Evidence" has an empty "${label}"`];
-    expected = label === BEFORE ? AFTER : BEFORE;
-  }
-  return expected === AFTER ? [`"## Evidence" is missing "${AFTER}"`] : [];
 }
 
 export function checkPrBody(body: string): string[] {
@@ -193,7 +260,7 @@ export function checkPrBody(body: string): string[] {
     }
     if (!summary.filled) problems.push('"## Summary" is empty');
   }
-  if (evidence) problems.push(...checkEvidence(evidence));
+  if (evidence && !evidence.filled) problems.push('"## Evidence" is empty');
   if (danger) {
     for (const label of DANGER_LABELS) {
       if (!danger.fields.some((field) => field.label === label && field.filled)) {
@@ -235,19 +302,24 @@ export function countUntickedTasks(htmlFragments: readonly string[]): number {
   return unticked;
 }
 
-function collectTrustedCommentBodies(rawPages: unknown): string[] {
-  if (!Array.isArray(rawPages)) return [];
+function collectTrustedCommentBodies(rawPages: unknown, refLabel: string): string[] {
+  if (!Array.isArray(rawPages)) {
+    throw new RepoError(`${refLabel}: unexpected comments payload from GitHub API`);
+  }
   const bodies: string[] = [];
   for (const entry of rawPages) {
     if (Array.isArray(entry)) {
-      bodies.push(...collectTrustedCommentBodies(entry));
-    } else if (
-      isRecord(entry) &&
-      typeof entry.body_html === "string" &&
-      typeof entry.author_association === "string" &&
-      TRUSTED_ASSOCIATIONS.has(entry.author_association)
-    ) {
-      bodies.push(entry.body_html);
+      bodies.push(...collectTrustedCommentBodies(entry, refLabel));
+    } else if (isRecord(entry)) {
+      const assoc = entry.author_association;
+      if (typeof assoc === "string" && TRUSTED_ASSOCIATIONS.has(assoc)) {
+        if (typeof entry.body_html !== "string") {
+          throw new RepoError(`${refLabel}: trusted comment is missing body_html`);
+        }
+        bodies.push(entry.body_html);
+      }
+    } else {
+      throw new RepoError(`${refLabel}: malformed comment entry in GitHub API response`);
     }
   }
   return bodies;
@@ -256,10 +328,14 @@ function collectTrustedCommentBodies(rawPages: unknown): string[] {
 function resolveClosingIssueTarget(
   ref: unknown,
   defaultRepo: string,
-): { endpoint: string; refLabel: string } | null {
-  if (!isRecord(ref)) return null;
-  const issueNum = typeof ref.number === "number" ? ref.number : 0;
-  if (!issueNum) return null;
+): { endpoint: string; refLabel: string } {
+  if (!isRecord(ref)) {
+    throw new RepoError("gh pr view returned a malformed closing issue reference");
+  }
+  const issueNum = typeof ref.number === "number" && Number.isInteger(ref.number) ? ref.number : 0;
+  if (issueNum <= 0) {
+    throw new RepoError("gh pr view returned a closing issue reference without a valid number");
+  }
   const refRepo = isRecord(ref.repository) ? ref.repository : null;
   const owner = refRepo && isRecord(refRepo.owner) ? refRepo.owner : null;
   const ownerLogin = typeof owner?.login === "string" ? owner.login : "";
@@ -283,23 +359,25 @@ function checkClosingIssuesTasks(
     "--json",
     "closingIssuesReferences",
   ]);
-  const refs =
-    isRecord(viewRaw) && Array.isArray(viewRaw.closingIssuesReferences)
-      ? viewRaw.closingIssuesReferences
-      : [];
+  if (!isRecord(viewRaw) || !Array.isArray(viewRaw.closingIssuesReferences)) {
+    throw new RepoError("gh pr view returned an unexpected closingIssuesReferences payload");
+  }
   const problems: string[] = [];
 
-  for (const ref of refs) {
+  for (const ref of viewRaw.closingIssuesReferences) {
     const target = resolveClosingIssueTarget(ref, repo);
-    if (!target) continue;
     const issueData = ghJsonFn(["api", target.endpoint], HTML_HEADERS);
+    if (!isRecord(issueData) || typeof issueData.body_html !== "string") {
+      throw new RepoError(`${target.refLabel}: GitHub issue response is missing body_html`);
+    }
     const commentsRaw = ghJsonFn(
       ["api", "--paginate", "--slurp", `${target.endpoint}/comments`],
       HTML_HEADERS,
     );
-    const bodyHtml =
-      isRecord(issueData) && typeof issueData.body_html === "string" ? issueData.body_html : "";
-    const unticked = countUntickedTasks([bodyHtml, ...collectTrustedCommentBodies(commentsRaw)]);
+    const unticked = countUntickedTasks([
+      issueData.body_html,
+      ...collectTrustedCommentBodies(commentsRaw, target.refLabel),
+    ]);
     if (unticked > 0) {
       const noun = unticked === 1 ? "task item is" : "task items are";
       problems.push(`${target.refLabel}: ${unticked} ${noun} not ticked`);
@@ -311,28 +389,22 @@ function checkClosingIssuesTasks(
 function parseLocalPrArgs(argv: readonly string[]): {
   bodyFile: string | null;
   title: string | null;
-  branch: string | null;
 } {
   let bodyFile: string | null = null;
   let title: string | null = null;
-  let branch: string | null = null;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg !== "--body-file" && arg !== "--title" && arg !== "--branch") {
+    if (arg !== "--body-file" && arg !== "--title") {
       throw new RepoError(`unknown option for pr: ${arg}`, 2);
     }
     if (i + 1 >= argv.length) {
-      throw new RepoError(
-        "usage: node tools/repo.ts pr --body-file <file> [--title <title>] [--branch <branch>]",
-        2,
-      );
+      throw new RepoError("usage: node tools/repo.ts pr --body-file <file> [--title <title>]", 2);
     }
     const value = argv[++i];
     if (arg === "--body-file") bodyFile = value;
-    else if (arg === "--title") title = value;
-    else branch = value;
+    else title = value;
   }
-  return { bodyFile, title, branch };
+  return { bodyFile, title };
 }
 
 function emitProblems(problems: readonly string[], githubActions: boolean): number {
@@ -343,16 +415,8 @@ function emitProblems(problems: readonly string[], githubActions: boolean): numb
   return problems.length > 0 ? 1 : 0;
 }
 
-function checkPrMetadata({
-  branch,
-  title,
-  body,
-}: {
-  branch: string | null;
-  title: string | null;
-  body: string;
-}): string[] {
-  const problems = branch === null ? [] : checkBranchName(branch);
+function checkPrMetadata({ title, body }: { title: string | null; body: string }): string[] {
+  const problems: string[] = [];
   if (title !== null) {
     problems.push(...checkTitle(title).map((p) => `title: ${p}`));
   }
@@ -360,22 +424,17 @@ function checkPrMetadata({
   return problems;
 }
 
-function runLocalPrPreflight(
-  bodyFile: string,
-  title: string | null,
-  branch: string | null,
-): number {
+function runLocalPrPreflight(bodyFile: string, title: string | null): number {
   if (!existsSync(bodyFile) || !statSync(bodyFile).isFile()) {
     throw new RepoError("--body-file must point to a readable file", 2);
   }
   const body = readFileSync(bodyFile, "utf8").replace(/^\uFEFF/, "");
-  return emitProblems(checkPrMetadata({ branch, title, body }), false);
+  return emitProblems(checkPrMetadata({ title, body }), false);
 }
 
 function readPullRequestEvent(event: Record<string, unknown>): {
   repo: string;
   prNumber: number;
-  branch: string;
   title: string;
   body: string;
   isDraft: boolean;
@@ -386,11 +445,9 @@ function readPullRequestEvent(event: Record<string, unknown>): {
   const repo = typeof repoObj?.full_name === "string" ? repoObj.full_name : "";
   const isDraft = typeof prObj?.draft === "boolean" ? prObj.draft : null;
   if (!prObj || !repoObj || prNumber <= 0 || !repo || isDraft === null) return null;
-  if (!isRecord(prObj.head) || typeof prObj.head.ref !== "string") return null;
   return {
     repo,
     prNumber,
-    branch: prObj.head.ref,
     title: typeof prObj.title === "string" ? prObj.title : "",
     body: typeof prObj.body === "string" ? prObj.body : "",
     isDraft,
@@ -398,11 +455,8 @@ function readPullRequestEvent(event: Record<string, unknown>): {
 }
 
 export function runPr(argv: readonly string[] = [], deps: PrCommandDeps = {}): number {
-  const { bodyFile, title, branch } = parseLocalPrArgs(argv);
-  if (bodyFile !== null) return runLocalPrPreflight(bodyFile, title, branch);
-  if (branch !== null) {
-    throw new RepoError("--branch requires --body-file", 2);
-  }
+  const { bodyFile, title } = parseLocalPrArgs(argv);
+  if (bodyFile !== null) return runLocalPrPreflight(bodyFile, title);
   if (title !== null) {
     throw new RepoError("--title requires --body-file", 2);
   }

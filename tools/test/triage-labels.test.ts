@@ -39,7 +39,7 @@ describe("triage-labels", () => {
     assert.deepEqual(plan, { addLabel: null, removeLabels: ["ready-for-human"] });
   });
 
-  it("restores needs-triage and drops wontfix when an issue is reopened", () => {
+  it("drops wontfix on reopen without auto-adding needs-triage so reopened issues enter Bucket 1", () => {
     const plan = computeTriageLabelPlan(
       {
         action: "reopened",
@@ -54,11 +54,27 @@ describe("triage-labels", () => {
         labels: new Set(["wontfix", "non-triage"]),
       },
     );
-    assert.deepEqual(plan, { addLabel: "needs-triage", removeLabels: ["wontfix"] });
+    assert.deepEqual(plan, { addLabel: null, removeLabels: ["wontfix"] });
+
+    const lateClosed = computeTriageLabelPlan(
+      {
+        action: "closed",
+        issueNumber: 5,
+        repo: "GFMFA/gfmfa",
+        eventState: "closed",
+        addedLabel: "",
+        eventLabels: new Set(["ready-for-agent"]),
+      },
+      {
+        state: "open",
+        labels: new Set(["wontfix"]),
+      },
+    );
+    assert.deepEqual(lateClosed, { addLabel: null, removeLabels: [] });
   });
 
-  it("ignores stale out-of-order labeled events instead of undoing wontfix", () => {
-    const plan = computeTriageLabelPlan(
+  it("ignores stale out-of-order labeled events on open and closed issues", () => {
+    const openPlan = computeTriageLabelPlan(
       {
         action: "labeled",
         issueNumber: 4,
@@ -72,6 +88,22 @@ describe("triage-labels", () => {
         labels: new Set(["wontfix"]),
       },
     );
-    assert.deepEqual(plan, { addLabel: null, removeLabels: [] });
+    assert.deepEqual(openPlan, { addLabel: null, removeLabels: [] });
+
+    const closedPlan = computeTriageLabelPlan(
+      {
+        action: "labeled",
+        issueNumber: 6,
+        repo: "GFMFA/gfmfa",
+        eventState: "open",
+        addedLabel: "ready-for-agent",
+        eventLabels: new Set(["ready-for-agent"]),
+      },
+      {
+        state: "closed",
+        labels: new Set(["needs-triage"]),
+      },
+    );
+    assert.deepEqual(closedPlan, { addLabel: null, removeLabels: [] });
   });
 });

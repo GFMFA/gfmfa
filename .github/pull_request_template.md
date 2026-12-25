@@ -2,12 +2,11 @@
 
 ## Summary
 
-<!-- Smallest diagram, diff-sketch, or tree that makes the key point clear -->
+<!-- Smallest visual, Mermaid diagram, diff-sketch, or tree that makes the key point clear -->
 
 ## Evidence
 
-- **Before:** <!-- screenshot, output, or failing test run -->
-  **After:** <!-- screenshot, output, or passing test run -->
+<!-- Proof matched to the change: inline images/video (e.g. ![Before](./before.png) ![After](./after.png) with gh pr create --body-file ... --attach ./before.png --attach ./after.png), comparison table, or test/command output -->
 
 ## Merge Danger
 

@@ -187,10 +187,10 @@ export async function runTests(repoRoot: string): Promise<void> {
   }
 }
 
-type Baseline = "all" | "local" | string[];
+type Baseline = "all" | "local" | "structural" | string[];
 
 function impacted(root: string, baseline: Baseline) {
-  if (baseline === "all") return;
+  if (baseline === "all" || baseline === "structural") return;
   const commands =
     baseline === "local"
       ? [
@@ -245,12 +245,14 @@ export async function runVerify(repoRoot: string, baseline: Baseline = "local"):
       })),
   ];
 
-  const allFailures = await runTasksConcurrently([
-    ...staticTasks,
-    ...discoverTestTasks(repoRoot).filter(
-      (task) => !scope || (task.project && scope.has(task.project)),
-    ),
-  ]);
+  const behavioralTasks =
+    baseline === "structural"
+      ? []
+      : discoverTestTasks(repoRoot).filter(
+          (task) => !scope || (task.project && scope.has(task.project)),
+        );
+
+  const allFailures = await runTasksConcurrently([...staticTasks, ...behavioralTasks]);
   if (allFailures.length > 0) {
     throw new RepoError(allFailures.join("\n\n"));
   }

@@ -82,13 +82,13 @@ describe("verify project discovery and pre-push", () => {
     }
   });
 
-  it("checks every remote branch target before verification, ignoring tags and deletions", async () => {
+  it("allows any valid pushed branch name such as prototype/* without blocking verification", async () => {
     const dir = initTempRepo("gfmfa-target-");
     try {
       const head = gitText(["rev-parse", "HEAD"], { cwd: dir }).stdout.trim();
       const zero = "0".repeat(40);
       const updates = [
-        `refs/heads/local ${head} refs/heads/fix/api-v2 ${zero}`,
+        `refs/heads/local ${head} refs/heads/prototype/new-layout ${zero}`,
         `HEAD ${head} refs/tags/v1 ${zero}`,
         `(delete) ${zero} refs/heads/legacy ${head}`,
       ].join("\n");
@@ -96,15 +96,6 @@ describe("verify project discovery and pre-push", () => {
       const verify = async () => {
         verified += 1;
       };
-      await assert.rejects(
-        runPrePush(dir, `${updates}\nHEAD ${head} refs/heads/bad-name ${head}`, verify),
-        /bad-name.*<type>\/<topic>/,
-      );
-      await assert.rejects(
-        runPrePush(dir, `HEAD ${head} refs/heads/fix/api\u00a0 ${zero}\r\n`, verify),
-        /fix\/api\u00a0.*<type>\/<topic>/,
-      );
-      assert.equal(verified, 0);
       await runPrePush(dir, updates, verify);
       assert.equal(verified, 1);
     } finally {
@@ -191,6 +182,7 @@ it("scopes local verification to staged and untracked projects but checks all on
     assert.match(output, /projects\/two failed/);
     assert.doesNotMatch(output, /projects\/three failed/);
     assert.match(verify("--all"), /projects\/three failed/);
+    assert.doesNotMatch(verify("--structural"), /projects\/(one|two|three) failed/);
     writeFileSync(join(dir, "shared"), "x");
     assert.match(verify(), /projects\/three failed/);
   } finally {

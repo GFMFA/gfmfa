@@ -1,7 +1,6 @@
 name: Bug report
 description: Report behavior that diverges from its intended contract.
 type: Bug
-labels: ["needs-triage"]
 body:
   - type: dropdown
     id: scope

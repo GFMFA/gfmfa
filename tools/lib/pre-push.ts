@@ -1,9 +1,7 @@
 import { readFileSync } from "node:fs";
-import { checkBranchName } from "./commit-msg.ts";
 import { gitText, RepoError } from "./git.ts";
 import { runVerify } from "./verify.ts";
 
-const HEADS_PREFIX = "refs/heads/";
 const ZERO_SHA = "0000000000000000000000000000000000000000";
 
 export interface PushUpdate {
@@ -74,14 +72,9 @@ export async function runPrePush(
     return 0;
   }
   const bases: string[] = [];
-  for (const { localSha, remoteRef, remoteSha } of updates) {
+  for (const { localSha, remoteSha } of updates) {
     if (localSha === ZERO_SHA) continue;
     bases.push(remoteSha);
-    if (!remoteRef.startsWith(HEADS_PREFIX)) continue;
-    const branch = remoteRef.slice(HEADS_PREFIX.length);
-    if (branch === "main") continue;
-    const problems = checkBranchName(branch);
-    if (problems.length) throw new RepoError(problems.join("\n"));
   }
   checkCleanWorkingTree(repoRoot);
   await verifyFn(
