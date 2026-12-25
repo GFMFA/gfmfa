@@ -90,6 +90,41 @@ type Step = {
   "continue-on-error"?: boolean;
 };
 
+test("release checks require typecheck, Portal tests, browser journeys and build", () => {
+  const github = { event_name: "workflow_dispatch", ref: "refs/heads/main" };
+  for (const [job, commands] of [
+    [
+      verify,
+      [
+        "pnpm exec tsc --noEmit -p projects/portal/tsconfig.json",
+        "pnpm --dir projects/portal test",
+      ],
+    ],
+    [
+      browser,
+      ["pnpm --dir projects/portal run browser", "pnpm --dir projects/portal exec cf build"],
+    ],
+  ] as const) {
+    assert.ok(!job["continue-on-error"]);
+    for (const command of commands) {
+      const step = job.steps.find((step: Step) => step.run === command);
+      assert.ok(step, command);
+      assert.ok(enabled(step.if, { github }, true), command);
+      assert.ok(!step["continue-on-error"], command);
+    }
+  }
+});
+
+test("deployment checks the exact main ref before exposing production secrets", () => {
+  const github = { event_name: "workflow_dispatch", ref: "refs/heads/Main" };
+  const [guard] = deploy.steps;
+  assert.equal(guard.run, 'test "$GITHUB_REF" = "refs/heads/main"');
+  assert.equal(guard["working-directory"], ".");
+  assert.ok(enabled(guard.if, { github }, true));
+  assert.ok(!guard["continue-on-error"]);
+  assert.doesNotMatch(JSON.stringify([deploy.env, guard]), /secrets\./);
+});
+
 test("deployment masks the prepared hostname, gates the build and cleans up on failure", () => {
   const steps: Step[] = deploy.steps;
   function step(pattern: RegExp) {
@@ -110,6 +145,7 @@ test("deployment masks the prepared hostname, gates the build and cleans up on f
     assert.ok(!current["continue-on-error"]);
   }
   assert.ok(setup.position < build.position && build.position < migrate.position);
+  assert.equal(migrate.env?.PORTAL_DB, `\${{ secrets.PORTAL_DB }}`);
   assert.ok(migrate.position <= publish.position && publish.position < cleanup.position);
   for (const key of ["PORTAL_CONFIG", "PORTAL_SETTINGS"]) {
     assert.equal(setup.env?.[key], `\${{ secrets.${key} }}`);
