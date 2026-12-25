@@ -40,6 +40,11 @@ describe("pr validation", () => {
       "Closes #12 `<!--`\nRefs #13 --> note",
     );
     assert.deepEqual(checkPrBody(inlineCodeCommentHeader), []);
+    const inlineCommentWithFenceHeader = VALID_BODY.replace(
+      "Closes #12",
+      "Closes #12 <!--\n```\n-->",
+    );
+    assert.deepEqual(checkPrBody(inlineCommentWithFenceHeader), []);
     assert.ok(
       checkPrBody(VALID_BODY.replace("Closes #12", "`<!--`\n\nCloses #3 and #4")).includes(
         'header line "Closes #3 and #4" must reference one issue',

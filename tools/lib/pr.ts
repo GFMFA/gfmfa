@@ -1,75 +1,21 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { toString as headingText } from "mdast-util-to-string";
-import { SKIP, visit } from "unist-util-visit";
+import { type DefaultTreeAdapterTypes, parseFragment } from "parse5";
 import { checkTitle } from "./commit-msg.ts";
 import { ghJson, isRecord, loadGithubEventPayload, RepoError } from "./git.ts";
-import { type MarkdownVisitor, parseMarkdown, visitMarkdown } from "./markdown.ts";
+import { type HeadingNode, headingText, type MarkdownNode, markdownDocument } from "./markdown.ts";
 
 const MD_ISSUE_LINK_RE =
   /\[[^\]]+\]\((https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[0-9]+)(?:#[^\s)]+)?\)/g;
 const ISSUE_REF_RE =
   /(?:^|[^/A-Za-z0-9_])(https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[0-9]+|(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#[0-9]+)/;
-const UNESCAPED_COMMENT_OPEN_RE = /(?<!\\)(?:\\\\)*<!--/;
+const EVIDENCE_SCAFFOLD_LABELS = new Set(["Before:", "After:"]);
+const EVIDENCE_SCAFFOLD_HEADINGS = new Set(["before", "after"]);
+const MERGE_DANGER_LABELS = ["Door:", "Blast Radius:"] as const;
 const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const HTML_HEADERS = ["Accept: application/vnd.github.html+json"] as const;
 
 export interface PrCommandDeps {
   ghJsonFn?: (args: readonly string[], headers?: readonly string[]) => unknown;
-}
-
-function collectHtmlCommentSpans(
-  header: string,
-  nodeStart: number,
-  value: string,
-  cursor: number,
-  spans: Array<[number, number]>,
-): number {
-  let nextCursor = cursor;
-  let idx = value.indexOf("<!--");
-  while (idx !== -1) {
-    const absStart = nodeStart + idx;
-    if (absStart >= nextCursor) {
-      const close = header.indexOf("-->", absStart + 4);
-      const absEnd = close === -1 ? header.length : close + 3;
-      spans.push([absStart, absEnd]);
-      nextCursor = absEnd;
-      idx = value.indexOf("<!--", absEnd - nodeStart);
-    } else {
-      idx = value.indexOf("<!--", idx + 4);
-    }
-  }
-  return nextCursor;
-}
-
-function stripHtmlComments(header: string): string {
-  const spans: Array<[number, number]> = [];
-  let cursor = 0;
-  visit(parseMarkdown(header), (node) => {
-    const start = node.position?.start.offset;
-    const end = node.position?.end.offset;
-    if (start === undefined || end === undefined || end <= cursor) return;
-    if (node.type === "html") {
-      cursor = collectHtmlCommentSpans(header, start, node.value, cursor, spans);
-      return;
-    }
-    if (node.type !== "text" || !node.value.includes("<!--")) return;
-    const match = UNESCAPED_COMMENT_OPEN_RE.exec(header.slice(start, end));
-    if (!match) return;
-    const absStart = start + match.index + match[0].length - 4;
-    if (absStart < cursor) return;
-    const close = header.indexOf("-->", absStart + 4);
-    const absEnd = close === -1 ? header.length : close + 3;
-    spans.push([absStart, absEnd]);
-    cursor = absEnd;
-  });
-  if (spans.length === 0) return header;
-  let out = "";
-  let pos = 0;
-  for (const [s, e] of spans) {
-    out += header.slice(pos, s) + header.slice(s, e).replace(/[^\n]/g, "");
-    pos = e;
-  }
-  return out + header.slice(pos);
 }
 
 function countIssueRefs(line: string): number {
@@ -84,189 +30,205 @@ function countIssueRefs(line: string): number {
   return count;
 }
 
-const EVIDENCE_SCAFFOLD = new Set(["**Before:**", "**After:**"]);
-const EVIDENCE_SCAFFOLD_HEADINGS = new Set(["before", "after"]);
-const DANGER_LABELS = ["**Door:**", "**Blast Radius:**"];
+function isSection(node: MarkdownNode): node is HeadingNode {
+  return node.type === "heading" && node.depth === 2 && node.position?.start.column === 1;
+}
 
-const SECTION_LABELS = new Map([
-  ["## Summary", []],
-  ["## Evidence", []],
-  ["## Merge Danger", DANGER_LABELS],
-]);
+function unclosedRawTextTag(html: string): RegExp | null {
+  let pending: RegExp | null = null;
+  const fragment = parseFragment(html, { sourceCodeLocationInfo: true });
+  const stack = [...fragment.childNodes];
+  for (const node of stack) {
+    if (!("tagName" in node)) continue;
+    if (
+      (node.tagName === "script" || node.tagName === "style") &&
+      !node.sourceCodeLocation?.endTag
+    ) {
+      pending = node.tagName === "script" ? /<\/script\s*>/i : /<\/style\s*>/i;
+    }
+    stack.push(...node.childNodes);
+  }
+  return pending;
+}
 
-type MarkdownNode = Parameters<MarkdownVisitor>[0];
+function visibleSectionNodes(nodes: readonly MarkdownNode[]): MarkdownNode[] {
+  const visible: MarkdownNode[] = [];
+  let hiddenUntil: RegExp | null = null;
+  for (const node of nodes) {
+    if (hiddenUntil) {
+      if (node.type === "html" && hiddenUntil.test(node.value)) {
+        const rest: string = node.value.replace(
+          new RegExp(`^[\\s\\S]*?${hiddenUntil.source}`, "i"),
+          "",
+        );
+        hiddenUntil = rest ? unclosedRawTextTag(rest) : null;
+        if (rest && parseFragment(rest).childNodes.some(htmlContent)) {
+          visible.push({ ...node, value: rest });
+        }
+      }
+      continue;
+    }
+    if (node.type === "html") {
+      hiddenUntil = unclosedRawTextTag(node.value);
+    }
+    visible.push(node);
+  }
+  return visible;
+}
+
+function sliceSection(nodes: readonly MarkdownNode[], index: number): MarkdownNode[] {
+  const heading = nodes[index];
+  const end = nodes.findIndex((node, i) => i > index && isSection(node));
+  return visibleSectionNodes(
+    nodes
+      .slice(index + 1, end < 0 ? undefined : end)
+      .filter((node) => (node.position?.start.line ?? 0) > (heading.position?.end.line ?? 0)),
+  );
+}
 
 function hasText(value: string): boolean {
   return /[^\s\u200B]/.test(value);
 }
 
 function hasContent(node: MarkdownNode): boolean {
-  if (node.type === "image") {
-    return hasText(node.url);
+  switch (node.type) {
+    case "text":
+    case "inlineCode":
+    case "code":
+      return hasText(node.value);
+    case "image":
+      return hasText(node.url);
+    case "imageReference":
+      return hasText(node.identifier);
+    case "html":
+      return parseFragment(node.value).childNodes.some(htmlContent);
+    default:
+      return false;
   }
-  if (node.type === "imageReference") {
-    return hasText(node.identifier);
-  }
-  return (
-    (node.type === "text" || node.type === "code" || node.type === "inlineCode") &&
-    hasText(node.value)
-  );
 }
 
-interface Field {
-  label: string;
-  endLine: number;
-  filled: boolean;
-}
-
-interface Section {
-  name: string;
-  line: number;
-  labels: string[];
-  filled: boolean;
-  fields: Field[];
-}
-
-function isEvidenceScaffoldNode(
-  node: MarkdownNode,
-  parent: MarkdownNode | undefined,
-  source: string,
-): boolean {
-  if (
-    node.type === "strong" &&
-    EVIDENCE_SCAFFOLD.has(source.slice(node.position?.start.offset, node.position?.end.offset))
-  ) {
-    return true;
+function htmlContent(node: DefaultTreeAdapterTypes.ChildNode): boolean {
+  if ("value" in node) return hasText(node.value);
+  if (!("tagName" in node)) return false;
+  if (node.tagName === "script" || node.tagName === "style") return false;
+  if (node.tagName === "img" || node.tagName === "video" || node.tagName === "source") {
+    if (node.attrs.some((attr) => attr.name === "src" && hasText(attr.value))) return true;
   }
-  if (
-    node.type === "heading" &&
-    EVIDENCE_SCAFFOLD_HEADINGS.has(headingText(node, { includeHtml: false }).trim().toLowerCase())
-  ) {
-    return true;
-  }
-  return node.type === "tableRow" && parent?.type === "table" && parent.children[0] === node;
+  return node.childNodes.some(htmlContent);
 }
 
-function readSections(source: string) {
-  const sections = new Map<string, Section>();
-  const duplicates = new Set<string>();
-  function startSection(heading: string, line: number) {
-    const labels = SECTION_LABELS.get(heading);
-    if (!labels) return;
-    if (sections.has(heading)) {
-      duplicates.add(heading);
-      return;
+function fields(nodes: Iterable<MarkdownNode>, labels: readonly string[]) {
+  const result: { label: string; filled: boolean }[] = [];
+  let labelText: MarkdownNode | undefined;
+  let fieldLine = -1;
+  for (const node of nodes) {
+    if (node === labelText) continue;
+    if (node.type === "strong" && node.children.length === 1) {
+      const child = node.children[0];
+      if (child.type === "text" && labels.includes(child.value)) {
+        labelText = child;
+        fieldLine = node.position?.end.line ?? -1;
+        result.push({ label: child.value, filled: false });
+        continue;
+      }
     }
-    const section: Section = { name: heading, line, labels, filled: false, fields: [] };
-    sections.set(heading, section);
-    return section;
-  }
-
-  let section: Section | undefined;
-  let field: Field | undefined;
-
-  function markContent(line: number) {
-    if (!section) return;
-    section.filled = true;
-    if (field && line <= field.endLine) field.filled = true;
-  }
-
-  let midLineParagraph: MarkdownNode | undefined;
-
-  function fieldLabel(node: MarkdownNode, parent: MarkdownNode | undefined) {
-    if (parent?.type !== "paragraph") return;
-    const startsLine = midLineParagraph !== parent;
-    if (node.type === "text" && !/[^ \t]/.test(node.value)) return;
-    const endsLine =
-      node.type === "break" || (node.type === "text" && /\n[ \t]*$/.test(node.value));
-    midLineParagraph = endsLine ? undefined : parent;
-    if (startsLine && node.type === "strong") {
-      return source.slice(node.position?.start.offset, node.position?.end.offset);
+    const current = result.at(-1);
+    if (current && (node.position?.start.line ?? -1) === fieldLine && hasContent(node)) {
+      current.filled = true;
     }
   }
+  return result;
+}
 
-  visitMarkdown(
-    source,
-    (node, _, parent) => {
-      if (!node.position) return;
-      const line = node.position.start.line;
-      if (node.type === "heading") field = undefined;
-      if (node.type === "heading" && node.depth === 2 && parent?.type === "root") {
-        section = startSection(`## ${headingText(node, { includeHtml: false }).trim()}`, line);
-        return SKIP;
+function collectSubtreeNodes(root: MarkdownNode, out: Set<MarkdownNode>): void {
+  out.add(root);
+  if ("children" in root && root.children) {
+    for (const child of root.children) collectSubtreeNodes(child, out);
+  }
+}
+
+function checkEvidenceSection(nodes: readonly MarkdownNode[]): string[] {
+  const ignored = new Set<MarkdownNode>();
+  for (const node of nodes) {
+    if (node.type === "strong" && node.children.length === 1) {
+      const child = node.children[0];
+      if (child.type === "text" && EVIDENCE_SCAFFOLD_LABELS.has(child.value)) {
+        ignored.add(child);
       }
-      if (!section) return;
-      if (section.name === "## Evidence" && isEvidenceScaffoldNode(node, parent, source)) {
-        return SKIP;
-      }
-      const label = fieldLabel(node, parent);
-      if (label && section.labels.includes(label)) {
-        field = { label, filled: false, endLine: line };
-        section.fields.push(field);
-        return SKIP;
-      }
-      if (hasContent(node)) markContent(line);
-    },
-    {
-      inlineCommentPlaceholders: true,
-      onHtmlText(text, line) {
-        if (hasText(text)) markContent(line);
-      },
-      onHtmlElement(element, line, parent) {
-        if (parent?.type === "paragraph") midLineParagraph = parent;
-        if (
-          (element.tagName === "img" ||
-            element.tagName === "video" ||
-            element.tagName === "source") &&
-          element.attrs.some(({ name, value }) => name === "src" && hasText(value))
-        ) {
-          markContent(line);
-        }
-      },
-    },
-  );
-  return { sections, duplicates };
+    } else if (
+      node.type === "heading" &&
+      EVIDENCE_SCAFFOLD_HEADINGS.has(headingText(node).toLowerCase())
+    ) {
+      collectSubtreeNodes(node, ignored);
+    } else if (node.type === "table" && node.children.length > 0) {
+      const headerRow = node.children[0];
+      if (headerRow) collectSubtreeNodes(headerRow, ignored);
+    }
+  }
+  if (!nodes.some((node) => !ignored.has(node) && hasContent(node))) {
+    return ['"## Evidence" is empty'];
+  }
+  return [];
+}
+
+function checkMergeDangerSection(nodes: readonly MarkdownNode[]): string[] {
+  const entries = fields(nodes, MERGE_DANGER_LABELS);
+  const problems: string[] = [];
+  for (const label of MERGE_DANGER_LABELS) {
+    if (!entries.some((entry) => entry.label === label && entry.filled)) {
+      problems.push(`"## Merge Danger" is missing "**${label}**"`);
+    }
+  }
+  return problems;
 }
 
 export function checkPrBody(body: string): string[] {
-  const source = body.replace(/\r\n?/g, "\n");
-  const { sections, duplicates } = readSections(source);
-  const summary = sections.get("## Summary");
-  const evidence = sections.get("## Evidence");
-  const danger = sections.get("## Merge Danger");
-
-  const problems = Array.from(duplicates, (heading) => `duplicate "${heading}"`);
-  if (!summary) problems.push('missing "## Summary"');
-  if (!evidence) problems.push('missing "## Evidence"');
-  if (!danger) problems.push('missing "## Merge Danger"');
+  const document = markdownDocument(body.replace(/\r\n?/g, "\n"));
+  const { source } = document;
+  const nodes = [...document.nodes];
+  const problems: string[] = [];
+  const headings = nodes.map((node) => (isSection(node) ? headingText(node) : undefined));
+  function requiredHeading(name: string): number {
+    const index = headings.indexOf(name);
+    if (index === -1) problems.push(`missing "## ${name}"`);
+    else if (headings.lastIndexOf(name) !== index) problems.push(`duplicate "## ${name}"`);
+    return index;
+  }
+  const summaryIdx = requiredHeading("Summary");
+  const evidenceIdx = requiredHeading("Evidence");
+  const mergeDangerIdx = requiredHeading("Merge Danger");
   if (
-    summary &&
-    evidence &&
-    danger &&
-    !(summary.line < evidence.line && evidence.line < danger.line)
+    summaryIdx !== -1 &&
+    evidenceIdx !== -1 &&
+    mergeDangerIdx !== -1 &&
+    !(summaryIdx < evidenceIdx && evidenceIdx < mergeDangerIdx)
   ) {
     problems.push('"## Summary", "## Evidence", and "## Merge Danger" are out of order');
   }
-  if (summary) {
-    const header = source
-      .split("\n")
-      .slice(0, summary.line - 1)
-      .join("\n");
-    for (const line of stripHtmlComments(header).split("\n")) {
+
+  if (summaryIdx !== -1) {
+    let header = source.slice(0, nodes[summaryIdx].position?.start.offset);
+    for (const node of nodes.slice(0, summaryIdx).reverse()) {
+      if (node.type !== "html" || !node.position) continue;
+      const { start, end } = node.position;
+      const visible = node.value.replace(/<!--[\s\S]*?(?:--!?>|$)/g, (comment: string) =>
+        comment.replace(/[^\n]/g, ""),
+      );
+      header = header.slice(0, start.offset) + visible + header.slice(end.offset);
+    }
+    for (const line of header.split("\n")) {
       const trimmed = line.trim();
       if (trimmed && countIssueRefs(trimmed) !== 1) {
         problems.push(`header line "${trimmed}" must reference one issue`);
       }
     }
-    if (!summary.filled) problems.push('"## Summary" is empty');
+    if (!sliceSection(nodes, summaryIdx).some(hasContent)) problems.push('"## Summary" is empty');
   }
-  if (evidence && !evidence.filled) problems.push('"## Evidence" is empty');
-  if (danger) {
-    for (const label of DANGER_LABELS) {
-      if (!danger.fields.some((field) => field.label === label && field.filled)) {
-        problems.push(`"## Merge Danger" is missing "${label}"`);
-      }
-    }
+  if (evidenceIdx !== -1) {
+    problems.push(...checkEvidenceSection(sliceSection(nodes, evidenceIdx)));
+  }
+  if (mergeDangerIdx !== -1) {
+    problems.push(...checkMergeDangerSection(sliceSection(nodes, mergeDangerIdx)));
   }
   return problems;
 }
@@ -386,25 +348,32 @@ function checkClosingIssuesTasks(
   return problems;
 }
 
-function parseLocalPrArgs(argv: readonly string[]): {
-  bodyFile: string | null;
+interface PrMetadata {
   title: string | null;
-} {
+  body: string;
+}
+
+function parseLocalPrArgs(argv: readonly string[]): PrMetadata | null {
+  if (!argv.length) return null;
   let bodyFile: string | null = null;
   let title: string | null = null;
-  for (let i = 0; i < argv.length; i++) {
+  for (let i = 0; i < argv.length; i += 2) {
     const arg = argv[i];
     if (arg !== "--body-file" && arg !== "--title") {
       throw new RepoError(`unknown option for pr: ${arg}`, 2);
     }
-    if (i + 1 >= argv.length) {
+    const value = argv[i + 1];
+    if (value === undefined) {
       throw new RepoError("usage: node tools/repo.ts pr --body-file <file> [--title <title>]", 2);
     }
-    const value = argv[++i];
     if (arg === "--body-file") bodyFile = value;
     else title = value;
   }
-  return { bodyFile, title };
+  if (bodyFile === null) throw new RepoError(`${argv[0]} requires --body-file`, 2);
+  if (!existsSync(bodyFile) || !statSync(bodyFile).isFile()) {
+    throw new RepoError("--body-file must point to a readable file", 2);
+  }
+  return { title, body: readFileSync(bodyFile, "utf8").replace(/^\uFEFF/, "") };
 }
 
 function emitProblems(problems: readonly string[], githubActions: boolean): number {
@@ -415,21 +384,10 @@ function emitProblems(problems: readonly string[], githubActions: boolean): numb
   return problems.length > 0 ? 1 : 0;
 }
 
-function checkPrMetadata({ title, body }: { title: string | null; body: string }): string[] {
+function checkPrMetadata({ title, body }: PrMetadata): string[] {
   const problems: string[] = [];
-  if (title !== null) {
-    problems.push(...checkTitle(title).map((p) => `title: ${p}`));
-  }
-  problems.push(...checkPrBody(body));
-  return problems;
-}
-
-function runLocalPrPreflight(bodyFile: string, title: string | null): number {
-  if (!existsSync(bodyFile) || !statSync(bodyFile).isFile()) {
-    throw new RepoError("--body-file must point to a readable file", 2);
-  }
-  const body = readFileSync(bodyFile, "utf8").replace(/^\uFEFF/, "");
-  return emitProblems(checkPrMetadata({ title, body }), false);
+  if (title !== null) problems.push(...checkTitle(title).map((p) => `title: ${p}`));
+  return [...problems, ...checkPrBody(body)];
 }
 
 function readPullRequestEvent(event: Record<string, unknown>): {
@@ -455,11 +413,8 @@ function readPullRequestEvent(event: Record<string, unknown>): {
 }
 
 export function runPr(argv: readonly string[] = [], deps: PrCommandDeps = {}): number {
-  const { bodyFile, title } = parseLocalPrArgs(argv);
-  if (bodyFile !== null) return runLocalPrPreflight(bodyFile, title);
-  if (title !== null) {
-    throw new RepoError("--title requires --body-file", 2);
-  }
+  const local = parseLocalPrArgs(argv);
+  if (local) return emitProblems(checkPrMetadata(local), false);
 
   let event: Record<string, unknown>;
   try {
