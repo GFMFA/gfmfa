@@ -13,11 +13,18 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Comment on an issue**: `gh issue comment <number> --body-file "<file>"` or `--body "..."`.
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`.
 - **Set or remove issue type**: use GitHub's native organization issue types `Bug`, `Feature`, and `Task` with `gh issue create --type <Type> ...` or `gh issue edit <number> --type <Type>`, and clear with `--remove-type`.
+- **Watch CI checks**: `gh run watch --compact --exit-status` or `gh pr checks --watch` to wait for runs without dumping full step logs.
 - **Close**: post the explanation with `gh issue comment <number> --body-file "<file>"` or `--body "..."`, then `gh issue close <number>`. On an already-closed issue, `gh issue close --comment` drops the comment and still exits 0.
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 
 Target `GFMFA/gfmfa` for issues belonging to this repository. In a fork, `gh` can default to either the fork or upstream, so before the first `gh issue create` of a session, check the target with `gh repo view --json nameWithOwner` and pass `--repo GFMFA/gfmfa` when needed.
+
+## Attachments
+
+For look-only images and videos attached to issues or pull requests (`gh` 2.99+):
+
+- **Attach**: pass `--attach <file>` (or `--attach '<file>#<alt text>'` for images) on `gh issue create|edit|comment` and `gh pr create|edit|comment` (up to 50 files per command). When `--body-file` references an attached relative path such as `![before](./before.png)`, `gh` rewrites the reference inline to the uploaded asset URL; unreferenced attachments are appended to the body.
 
 ## Pull requests as a triage surface
 

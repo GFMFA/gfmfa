@@ -39,33 +39,34 @@ function readLabelNames(rawLabels: unknown): Set<string> {
   return names;
 }
 
-function planOpenQueueResolution(liveLabels: Set<string>): TriageLabelPlan {
+function planReopenResolution(eventLabels: Set<string>, liveLabels: Set<string>): TriageLabelPlan {
   const removeLabels: string[] = [];
-  if (liveLabels.has("wontfix")) {
+  if (eventLabels.has("wontfix") && liveLabels.has("wontfix")) {
     removeLabels.push("wontfix");
   }
-  const activeQueue = OPEN_QUEUE_LABELS.filter((lbl) => liveLabels.has(lbl));
-  let addLabel: string | null = null;
-  if (activeQueue.length === 0) {
-    const isWayfinder = [...liveLabels].some((lbl) => lbl.startsWith("wayfinder:"));
-    if (!isWayfinder) {
-      addLabel = "needs-triage";
-    }
-  } else if (activeQueue.length > 1) {
-    for (const lbl of ["needs-info", "ready-for-agent", "ready-for-human"]) {
-      if (liveLabels.has(lbl)) removeLabels.push(lbl);
-    }
-    if (!liveLabels.has("needs-triage")) {
-      addLabel = "needs-triage";
-    }
+  const staleQueue = OPEN_QUEUE_LABELS.filter((lbl) => eventLabels.has(lbl) && liveLabels.has(lbl));
+  if (staleQueue.length > 0) {
+    removeLabels.push(...staleQueue);
   }
-  return { addLabel, removeLabels };
+  return { addLabel: null, removeLabels };
 }
 
 export function computeTriageLabelPlan(
   event: TriageEvent,
   liveIssue: LiveIssueState,
 ): TriageLabelPlan {
+  if (event.action === "labeled" && !liveIssue.labels.has(event.addedLabel)) {
+    return { addLabel: null, removeLabels: [] };
+  }
+  if (event.action === "closed") {
+    if (liveIssue.state !== "closed") {
+      return { addLabel: null, removeLabels: [] };
+    }
+    return {
+      addLabel: null,
+      removeLabels: OPEN_QUEUE_LABELS.filter((lbl) => liveIssue.labels.has(lbl)),
+    };
+  }
   if (liveIssue.state === "closed") {
     return {
       addLabel: null,
@@ -77,9 +78,6 @@ export function computeTriageLabelPlan(
   }
 
   if (event.action === "labeled") {
-    if (!liveIssue.labels.has(event.addedLabel)) {
-      return { addLabel: null, removeLabels: [] };
-    }
     if (event.addedLabel === "wontfix" && event.eventState === "open") {
       return {
         addLabel: null,
@@ -100,7 +98,10 @@ export function computeTriageLabelPlan(
     return { addLabel: null, removeLabels: [] };
   }
 
-  return planOpenQueueResolution(liveIssue.labels);
+  if (event.action === "reopened") {
+    return planReopenResolution(event.eventLabels, liveIssue.labels);
+  }
+  return { addLabel: null, removeLabels: [] };
 }
 
 function loadEventPayload(): TriageEvent {

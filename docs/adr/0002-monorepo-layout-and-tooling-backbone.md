@@ -12,6 +12,6 @@ GFMFA hosts independent projects in multiple languages while repository checks n
 
 ## Consequences
 
-- Local hooks and every workflow that runs the repository CLI need an installed workspace; CI runs `pnpm install --frozen-lockfile`.
+- Commands that import third-party parsers (`verify`, `pr`) need an installed workspace (`pnpm install --frozen-lockfile` in CI); `tools/repo.ts` dynamically imports each subcommand so pure-Node commands (`commit-msg`, `triage-labels`) run without installing workspace packages.
 - Each Node project declares its own direct dependencies. Relative imports stay within `tools/` or one project, and projects share TypeScript packages through explicit `workspace:*` dependencies.
 - Projects without a `package.json` stay outside pnpm and join verification through `projects/<name>/verify.json`.

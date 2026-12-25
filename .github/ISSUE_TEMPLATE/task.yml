@@ -1,7 +1,6 @@
 name: Task
 description: Track bounded engineering work that is neither a bug nor a new feature.
 type: Task
-labels: ["needs-triage"]
 body:
   - type: dropdown
     id: scope
