@@ -19,7 +19,7 @@ Keep a private inventory per environment with resource IDs, owners, and shared d
 
 ### GitHub App
 
-Grant read-only access to repository metadata and contents, and read/write access to discussions, issues, and organization projects. Set the OAuth callback to `ORIGIN/callback` and the webhook URL to `ORIGIN/webhook`. Subscribe to `discussion`, `discussion_comment`, `issues`, and `issue_comment`. Portal uses the OAuth token only in memory during callback to identify the linked GitHub account and never stores user tokens.
+Grant read-only access to repository metadata and contents, and read and write access to discussions, issues, and organization projects. Set the OAuth callback to `ORIGIN/callback` and the webhook URL to `ORIGIN/webhook`. Subscribe to `discussion`, `discussion_comment`, `issues`, and `issue_comment`. Portal uses the OAuth token only in memory during callback to identify the linked GitHub account and never stores user tokens.
 
 ### Google Drive
 

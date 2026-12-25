@@ -7,7 +7,7 @@ How the engineering skills should consume this repo's domain documentation when 
 - **[`GLOSSARY-MAP.md`](../../GLOSSARY-MAP.md)** at the repo root: lists every bounded context and links to its `GLOSSARY.md`. Read each one relevant to the topic.
 - **[`docs/adr/`](../adr/)** and **`projects/<name>/docs/adr/`**: read ADRs that touch the area you are about to work in.
 
-If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill creates a context's `GLOSSARY.md` and registers it in `GLOSSARY-MAP.md` lazily when its first term is resolved, and creates ADRs when decisions actually crystallise.
+If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill creates a context's `GLOSSARY.md` and registers it in `GLOSSARY-MAP.md` lazily when its first term is resolved, and creates ADRs when decisions actually get resolved.
 
 ## File structure
 

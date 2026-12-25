@@ -1,6 +1,6 @@
 # gfmfa
 
-Organization monorepo for GFMFA. TypeScript is the primary language, with support for projects in other languages.
+This repository is GFMFA's organization monorepo. TypeScript is the primary language, and the repository also supports projects in other languages.
 
 ## Structure
 
@@ -21,6 +21,6 @@ pnpm run verify
 
 ## Guides
 
-- [CONTRIBUTING.md](CONTRIBUTING.md) for project layout, verification rules, issues, and pull requests.
-- [CODING_STANDARDS.md](CODING_STANDARDS.md) for engineering and testing principles.
-- [GLOSSARY-MAP.md](GLOSSARY-MAP.md) for domain contexts and canonical terminology.
+- [CONTRIBUTING.md](CONTRIBUTING.md) covers project layout, verification rules, issues, and pull requests.
+- [CODING_STANDARDS.md](CODING_STANDARDS.md) covers engineering and testing principles.
+- [GLOSSARY-MAP.md](GLOSSARY-MAP.md) lists domain contexts and canonical terminology.
