@@ -112,7 +112,7 @@ Schedule downtime because D1 cannot serve queries during export. Use the [D1 exp
 
 ### Routine releases
 
-A push to `main` affecting Portal or its shared inputs automatically runs the [Portal workflow](../../../.github/workflows/portal.yml), validates the candidate and builds it, applies D1 migrations, and deploys the Worker. Production runs share one concurrency group and do not cancel running releases. Pull requests verify changes without deploying. Use **Run workflow** on `main` to retry or release the current revision manually.
+A push to `main` affecting Portal or its shared inputs automatically runs the [Portal workflow](../../../.github/workflows/portal.yml), validates the candidate and builds it, applies D1 migrations, and deploys the Worker. Production runs share one concurrency group: newer releases can replace a pending run but do not cancel a running release. Pull requests verify changes without deploying. Use **Run workflow** on `main` to retry or release the current revision manually. Re-running an older Actions run instead uses its original commit and can redeploy an older revision; use a revert pull request for an intentional rollback.
 
 Before merging changes, run the applicable [sandbox acceptance](#acceptance-evidence) checks. Keep routine schema and Queue changes compatible with the running and candidate revisions, since migrations precede Worker deployment. After a release, inspect the Actions run and verify sign-in and authenticated access on the production Custom Domain as appropriate.
 
