@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { gitText, listWorkspaceEntries } from "../lib/git.ts";
 import {
@@ -24,20 +24,41 @@ describe("text-budget", () => {
     const dir = mkdtempSync(join(tmpdir(), "gfmfa-budget-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     mkdirSync(join(dir, "projects", "portal"), { recursive: true });
-    mkdirSync(join(dir, "tools"));
     writeFileSync(join(dir, "AGENTS.md"), "Root guide");
     writeFileSync(join(dir, "projects/portal/README.md"), "a".repeat(CONTEXT_ENTRY_MAX_BYTES + 1));
     checkTextBudgets(dir, [
       { relPath: "AGENTS.md", isBinary: false },
       { relPath: "projects/portal/README.md", isBinary: false },
     ]);
-    for (const relPath of ["projects/portal/AGENTS.md", "tools\\AGENTS.md"]) {
+  });
+
+  for (const relPath of [
+    "projects/portal/AGENTS.md",
+    "tools\\AGENTS.md",
+    "projects/portal/agents.md",
+    "tools\\Agents.md",
+    "agents.md",
+  ]) {
+    it(`rejects noncanonical guide path ${relPath}`, (t) => {
+      const dir = mkdtempSync(join(tmpdir(), "gfmfa-budget-"));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      mkdirSync(dirname(join(dir, relPath)), { recursive: true });
       writeFileSync(join(dir, relPath), "Short guide");
       assert.throws(
         () => checkTextBudgets(dir, [{ relPath, isBinary: false }]),
-        /AGENTS\.md:1:.*repository root.*projects\/<name>\/README\.md.*docs\//,
+        /AGENTS\.md.*repository root.*projects\/<name>\/README\.md.*docs\//,
       );
-    }
+    });
+  }
+
+  it("rejects binary root AGENTS.md instead of skipping the text budget", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "gfmfa-budget-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, "AGENTS.md"), Buffer.alloc(CONTEXT_ENTRY_MAX_BYTES + 1));
+    assert.throws(
+      () => checkTextBudgets(dir, [{ relPath: "AGENTS.md", isBinary: true }]),
+      /AGENTS\.md:1:.*text/,
+    );
   });
 
   it("rejects oversized AGENTS.md and oversized regular text files while passing valid ones", () => {
