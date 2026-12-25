@@ -11,7 +11,7 @@ Keep a private inventory per environment with resource IDs, owners, and shared d
 | Cloudflare account and DNS | Enable Workers Paid on a zone with full DNS setup. Workers Custom Domains manage TLS certificates per hostname. | Retain shared account and zone resources. Cancel a dedicated subscription only after removing its resources. |
 | Custom Domain | Reserve the hostname from `ORIGIN`. [cloudflare.config.ts](../cloudflare.config.ts) binds it on deploy and disables `workers.dev` and preview URLs. | Remove the Custom Domain binding and confirm its managed DNS record is removed. |
 | Worker and Queue | Choose `PORTAL_WORKER`, create the Queue `<worker>-events`, and confirm the Worker binds as its consumer on deploy. | Remove the Queue consumer, delete the Worker, then delete the Queue. |
-| D1 | Create an empty database and record its ID as `PORTAL_DB`. | Export required backups, then delete the database. |
+| D1 | Create an empty database and record its ID as `PORTAL_DB`. | [Save a SQL backup](#save-a-sql-backup) if retention is required, then delete the database. |
 | Email Sending | Verify a dedicated sending subdomain and choose the sender address. | Remove the sending subdomain and confirmed environment-owned DNS residue while retaining shared mail policy. |
 | GitHub | Create a private organization repository initialized with a commit on the default branch. Install the [GitHub App](#github-app) only on that repository. | Uninstall the App, revoke its keys and secrets, and delete a disposable sandbox repository. Retain production history. |
 | Google Drive | Obtain the [Google Drive grant](#google-drive) and create one dedicated root directory through that OAuth client. | Confirm the root directory and flat Asset files belong to this environment by ID, delete confirmed test objects, revoke the grant, and delete the dedicated OAuth client. |
@@ -104,17 +104,24 @@ Pass one or more targets, such as `pnpm run probe github drive`:
 - **Drive**: verifies multi-chunk resumable upload, `DRIVE_ROOT` parenting, private identifier lookup, and deletion against live Google Drive.
 - **Attachments**: requires `ATTACHMENT_ISSUE` pointing to a sandbox issue whose body contains one private GitHub image. Expect up to 20 minutes while waiting for signed URL expiry before verifying refresh.
 
+## Save a SQL backup
+
+Schedule downtime because D1 cannot serve queries during export. Use the [D1 export API](https://developers.cloudflare.com/api/resources/d1/subresources/database/methods/export/) with a D1 Write token to export the full schema and data. Keep polling until the export completes, then download the SQL file from `signed_url` into an operator-only encrypted directory. Proceed only after the export succeeds, the HTTP download completes successfully, and you verify that the nonempty SQL file restores the expected schema and data in an isolated database.
+
 ## Release to production
 
 1. Record the candidate commit SHA that passed [sandbox acceptance](#acceptance-evidence) and confirm that `verify` passed for that SHA on `main`.
 2. Provision production separately and store secrets `PORTAL_CONFIG`, `PORTAL_SETTINGS`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `PORTAL_DB`, plus variable `PORTAL_WORKER`. Match the two JSON secret layers to [Prepare private configuration](#prepare-private-configuration).
-3. For an initial deployment, verify `PORTAL_DB` is an empty database ready for [migrations/0001_portal.sql](../migrations/0001_portal.sql). For later updates, export a non-empty D1 backup into an operator-only encrypted directory and verify schema and Queue compatibility between the running and candidate revisions:
+3. For an initial deployment, verify `PORTAL_DB` is an empty database ready for [migrations/0001_portal.sql](../migrations/0001_portal.sql). For updates, verify schema and Queue compatibility between the running and candidate revisions. Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `PORTAL_DB` for production in your shell and [save a SQL backup](#save-a-sql-backup).
+
+   Before deploying an update, record the current [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) bookmark with the database ID and candidate SHA in the private inventory. The bookmark identifies a restore point within the plan's retention window, not a SQL backup:
 
 ```powershell
-pnpm exec cf d1 export "$env:PORTAL_DB" --remote --output "$backupSqlPath"
-if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $backupSqlPath) -or (Get-Item -LiteralPath $backupSqlPath).Length -eq 0) {
-  throw "D1 backup failed or is empty"
-}
+$result = pnpm exec cf d1 time-travel get-bookmark "$env:PORTAL_DB"
+if ($LASTEXITCODE -ne 0) { throw "D1 bookmark lookup failed" }
+$bookmark = ($result | ConvertFrom-Json -ErrorAction Stop).bookmark
+if ([string]::IsNullOrWhiteSpace($bookmark)) { throw "Missing D1 bookmark" }
+$bookmark
 ```
 
 4. Pause merges and confirm that the tip of `main` still matches the accepted SHA. Check for pending or active deployments. If the SHA differs or another deployment is in progress, stop.
@@ -123,7 +130,16 @@ if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $backupSqlPath) -or (Get-It
 
 ## Roll back a release
 
-Pause releases and inspect the deployed revision against applied D1 migrations, [src/confirmations.ts](../src/confirmations.ts), and [src/storage.ts](../src/storage.ts). Prepare a revert compatible with the live D1 schema and Queue, merge it into `main`, then follow [Release to production](#release-to-production) for the new SHA. Because restoring D1 cannot undo external GitHub or Drive writes, account for external changes since the backup before restoring D1.
+Pause releases and inspect the deployed revision against applied D1 migrations, [src/confirmations.ts](../src/confirmations.ts), and [src/storage.ts](../src/storage.ts). Prepare a revert compatible with the live D1 schema and Queue, merge it into `main`, then follow [Release to production](#release-to-production) for the new SHA.
+
+Restore D1 only if the data itself needs recovery. A restore overwrites the database in place. Stop writes, account for later D1 changes and GitHub or Drive writes that D1 cannot undo, and verify the target schema works with the Worker and Queue. Match `PORTAL_DB` to the production database ID and set `$bookmark` to the affected release's pre-deployment bookmark, not the revert's. Within the retention window, run:
+
+```powershell
+pnpm exec cf d1 time-travel restore "$env:PORTAL_DB" --bookmark "$bookmark"
+if ($LASTEXITCODE -ne 0) { throw "D1 restore failed" }
+```
+
+Verify the restored data and reconcile external writes before resuming writes to D1.
 
 ## Investigate a Contribution
 
