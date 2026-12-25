@@ -32,7 +32,10 @@ async function start(page: Page, captureLogin = false) {
   if (captureLogin && process.env.PORTAL_TEST_OUTPUT) {
     await page.setViewportSize({ width: 1280, height: 844 });
     await page.getByLabel("Email", { exact: true }).waitFor();
-    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/login-1280.png` });
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/login-1280.png`,
+      animations: "disabled",
+    });
   }
   return sendCode(page);
 }
@@ -166,17 +169,26 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
     const nav = await page.getByRole("navigation").boundingBox();
     expect((nav?.y ?? 0) > 600).toBe(width < 700);
     if (process.env.PORTAL_TEST_OUTPUT) {
-      await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/discussions-${width}.png` });
+      await page.screenshot({
+        path: `${process.env.PORTAL_TEST_OUTPUT}/discussions-${width}.png`,
+        animations: "disabled",
+      });
     }
   }
   await page.setViewportSize({ width: 1280, height: 844 });
   if (process.env.PORTAL_TEST_OUTPUT) {
-    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/discussions-1280.png` });
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/discussions-1280.png`,
+      animations: "disabled",
+    });
   }
   await page.getByText("Planning our winter exhibition").click();
   await expect(page.locator('a[href^="/attachments/"]')).toHaveCount(3);
   if (process.env.PORTAL_TEST_OUTPUT) {
-    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/thread-detail-1280.png` });
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/thread-detail-1280.png`,
+      animations: "disabled",
+    });
   }
   expect(
     await page
@@ -196,6 +208,7 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
     await page.screenshot({
       path: `${process.env.PORTAL_TEST_OUTPUT}/new-issue-1280.png`,
       fullPage: true,
+      animations: "disabled",
     });
   }
 
@@ -226,11 +239,27 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
   await expect(page.locator(".thread-bar")).toContainText("Alex");
   await expect(page.locator(".prose")).toContainText("discussions/12");
   await expect(page.locator(".prose")).toContainText("scene.mp4");
+  await expect(page.locator("video")).toHaveCount(1);
+  const redundantMediaProbes: string[] = [];
+  const trackMediaProbes = (request: {
+    url: () => string;
+    headers: () => Record<string, string>;
+  }) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith("/assets/") && request.headers().range === "bytes=0-0") {
+      redundantMediaProbes.push(pathname);
+    }
+  };
+  page.on("request", trackMediaProbes);
   await page.getByRole("button", { name: "Assignee", exact: true }).click();
   await expect(page.locator(".inline-panel")).toBeVisible();
+  await expect(page.locator("video")).toHaveCount(1);
+  expect(redundantMediaProbes).toEqual([]);
+  page.off("request", trackMediaProbes);
   if (process.env.PORTAL_TEST_OUTPUT) {
     await page.screenshot({
       path: `${process.env.PORTAL_TEST_OUTPUT}/issue-assignee-open-1280.png`,
+      animations: "disabled",
     });
   }
   await page.locator(".inline-panel").getByRole("checkbox", { name: "Alex" }).uncheck();
@@ -271,7 +300,10 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
   expect(redundantFetches).toEqual([]);
   page.off("request", trackFetches);
   if (process.env.PORTAL_TEST_OUTPUT) {
-    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/library-assets-1280.png` });
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/library-assets-1280.png`,
+      animations: "disabled",
+    });
   }
 
   await page.getByLabel("Catalog to folder").selectOption({ label: "Studio" });
@@ -285,13 +317,17 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
   expect(redundantFetches).toEqual([]);
   page.off("request", trackFetches);
   if (process.env.PORTAL_TEST_OUTPUT) {
-    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/library-folder-1280.png` });
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/library-folder-1280.png`,
+      animations: "disabled",
+    });
   }
   await page.locator(".folder-header").getByRole("button", { name: "Rename" }).click();
   await expect(page.locator(".library-main .inline-panel")).toBeVisible();
   if (process.env.PORTAL_TEST_OUTPUT) {
     await page.screenshot({
       path: `${process.env.PORTAL_TEST_OUTPUT}/library-folder-rename-1280.png`,
+      animations: "disabled",
     });
   }
   await page.locator(".library-main .inline-panel").getByRole("button", { name: "Cancel" }).click();
@@ -301,7 +337,10 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
   await page.getByRole("button", { name: /^Trash/ }).click();
   await expect(page.getByRole("button", { name: "Empty from trash" })).toBeVisible();
   if (process.env.PORTAL_TEST_OUTPUT) {
-    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/library-trash-1280.png` });
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/library-trash-1280.png`,
+      animations: "disabled",
+    });
   }
   page.once("dialog", (d) => d.accept());
   await page.getByRole("button", { name: "Empty from trash" }).click();
@@ -322,20 +361,29 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
   await page.getByRole("navigation").getByText("Boards").click();
   await expect(page.getByRole("heading", { name: "Boards" })).toBeVisible();
   if (process.env.PORTAL_TEST_OUTPUT) {
-    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/boards-1280.png` });
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/boards-1280.png`,
+      animations: "disabled",
+    });
   }
 
   await page.getByRole("navigation").getByText("Members").click();
   await expect(page.getByText("Alex Example", { exact: false })).toBeVisible();
   await expect(page.getByText("Manage", { exact: true })).toHaveCount(0);
   if (process.env.PORTAL_TEST_OUTPUT) {
-    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/members-1280.png` });
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/members-1280.png`,
+      animations: "disabled",
+    });
   }
 
   await page.getByRole("button", { name: /Alex/ }).click();
   await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
   if (process.env.PORTAL_TEST_OUTPUT) {
-    await page.screenshot({ path: `${process.env.PORTAL_TEST_OUTPUT}/settings-1280.png` });
+    await page.screenshot({
+      path: `${process.env.PORTAL_TEST_OUTPUT}/settings-1280.png`,
+      animations: "disabled",
+    });
   }
 
   // Interrupted physical purge leaves an Asset in `purging` state: AssetsView must render
@@ -362,6 +410,7 @@ test("admission, responsive navigation, resilient templates, and three-layer lib
   if (process.env.PORTAL_TEST_OUTPUT) {
     await page.screenshot({
       path: `${process.env.PORTAL_TEST_OUTPUT}/library-assets-purging-1280.png`,
+      animations: "disabled",
     });
   }
 });
@@ -467,6 +516,7 @@ test("members admin panels handle group chips, active invites, mobile layout, an
     await page.screenshot({
       path: `${process.env.PORTAL_TEST_OUTPUT}/members-expanded-1280.png`,
       fullPage: true,
+      animations: "disabled",
     });
   }
 
@@ -476,6 +526,7 @@ test("members admin panels handle group chips, active invites, mobile layout, an
     await page.screenshot({
       path: `${process.env.PORTAL_TEST_OUTPUT}/members-expanded-390.png`,
       fullPage: true,
+      animations: "disabled",
     });
   }
   await page.setViewportSize({ width: 1280, height: 844 });

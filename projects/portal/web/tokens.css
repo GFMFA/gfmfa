@@ -281,6 +281,13 @@ details[open] > summary {
   animation: spin 1.2s linear infinite;
 }
 
+.spin-inline {
+  display: inline-block;
+  flex: none;
+  color: var(--accent);
+  animation: spin 1.2s linear infinite;
+}
+
 @keyframes spin {
   to {
     transform: rotate(360deg);

@@ -399,6 +399,22 @@ dialog::backdrop {
   border: 1px solid var(--line);
 }
 
+.media-placeholder-pdf {
+  width: min(100%, 720px);
+  height: 50vh;
+  aspect-ratio: auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+}
+
+.media-placeholder-audio {
+  width: min(100%, 300px);
+  height: 54px;
+  aspect-ratio: auto;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+}
+
 .preview iframe {
   width: min(100%, 720px);
   height: 50vh;
@@ -430,9 +446,26 @@ dialog::backdrop {
 }
 
 .sk-heading {
-  height: 34px;
+  height: 36px;
   width: 180px;
-  margin-bottom: 24px;
+}
+
+.sk-subheading {
+  height: 22px;
+  width: 140px;
+  margin: 24px 0 12px;
+}
+
+.sk-control {
+  height: 38px;
+  border-radius: var(--radius-sm);
+}
+
+.sk-segmented {
+  height: 38px;
+  width: 240px;
+  border-radius: 8px;
+  margin-bottom: 16px;
 }
 
 .sk-row {

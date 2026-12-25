@@ -1,5 +1,5 @@
 import { ArrowLeft, Check, MessageSquare, Plus, Search } from "lucide-react";
-import { useEffect, useState } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
 import Markdown from "react-markdown";
 import { nativeMentions } from "../src/codec.ts";
 import type { Form as Template, TemplateDiagnostic } from "../src/forms.ts";
@@ -85,8 +85,9 @@ export function Threads({
 }) {
   const people = useData<Directory>("/members");
   const options = useData<Options>("/options");
-  if (!people || !options)
-    return <Skeleton variant={detail && detail !== "new" ? "detail" : "list"} />;
+  if (!people || !options) {
+    return <Skeleton variant={detail === "new" ? "form" : detail ? "detail" : "threads"} />;
+  }
   if (detail === "new") {
     return <New kind={kind} source={source} people={people} options={options} />;
   }
@@ -298,7 +299,7 @@ function New({
     return !options.blank && options.forms.length ? options.forms[0].file : "";
   });
   const original = useData<Thread>(source ? `/discussions/${source}` : "/me");
-  if (source && !original) return <Skeleton variant="detail" />;
+  if (source && !original) return <Skeleton variant="form" />;
   const ref = source ? (original?.url ?? "") : "";
   const form = options.forms.find((candidate) => candidate.file === file);
   const first = form?.fields.findIndex((f) => ["input", "textarea"].includes(f.kind));
@@ -475,6 +476,54 @@ function New({
   );
 }
 
+type BodyMediaContext = {
+  path: string;
+  contributionId: string;
+  writableFolders: FolderItem[];
+  attachments: Map<string, number>;
+};
+
+const BodyContext = createContext<BodyMediaContext | null>(null);
+
+function renderMediaLink(ctx: BodyMediaContext | null, src: string, name: string) {
+  if (!ctx) return null;
+  const prefix = `${location.origin}/assets/`;
+  if (src.startsWith(prefix)) {
+    const assetId = src.slice(prefix.length).split(/[?#]/, 1)[0];
+    return <Media src={src} name={name} assetId={assetId} writableFolders={ctx.writableFolders} />;
+  }
+  if (src.startsWith("https://github.com/user-attachments/")) {
+    if (!ctx.attachments.has(src)) ctx.attachments.set(src, ctx.attachments.size);
+    return (
+      <Media
+        src={`/attachments${ctx.path}/${ctx.contributionId}/${ctx.attachments.get(src)}`}
+        name={name}
+      />
+    );
+  }
+  return null;
+}
+
+// Keep Markdown element renderers module-scoped so thread UI state changes do not remount <Media>.
+function MarkdownImg({ src, alt }: { src?: string; alt?: string }) {
+  const ctx = useContext(BodyContext);
+  if (typeof src !== "string") return null;
+  return renderMediaLink(ctx, src, alt ?? "") ?? <a href={src}>{alt}</a>;
+}
+
+function MarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
+  const ctx = useContext(BodyContext);
+  return (
+    renderMediaLink(ctx, href ?? "", String(children)) ?? (
+      <a href={href} rel="noreferrer">
+        {children}
+      </a>
+    )
+  );
+}
+
+const markdownComponents = { img: MarkdownImg, a: MarkdownLink };
+
 function Body({
   contribution,
   path,
@@ -487,37 +536,14 @@ function Body({
   writableFolders: FolderItem[];
 }) {
   const attachments = new Map<string, number>();
-  const prefix = `${location.origin}/assets/`;
-  const media = (src: string, name: string) => {
-    if (src.startsWith(prefix)) {
-      const assetId = src.slice(prefix.length).split(/[?#]/, 1)[0];
-      return <Media src={src} name={name} assetId={assetId} writableFolders={writableFolders} />;
-    }
-    if (src.startsWith("https://github.com/user-attachments/")) {
-      if (!attachments.has(src)) attachments.set(src, attachments.size);
-      return (
-        <Media src={`/attachments${path}/${contribution.id}/${attachments.get(src)}`} name={name} />
-      );
-    }
-    return null;
-  };
   const { body } = nativeMentions(contribution.body, people.members);
   return (
     <div className="prose">
-      <Markdown
-        components={{
-          img: ({ src, alt }) =>
-            typeof src === "string" ? (media(src, alt ?? "") ?? <a href={src}>{alt}</a>) : null,
-          a: ({ href, children }) =>
-            media(href ?? "", String(children)) ?? (
-              <a href={href} rel="noreferrer">
-                {children}
-              </a>
-            ),
-        }}
+      <BodyContext.Provider
+        value={{ path, contributionId: contribution.id, writableFolders, attachments }}
       >
-        {body}
-      </Markdown>
+        <Markdown components={markdownComponents}>{body}</Markdown>
+      </BodyContext.Provider>
     </div>
   );
 }

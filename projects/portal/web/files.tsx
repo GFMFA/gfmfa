@@ -578,7 +578,11 @@ export function Files({ me, folder }: { me: Person; folder?: string }) {
     };
   }, []);
 
-  if (!lib || !dir) return <Skeleton variant="library" />;
+  if (!lib || !dir) {
+    return (
+      <Skeleton variant={folder === "trash" || folder === "assets" ? "library-sheet" : "library"} />
+    );
+  }
 
   const section: "library" | "trash" | "assets" =
     folder === "trash" ? "trash" : folder === "assets" ? "assets" : "library";

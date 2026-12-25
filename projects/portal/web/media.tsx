@@ -1,5 +1,5 @@
 import { Check, Download, Paperclip } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type Directory, Loading, run, t } from "./shared.tsx";
 
 export type FolderOption = {
@@ -136,7 +136,7 @@ export function Editor({
       </label>
       <div className="row">
         <Upload done={attach} />
-        {busy && <Loading />}
+        {busy && <Loading inline />}
         <select
           aria-label={t("Mention")}
           value=""
@@ -156,7 +156,16 @@ export function Editor({
   );
 }
 
-const PREVIEW_HINT = /\.(png|jpe?g|webp|gif|avif|mp4|webm|ogg|pdf)(?:\s|\(|$)/i;
+const VISUAL_HINT = /\.(png|jpe?g|webp|gif|avif|mp4|webm)(?:\s|\(|$)/i;
+const PDF_HINT = /\.pdf(?:\s|\(|$)/i;
+const AUDIO_HINT = /\.(ogg|mp3|wav|m4a)(?:\s|\(|$)/i;
+
+function placeholderClass(name: string) {
+  if (PDF_HINT.test(name)) return "sk media-placeholder media-placeholder-pdf";
+  if (AUDIO_HINT.test(name)) return "sk media-placeholder media-placeholder-audio";
+  if (VISUAL_HINT.test(name)) return "sk media-placeholder";
+  return "";
+}
 
 export function Media({
   src,
@@ -176,21 +185,30 @@ export function Media({
   const dialog = useRef<HTMLDialogElement>(null);
   const [type, set] = useState(mime ?? "");
   const [cataloged, setCataloged] = useState(false);
-  const pendingPreview = !type && PREVIEW_HINT.test(name);
+
+  useEffect(() => {
+    if (mime) {
+      set(mime);
+      return;
+    }
+    let active = true;
+    fetch(src, { headers: { Range: "bytes=0-0" } })
+      .then(async (r) => {
+        await r.body?.cancel();
+        if (active) set(r.ok ? r.headers.get("content-type") || "unknown" : "unknown");
+      })
+      .catch(() => {
+        if (active) set("unknown");
+      });
+    return () => {
+      active = false;
+    };
+  }, [src, mime]);
+
+  const pendingClass = !type ? placeholderClass(name) : "";
   return (
-    <span
-      className="preview"
-      ref={(node) => {
-        if (!node || type || mime) return;
-        fetch(src, { headers: { Range: "bytes=0-0" } })
-          .then(async (r) => {
-            await r.body?.cancel();
-            set(r.ok ? r.headers.get("content-type") || "unknown" : "unknown");
-          })
-          .catch(() => set("unknown"));
-      }}
-    >
-      {pendingPreview && <span className="sk media-placeholder" aria-hidden="true" />}
+    <span className="preview">
+      {pendingClass && <span className={pendingClass} aria-hidden="true" />}
       {type.startsWith("image/") && (
         <>
           <button
@@ -218,7 +236,7 @@ export function Media({
         </video>
       )}
       {type === "application/pdf" && <iframe title={name} src={src} />}
-      <div className="row" style={{ margin: 0 }}>
+      <span className="row" style={{ margin: 0 }}>
         <a className="preview-link" href={`${src}?download`} download={name}>
           <Download size={15} />
           {actionLabel ?? name}
@@ -252,7 +270,7 @@ export function Media({
             )}
           </>
         )}
-      </div>
+      </span>
     </span>
   );
 }

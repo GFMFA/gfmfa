@@ -577,6 +577,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .spin,
+  .spin-inline,
   .sk {
     animation: none;
   }
