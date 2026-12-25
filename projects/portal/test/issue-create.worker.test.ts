@@ -23,14 +23,14 @@ async function issueCreation() {
   return { ...f, requestId, me, issues, submit, read, edit, refresh };
 }
 
-it("returns the confirmed GitHub issue and recovers its proxy author after a failed Sidecar insert", async () => {
+it("returns the confirmed GitHub issue with clean Markdown and recovers authorship after a failed Sidecar insert", async () => {
   const f = await issueCreation();
   f.faults.afterCommit = 2;
   const result = await f.submit();
   expect(result.status).toBe(200);
   expect(await result.json()).toMatchObject({ id: "I_1", number: 1 });
   expect(f.issues).toHaveLength(1);
-  expect(f.issues[0].body).toContain(f.me.id);
+  expect(f.issues[0].body).toBe("Intro");
   expect(f.jobs).toHaveLength(1);
   await f.refresh();
   expect(await f.read()).toMatchObject({ author: { id: f.me.id }, canEdit: true });
@@ -52,22 +52,13 @@ it("keeps authorship and retries delivery without recreating the Issue after Que
   expect(await f.read()).toMatchObject({ author: { id: f.me.id }, canEdit: true });
   expect(await (await f.submit()).json()).toMatchObject({ id: "I_1", number: 1 });
   expect(f.issues).toHaveLength(1);
-  const one = { nodes: f.issues, totalCount: 1, pageInfo: { hasNextPage: false } };
-  f.handler.read = () => ({
-    repository: {
-      ...repo,
-      issue: f.issues[0],
-      issues: one,
-      discussions: { ...one, totalCount: 0, nodes: [] },
-    },
-  });
   await worker.scheduled({}, f.bindings);
   await worker.scheduled({}, f.bindings);
   expect(f.jobs).toMatchObject([{ node: "I_1", number: 1, actor: f.me.id, reason: "create" }]);
   await worker.queue({ messages: [{ body: f.jobs[0] }] }, f.bindings);
-
   expect((await f.edit()).status).toBe(200);
 });
+
 it("replays the original result without relying on another upstream read", async () => {
   const f = await issueCreation();
   expect((await f.submit()).status).toBe(200);
@@ -78,20 +69,19 @@ it("replays the original result without relying on another upstream read", async
   expect(f.writes).toHaveLength(1);
 });
 
-it("does not take ownership from an untrusted Markdown header and scopes request IDs to the member", async () => {
+it("scopes request IDs to the acting member", async () => {
   const f = await issueCreation();
   const input = { title: "Walk", body: "Intro", requestId: f.requestId };
   const ownerIssue = await f.request("/issues", input, f.owner);
   expect(ownerIssue.status).toBe(200);
-  const first = f.issues[0];
   const other = await f.submit();
   expect(await other.json()).toMatchObject({ number: 2 });
-  first.body = f.issues[1].body;
   await f.refresh();
   expect((await f.edit()).status).toBe(403);
   expect((await f.request("/issues", { ...input, body: "New" }, f.member)).status).toBe(409);
   expect(f.issues).toHaveLength(2);
 });
+
 it("allows a fresh attempt after GitHub definitively rejects the creation", async () => {
   const f = await issueCreation();
   const upstream = f.handler.write;
@@ -103,6 +93,7 @@ it("allows a fresh attempt after GitHub definitively rejects the creation", asyn
   expect((await f.submit()).status).toBe(200);
   expect(f.issues).toHaveLength(1);
 });
+
 it("does not replay an ambiguous upstream mutation", async () => {
   const f = await issueCreation();
   f.handler.write = () => {
@@ -112,7 +103,8 @@ it("does not replay an ambiguous upstream mutation", async () => {
   expect((await f.submit()).status).toBe(409);
   expect(f.writes).toHaveLength(1);
 });
-it("preserves a newer assignment when a delayed job repairs missing authorship", async () => {
+
+it("preserves a newer assignment when a delayed creation repair arrives", async () => {
   const f = await issueCreation();
   f.faults.afterCommit = 2;
   expect((await f.submit()).status).toBe(200);
@@ -126,32 +118,32 @@ it("preserves a newer assignment when a delayed job repairs missing authorship",
     canEdit: true,
   });
 });
-it("cannot grant edit rights with a copied attribution header on an unrelated upstream issue", async () => {
+
+it("ignores arbitrary HTML comments in upstream issues when resolving authorship", async () => {
   const f = await issueCreation();
   f.issues.push({
     ...root,
     updatedAt: new Date().toISOString(),
     url: "https://example.test/",
     author: { login: "outsider" },
-    body: `<!-- portal:meta {"author":"${f.me.id}"} -->\n<sub>By: Example</sub>\n\nHello`,
+    body: `<!-- portal:meta {"author":"${f.me.id}"} -->\nHello`,
   });
   await f.refresh();
   expect(await f.read()).toMatchObject({ author: { login: "outsider" }, canEdit: false });
   expect((await f.edit()).status).toBe(403);
   expect(f.writes).toHaveLength(0);
 });
+
 it("stops resending repair messages once the canonical issue is gone", async () => {
   const f = await issueCreation();
   f.faults.afterCommit = 2;
   await f.submit();
-  const empty = { nodes: [], totalCount: 0, pageInfo: { hasNextPage: false } };
-  f.handler.read = () => ({
-    repository: { ...repo, issue: null, issues: empty, discussions: empty },
-  });
+  f.handler.read = () => ({ repository: { ...repo, issue: null } });
   await worker.queue({ messages: [{ body: f.jobs[0] }] }, f.bindings);
   await worker.scheduled({}, f.bindings);
   expect(f.jobs).toHaveLength(1);
 });
+
 it("preserves a confirmed issue through an outage of the receipt write", async () => {
   const f = await issueCreation();
   f.faults.afterCommit = 1;
@@ -163,6 +155,7 @@ it("preserves a confirmed issue through an outage of the receipt write", async (
   expect(await (await f.submit()).json()).toMatchObject({ number: 1 });
   expect(f.issues).toHaveLength(1);
 });
+
 it("allows at most one GitHub write for concurrent submits of the same form", async () => {
   const f = await issueCreation();
   const statuses = (await Promise.all([f.submit(), f.submit()])).map((r) => r.status).sort();
@@ -170,6 +163,7 @@ it("allows at most one GitHub write for concurrent submits of the same form", as
   expect([200, 409]).toContain(statuses[1]);
   expect(f.issues).toHaveLength(1);
 });
+
 it("warns when neither D1 nor Queue can retain the confirmed mapping", async () => {
   const f = await issueCreation();
   f.faults.afterCommit = 1;
@@ -200,6 +194,7 @@ it.each([
   expect((await f.submit()).status).toBe(200);
   expect(f.issues).toHaveLength(1);
 });
+
 it("retains an ambiguous execution with a nested error path", async () => {
   const f = await issueCreation();
   f.handler.errors = [{ type: "RATE_LIMITED", path: ["createIssue", "issue"] }];

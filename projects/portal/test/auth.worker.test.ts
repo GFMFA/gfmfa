@@ -7,6 +7,7 @@ it("does not disclose private routes before admission", async () => {
   expect(response.status).toBe(401);
   expect(response.headers.get("cache-control")).toContain("no-store");
 });
+
 it.each(["code", "link"])(
   "preserves the first admin's %s until both names are supplied",
   async (method) => {
@@ -15,16 +16,19 @@ it.each(["code", "link"])(
     const link = new URLSearchParams(mail[0].text.split("#")[1]).get("link");
     const proof = method === "code" ? { email, code } : { email, link };
     const wrong = code === "000000" ? "000001" : "000000";
-    for (let i = 0; i < 4; i++)
+    for (let i = 0; i < 4; i++) {
       expect((await request("/auth/verify", { email, code: wrong })).status).toBe(403);
-    for (const fields of [{ name }, { real }, {}])
+    }
+    for (const fields of [{ name }, { real }, {}]) {
       expect((await request("/auth/verify", { ...proof, ...fields })).status).toBe(400);
+    }
     const verify = () => request("/auth/verify", { ...proof, name, real });
     const results = await Promise.all([verify(), verify()]);
     expect(results.map((r) => r.status).sort()).toEqual([200, 403]);
     expect((await verify()).status).toBe(403);
   },
 );
+
 it("returns the same denial for unknown, pending and active emails and exhausts bad proofs", async () => {
   const { request, login, challenge, bindings, mail } = await api();
   const owner = await login();
@@ -50,9 +54,11 @@ it("returns the same denial for unknown, pending and active emails and exhausts 
       expect(await response.text()).toBe('{"error":403}');
     }
   }
-  for (const input of [pending, active])
+  for (const input of [pending, active]) {
     expect((await request("/auth/verify", input)).status).toBe(403);
+  }
 });
+
 it("rejects an expired proof even with attempts left", async () => {
   const { request, challenge, bindings } = await api();
   const { email, code } = await challenge();
@@ -60,6 +66,7 @@ it("rejects an expired proof even with attempts left", async () => {
   expect((await request("/auth/verify", { email, code })).status).toBe(403);
   expect(await bindings.DB.prepare("SELECT attempts FROM challenges").first("attempts")).toBe(4);
 });
+
 it.each(["code", "link", "concurrent code and link"])(
   "signs in a returning Member only once without either name via %s",
   async (method) => {
@@ -75,7 +82,10 @@ it.each(["code", "link", "concurrent code and link"])(
       const response = await (method === "code" ? byCode() : byLink());
       expect(response.status).toBe(200);
       const cookie = response.headers.get("set-cookie") ?? "";
-      expect(await (await request("/me", undefined, cookie)).json()).toMatchObject({ email });
+      expect(await (await request("/me", undefined, cookie)).json()).toMatchObject({
+        email,
+        notify: 1,
+      });
       expect((await byCode()).status).toBe(403);
       expect((await byLink()).status).toBe(403);
     } else {
@@ -85,6 +95,7 @@ it.each(["code", "link", "concurrent code and link"])(
     }
   },
 );
+
 it.each(["before verification", "after consumption"])(
   "denies sign-in when a Member is disabled %s",
   async (when) => {
@@ -98,20 +109,22 @@ it.each(["before verification", "after consumption"])(
     const member = await (await request("/me", undefined, cookie)).json<{ id: string }>();
     await bindings.DB.prepare("DELETE FROM limits").run();
     const { code } = await challenge(email);
-    if (when === "before verification")
+    if (when === "before verification") {
       await request(`/members/${member.id}`, { disable: true }, owner);
-    else
+    } else {
       await bindings.DB.prepare(
         `CREATE TRIGGER deactivate AFTER DELETE ON challenges BEGIN
            UPDATE members SET status='disabled' WHERE email=OLD.email;
          END`,
       ).run();
+    }
     const result = await request("/auth/verify", { email, code });
     expect(result.status).toBe(403);
     expect(result.headers.has("set-cookie")).toBe(false);
   },
 );
-it("requires single-use email proof and revokes a signed-out session", async () => {
+
+it("requires single-use email proof, enables notifications by default, and revokes a signed-out session", async () => {
   const { request, challenge, mail } = await api();
   const input = await challenge();
   expect(input.code).toMatch(/^\d{6}$/);
@@ -121,10 +134,18 @@ it("requires single-use email proof and revokes a signed-out session", async () 
   expect(cookie).toMatch(/HttpOnly/i);
   expect(cookie).toMatch(/Secure/i);
   expect((await request("/auth/verify", input)).status).toBe(403);
-  expect(await (await request("/me", undefined, cookie)).json()).toMatchObject({ role: "admin" });
+  expect(await (await request("/me", undefined, cookie)).json()).toMatchObject({
+    role: "admin",
+    notify: 1,
+  });
+  expect(
+    (await request("/profile", { name: "Example", real: "Member", notify: false }, cookie)).ok,
+  ).toBe(true);
+  expect(await (await request("/me", undefined, cookie)).json()).toMatchObject({ notify: 0 });
   await request("/logout", {}, cookie);
   expect((await request("/me", undefined, cookie)).status).toBe(401);
 });
+
 it("uses the invited Member's own real name even if the admin sends one", async () => {
   const { login, request, challenge } = await api();
   const owner = await login();
@@ -138,9 +159,11 @@ it("uses the invited Member's own real name even if the admin sends one", async 
   expect(await (await request("/me", undefined, cookie)).json()).toMatchObject({
     name: input.name,
     real: input.real,
+    notify: 1,
   });
   expect((await request("/auth/verify", input)).status).toBe(403);
 });
+
 it("admits one verified recipient atomically and removes all access on deactivation", async () => {
   const { login, request, challenge, bindings } = await api();
   const owner = await login();
@@ -159,6 +182,7 @@ it("admits one verified recipient atomically and removes all access on deactivat
   expect((await post(`/members/${member?.id}`, { disable: true })).ok).toBe(true);
   expect((await request("/me", undefined, cookie)).status).toBe(401);
 });
+
 it.each(["", "   ", "\t", "\n", "\u00a0", "\u3000", " \t\r\n\u3000"])(
   "rejects whitespace-only Member names in D1 (%j)",
   async (blank) => {
@@ -174,29 +198,35 @@ it.each(["", "   ", "\t", "\n", "\u00a0", "\u3000", " \t\r\n\u3000"])(
     );
   },
 );
+
 it.each(["\t", "\n", "\u3000", "\0", "A\0B"])(
   "rejects invalid names (%j) before activation without consuming the code",
   async (invalid) => {
     const { request, challenge } = await api();
     const input = await challenge();
-    for (const field of ["name", "real"])
+    for (const field of ["name", "real"]) {
       expect((await request("/auth/verify", { ...input, [field]: invalid })).status).toBe(400);
+    }
     expect((await request("/auth/verify", input)).status).toBe(200);
   },
 );
+
 it("rejects negative Invite uses in D1", async () => {
   const { bindings } = await api();
   await expect(
-    bindings.DB.prepare("INSERT INTO invites(id,remaining) VALUES('id',-1)").run(),
+    bindings.DB.prepare(
+      "INSERT INTO invites(id,digest,role,remaining,expires) VALUES('id','d','member',-1,999999)",
+    ).run(),
   ).rejects.toThrow(/CHECK constraint failed/);
 });
-it("limits Group Leads to their own roster and never lets them grant leadership", async () => {
+
+it("limits Group Leads to their own roster and stores Groups without GitHub team slugs", async () => {
   const { request, login } = await api();
   const owner = await login();
   const make = async (name: string) =>
     (await request("/groups", { name }, owner)).json<{ id: string }>();
-  const one = await make("Studio"),
-    two = await make("Operations");
+  const one = await make("Studio");
+  const two = await make("Operations");
   const { token } = await (
     await request("/invites", { groups: [one.id], days: 1, uses: 1 }, owner)
   ).json<{ token: string }>();
@@ -207,9 +237,15 @@ it("limits Group Leads to their own roster and never lets them grant leadership"
   expect((await roster(one.id, "lead", owner)).ok).toBe(true);
   expect((await roster(two.id, "member", cookie)).status).toBe(403);
   expect((await roster(one.id, "lead", cookie)).status).toBe(403);
-  const directory = await (await request(`/members?group=${one.id}`, undefined, cookie)).json();
+  const directory = await (await request(`/members?group=${one.id}`, undefined, cookie)).json<{
+    members: { id: string }[];
+    groups: Record<string, unknown>[];
+    roster: { rank: string }[];
+  }>();
   expect(directory).toMatchObject({ members: [{ id: me.id }], roster: [{ rank: "lead" }] });
+  expect("slug" in directory.groups[0]).toBe(false);
 });
+
 it("injects non-ASCII email and UI strings without disclosing private taxonomy", async () => {
   const { bindings, request, mail, login } = await api();
   Object.assign(bindings, {
@@ -229,6 +265,7 @@ it("injects non-ASCII email and UI strings without disclosing private taxonomy",
   expect(mail[0].subject).toMatch(/^[0-9]{6} Ω$/);
   expect(await (await request("/taxonomy", undefined, cookie)).json()).toEqual({ Design: "Δ" });
 });
+
 it("rejects revoked invites during verification and reports invalid server configuration", async () => {
   const { request, login, challenge, bindings } = await api();
   const cookie = await login();

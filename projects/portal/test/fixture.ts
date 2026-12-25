@@ -11,7 +11,9 @@ declare global {
     }
   }
 }
+
 export const admin = "owner@example.test";
+
 export async function api() {
   await reset();
   await applyD1Migrations(env.DB, env.MIGRATIONS);
@@ -19,7 +21,6 @@ export async function api() {
   const { mail, jobs, EMAIL, EVENTS, DB } = providers;
   const bindings = {
     WEBHOOK: "hook",
-    GRACE: "86400",
     EVENTS,
     DB,
     ORIGIN: "https://portal.test",
@@ -39,6 +40,7 @@ export async function api() {
     SENDER: "Portal",
     EMAIL,
   };
+
   async function request(path: string, body?: unknown, cookie = "") {
     return worker.fetch(
       new Request(bindings.ORIGIN + path, {
@@ -49,6 +51,7 @@ export async function api() {
       bindings,
     );
   }
+
   async function challenge(email = admin, invite = "") {
     const r = await request("/auth/start", { email, invite });
     if (!r.ok) throw Error(await r.text());
@@ -59,10 +62,12 @@ export async function api() {
       real: "Member",
     };
   }
+
   async function login(email = admin, invite = "") {
     const r = await request("/auth/verify", await challenge(email, invite));
     if (!r.ok) throw Error(await r.text());
     return r.headers.get("set-cookie")?.split(";")[0] ?? "";
   }
+
   return { providers, jobs, request, mail, challenge, login, bindings };
 }

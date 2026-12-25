@@ -43,11 +43,11 @@ app.use("*", async (c, next) => {
 });
 app.get("/taxonomy", (c) => c.json(messages(c.env).taxonomy ?? {}));
 app.route("/", protectedAuth);
-
 app.route("/", people);
 app.route("/", identity);
 app.route("/", collaboration);
 app.route("/", projects);
 app.route("/", library);
 app.route("/", attachments);
+
 export default { fetch: app.fetch, queue, scheduled };

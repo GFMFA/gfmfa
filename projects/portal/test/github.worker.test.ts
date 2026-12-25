@@ -1,31 +1,35 @@
 import { createHmac } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
+import { installation } from "../src/github.ts";
+import worker from "../src/worker.ts";
 import { api } from "./fixture.ts";
+import { network, repo, root } from "./network.ts";
 
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
-it("binds an External Identity only to the initiating session and signs back into that Member", async () => {
-  const { login, request } = await api();
+
+it("binds a read-only External Identity without storing tokens or probing repo permissions", async () => {
+  const { login, request, bindings } = await api();
   const cookie = await login();
+  const calledPaths: string[] = [];
   vi.stubGlobal("fetch", async (url: string) => {
     const path = new URL(url).pathname;
-    if (path === "/login/oauth/access_token")
-      return Response.json({
-        access_token: "ghu_example",
-        expires_in: 28800,
-        refresh_token: "ghr_example",
-      });
-    if (path === "/user")
+    calledPaths.push(path);
+    if (path === "/login/oauth/access_token") {
+      return Response.json({ access_token: "ghu_ephemeral" });
+    }
+    if (path === "/user") {
       return Response.json({
         node_id: "U_1",
         login: "octo",
         avatar_url: "https://avatars.githubusercontent.com/u/1",
       });
-    if (path === "/repos/demo/work") return Response.json({ permissions: { push: true } });
-    throw Error(path);
+    }
+    throw Error("Unexpected call: " + path);
   });
+
   async function oauth(session: string) {
     const start = await request("/github", {}, session);
     expect(start.ok).toBe(true);
@@ -36,22 +40,30 @@ it("binds an External Identity only to the initiating session and signs back int
       header: `${session}; ${start.headers.get("set-cookie")?.split(";")[0]}`,
     };
   }
+
   const first = await oauth(cookie);
   expect((await request(first.path, undefined, cookie)).status).toBe(403);
   expect((await request(first.path, undefined, first.header)).status).toBe(302);
-  await expect((await request("/identity", undefined, cookie)).json()).resolves.toMatchObject({
+  expect(calledPaths).toEqual(["/login/oauth/access_token", "/user"]);
+  const identity = await (await request("/identity", undefined, cookie)).json<
+    Record<string, unknown>
+  >();
+  expect(identity).toEqual({
     login: "octo",
-    access: "write",
+    avatar: "https://avatars.githubusercontent.com/u/1",
   });
+  const stored = await bindings.DB.prepare("SELECT * FROM identities").first<
+    Record<string, unknown>
+  >();
+  expect(stored).toMatchObject({ github: "U_1", login: "octo" });
+  expect("secrets" in (stored ?? {})).toBe(false);
+  expect("access" in (stored ?? {})).toBe(false);
+
   const next = await oauth("");
   const result = await request(next.path, undefined, next.header.trim().replace(/^; /, ""));
   expect(result.headers.get("set-cookie")).toContain("__Host-portal=");
   expect((await request(next.path, undefined, next.header)).status).toBe(403);
 });
-
-import { installation } from "../src/github.ts";
-import worker from "../src/worker.ts";
-import { network } from "./network.ts";
 
 it("mints without D1 for the sandbox probe", async () => {
   const { bindings, handler } = await network();
@@ -59,6 +71,33 @@ it("mints without D1 for the sandbox probe", async () => {
   expect(await installation(probe)).toBe("ghs_app");
   expect(await installation(probe)).toBe("ghs_app_2");
   expect(handler.mints).toBe(2);
+});
+
+it("isolates malformed YAML templates per file and exposes diagnostics only to admins", async () => {
+  const { handler, member, owner, request } = await network();
+  handler.templateFiles = {
+    "config.yml": "blank_issues_enabled: false",
+    "bug.yml":
+      "name: Bug\ntype: Bug\nbody:\n  - type: textarea\n    attributes: {label: Details}\n    validations: {required: true}",
+    "broken.yml": "name: Broken\nbody: [",
+  };
+  const ownerOpts = await (await request("/options", undefined, owner)).json<{
+    forms: { name: string }[];
+    blank: boolean;
+    diagnostics?: { file: string; reason: string }[];
+  }>();
+  expect(ownerOpts.forms.map((f) => f.name)).toEqual(["Bug"]);
+  expect(ownerOpts.blank).toBe(false);
+  expect(ownerOpts.diagnostics).toMatchObject([{ file: "broken.yml" }]);
+
+  const memberOpts = await (await request("/options", undefined, member)).json<{
+    forms: { name: string }[];
+    blank: boolean;
+    diagnostics?: unknown;
+  }>();
+  expect(memberOpts.forms.map((f) => f.name)).toEqual(["Bug"]);
+  expect(memberOpts.blank).toBe(false);
+  expect(memberOpts.diagnostics).toBeUndefined();
 });
 
 it("refreshes templates but reuses the installation token after a signed webhook", async () => {
@@ -124,9 +163,8 @@ it("reuses an encrypted installation token until five minutes before GitHub expi
   expect(handler.mints).toBe(3);
 
   const rotated = { ...bindings, KEY: crypto.randomUUID() };
-  await worker.scheduled({}, rotated);
-  expect(handler.mints).toBe(4);
-  await worker.scheduled({}, rotated);
+  expect(await installation(rotated)).toBe("ghs_app_4");
+  expect(await installation(rotated)).toBe("ghs_app_4");
   expect(handler.mints).toBe(4);
 });
 
@@ -174,33 +212,96 @@ it("bounds installation caching when expiry is missing or imminent", async () =>
   expect(handler.mints).toBe(3);
 });
 
-it("uses native Task and restores proxied authorship despite an external edit", async () => {
-  const { request, member, writes, bindings, issues } = await network();
-  const { id } = await (await request("/me", undefined, member)).json<{ id: string }>();
-  const created = await request("/issues", { title: "Walk", body: "Intro" }, member);
+it("publishes clean zero-injection Markdown via installation token and claims native GitHub posts via External Identity", async () => {
+  const { request, member, connect, writes, bindings, issues } = await network();
+  await connect();
+  const me = await (await request("/me", undefined, member)).json<{ id: string; name: string }>();
+
+  const created = await request("/issues", { title: "Walk", body: `Hello @[${me.id}]` }, member);
   expect(created.status).toBe(200);
   expect(writes[0].auth).toBe("Bearer ghs_app");
-  expect(writes[0].variables.input).toMatchObject({
-    issueTypeId: "T",
+  expect(writes[0].variables.input).toEqual({
+    repositoryId: "R",
     title: "Walk",
-    body: expect.stringContaining("portal:meta"),
+    body: `Hello ＠${me.name}`,
+    issueTypeId: "T",
+    labelIds: [],
   });
+  expect(String(writes[0].variables.input.body)).not.toContain("portal:meta");
+  expect(String(writes[0].variables.input.body)).not.toContain("<sub>");
+
+  // Native GitHub issue authored directly by U_1 claims to the bound Member automatically.
+  issues.push({
+    ...root,
+    id: "I_native",
+    number: 2,
+    title: "Direct on GitHub",
+    body: "Written via CLI",
+    url: "https://github.com/demo/work/issues/2",
+    updatedAt: new Date().toISOString(),
+  });
+  const nativeRead = await (await request("/issues/2", undefined, member)).json();
+  expect(nativeRead).toMatchObject({
+    body: "Written via CLI",
+    author: { id: me.id },
+    canEdit: true,
+  });
+  expect(
+    (await request("/issues/2", { action: "edit", body: "Updated via Portal" }, member)).status,
+  ).toBe(200);
+  expect(writes[1].auth).toBe("Bearer ghs_app");
+  expect(writes[1].variables.input.body).toBe("Updated via Portal");
+
+  // External edits never revoke Sidecar authorship.
   issues[0].body = "Edited outside Portal";
   await worker.queue(
     { messages: [{ body: { reason: "edited", kind: "issues", node: "I_1", number: 1 } }] },
     bindings,
   );
-  const read = await request("/issues/1", undefined, member);
-  expect(await read.json()).toMatchObject({
+  expect(await (await request("/issues/1", undefined, member)).json()).toMatchObject({
     body: "Edited outside Portal",
-    author: { id },
+    author: { id: me.id },
     canEdit: true,
   });
-  expect((await request("/issues/1", { action: "edit", body: "Updated" }, member)).status).toBe(
+});
+
+it("manages Portal Assignments purely in D1 without writing to GitHub", async () => {
+  const { request, member, owner, writes, jobs } = await network();
+  const { id } = await (await request("/me", undefined, member)).json<{ id: string }>();
+  expect((await request("/issues", { title: "Walk", body: "Intro" }, owner)).status).toBe(200);
+  expect(writes).toHaveLength(1);
+
+  expect((await request("/issues/1", { action: "assign", assigned: [id] }, owner)).status).toBe(
     200,
   );
+  // Zero additional GitHub mutations for Assignments!
+  expect(writes).toHaveLength(1);
+  expect(jobs.at(-1)).toMatchObject({ reason: "assign", targets: [id] });
+  expect(await (await request("/issues/1", undefined, member)).json()).toMatchObject({
+    assignees: [{ id }],
+  });
+
+  // Re-assigning the same Member emits no new assignment notification targets.
+  expect((await request("/issues/1", { action: "assign", assigned: [id] }, owner)).status).toBe(
+    200,
+  );
+  expect(writes).toHaveLength(1);
+  expect(jobs).toHaveLength(2);
+
+  // Unrelated Member cannot change Assignments.
+  expect((await request("/issues/1", { action: "assign", assigned: [] }, member)).status).toBe(403);
 });
-it("rejects edits by unrelated Members and preserves proxied ownership on moderation", async () => {
+
+it("rejects removed GitHub-coupled reaction and vote actions", async () => {
+  const { request, owner } = await network();
+  await request("/discussions", { title: "Idea", body: "Text", category: "general" }, owner);
+  expect(
+    (await request("/discussions/1", { action: "reaction", reaction: "THUMBS_UP" }, owner)).status,
+  ).toBe(400);
+  expect((await request("/discussions/1", { action: "vote" }, owner)).status).toBe(400);
+});
+
+it("rejects edits by unrelated Members and preserves authorship on admin moderation", async () => {
   const { request, handler, member, owner, writes } = await network();
   const read = handler.read;
   handler.read = () => ({ repository: repo });
@@ -209,12 +310,16 @@ it("rejects edits by unrelated Members and preserves proxied ownership on modera
   expect(writes).toHaveLength(0);
   handler.read = read;
   await request("/issues", { title: "Walk", body: "Intro" }, member);
-  handler.write = () => ({ updateIssue: { clientMutationId: null } });
-  expect((await request("/issues/1", edit, owner)).status).toBe(200);
   const me = await (await request("/me", undefined, member)).json<{ id: string }>();
-  expect(writes[1].variables.input.body).toContain(me.id);
+  expect((await request("/issues/1", edit, owner)).status).toBe(200);
+  expect(writes[1].variables.input.body).toBe("Changed");
+  expect(await (await request("/issues/1", undefined, member)).json()).toMatchObject({
+    author: { id: me.id },
+    canEdit: true,
+  });
   expect((await request("/issues/1", { action: "state", state: "CLOSED" }, member)).ok).toBe(true);
 });
+
 it("maps board cards by repository and refuses unrelated project items", async () => {
   const { owner, request, handler, writes } = await network();
   const pageInfo = { hasNextPage: false };
@@ -253,53 +358,7 @@ it("maps board cards by repository and refuses unrelated project items", async (
   expect(writes).toHaveLength(0);
   expect((await request("/status/1", { ...change, item: "P1" }, owner)).ok).toBe(true);
 });
-it("chooses direct or proxied posting from current repository access", async () => {
-  const { request, owner, writes, handler } = await network();
-  let allowed = true;
-  handler.extra = (url) => {
-    if (url.endsWith("/access_token"))
-      return Response.json({
-        access_token: "ghu_writer",
-        expires_in: 7200,
-        refresh_token: "ghr_test",
-      });
-    if (url.endsWith("/user"))
-      return Response.json({
-        node_id: "U_1",
-        login: "writer",
-        avatar_url: "https://avatars.githubusercontent.com/u/1",
-      });
-    return allowed
-      ? Response.json({ permissions: { push: true } })
-      : new Response(null, { status: 404 });
-  };
-  const start = await request("/github", {}, owner);
-  const { url } = await start.json<{ url: string }>();
-  const state = new URL(url).searchParams.get("state");
-  await request(
-    `/callback?code=test&state=${state}`,
-    undefined,
-    `${owner}; ${start.headers.get("set-cookie")?.split(";")[0]}`,
-  );
-  const post = () => request("/issues", { title: "Ship", body: "Plan" }, owner);
-  expect((await post()).status).toBe(200);
-  expect(writes[0].variables.input.body).toBe("Plan");
-  expect(writes[0].auth).toBe("Bearer ghu_writer");
-  const { id } = await (await request("/me", undefined, owner)).json<{ id: string }>();
-  handler.read = (q) =>
-    q.includes("... on User{login}") ? { node: { login: "renamed" } } : { repository: repo };
-  const before = handler.extra;
-  handler.extra = (url, init) =>
-    url.endsWith("/renamed/permission")
-      ? Response.json({ permission: "read", user: { login: "renamed", node_id: "U_1" } })
-      : before(url, init);
-  await request("/issues", { title: "Ship", body: `@[${id}]` }, owner);
-  expect(writes.at(-1)?.variables.input.body).toEqual("@renamed");
-  allowed = false;
-  expect((await post()).ok).toBe(true);
-  expect(writes[2].auth).toBe("Bearer ghs_app");
-  expect(writes[2].variables.input.body).toContain("portal:meta");
-});
+
 it("loads subsequent reply pages for the same discussion comment", async () => {
   const { request, handler, member } = await network();
   const post = {
@@ -334,24 +393,6 @@ it("loads subsequent reply pages for the same discussion comment", async () => {
   });
 });
 
-import { repo, root } from "./network.ts";
-
-it("retains GitHub-only assignees and sends only new local assignments", async () => {
-  const { request, member, owner, handler, writes, jobs } = await network();
-  const { id } = await (await request("/me", undefined, member)).json<{ id: string }>();
-  handler.read = () => ({
-    repository: {
-      ...repo,
-      issue: { ...root, assignees: { nodes: [{ id: "U_Other", login: "other" }] } },
-    },
-  });
-  handler.write = () => ({ updateIssue: { clientMutationId: null } });
-  for (let i = 0; i < 2; i++)
-    expect((await request("/issues/1", { action: "assign", assigned: [id] }, owner)).ok).toBe(true);
-  expect(writes[0].variables.input.assigneeIds).toEqual(["U_Other"]);
-  expect(jobs[0].targets).toEqual([id]);
-  expect(jobs[1].targets).toEqual([]);
-});
 it("allows a discussion owner to mark and unmark a threaded answer", async () => {
   const { request, owner, handler, writes } = await network();
   handler.read = () => ({
@@ -381,9 +422,10 @@ it("allows a discussion owner to mark and unmark a threaded answer", async () =>
     q.includes("unmarkDiscussion")
       ? { unmarkDiscussionCommentAsAnswer: {} }
       : { markDiscussionCommentAsAnswer: {} };
-  for (const remove of [true, false])
+  for (const remove of [true, false]) {
     expect(
       (await request("/discussions/1", { action: "answer", node: "R", remove }, owner)).status,
     ).toBe(200);
+  }
   expect(writes.map((w) => w.variables.input.id)).toEqual(["R", "R"]);
 });

@@ -4,69 +4,58 @@ import { network } from "./network.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
-it.each(["direct", "proxied"])(
-  "confirms and replays a %s discussion despite Sidecar failure",
-  async (mode) => {
-    const f = await network();
-    if (mode === "direct") await f.connect();
-    const input = {
-      title: "Sketch",
-      body: "Details",
-      category: "general",
-      requestId: crypto.randomUUID(),
-    };
-    const submit = () => f.request("/discussions", input, f.member);
-    f.faults.afterCommit = 2;
-    const result = await submit();
-    expect(result.status).toBe(200);
-    expect(await result.json()).toEqual({ id: "D_1", number: 1 });
-    expect(await (await submit()).json()).toEqual({ id: "D_1", number: 1 });
-    expect((await f.request("/issues", input, f.member)).status).toBe(409);
-    expect(f.discussions).toHaveLength(1);
-    expect(f.writes[0].auth).toBe(mode === "direct" ? "Bearer ghu_writer" : "Bearer ghs_app");
-    f.discussions[0].body = "Changed on GitHub";
-    await worker.queue({ messages: f.jobs.map((body) => ({ body })) }, f.bindings);
-    expect(
-      (await f.request("/discussions/1", { action: "edit", body: "More" }, f.member)).status,
-    ).toBe(200);
-  },
-);
+it("confirms and replays a discussion despite Sidecar failure using the installation token", async () => {
+  const f = await network();
+  const input = {
+    title: "Sketch",
+    body: "Details",
+    category: "general",
+    requestId: crypto.randomUUID(),
+  };
+  const submit = () => f.request("/discussions", input, f.member);
+  f.faults.afterCommit = 2;
+  const result = await submit();
+  expect(result.status).toBe(200);
+  expect(await result.json()).toEqual({ id: "D_1", number: 1 });
+  expect(await (await submit()).json()).toEqual({ id: "D_1", number: 1 });
+  expect((await f.request("/issues", input, f.member)).status).toBe(409);
+  expect(f.discussions).toHaveLength(1);
+  expect(f.writes[0].auth).toBe("Bearer ghs_app");
+  f.discussions[0].body = "Changed on GitHub";
+  await worker.queue({ messages: f.jobs.map((body) => ({ body })) }, f.bindings);
+  expect(
+    (await f.request("/discussions/1", { action: "edit", body: "More" }, f.member)).status,
+  ).toBe(200);
+});
 
 for (const kind of ["issues", "discussions"] as const) {
-  it.each(["direct", "proxied"])(
-    "repairs a %s " + kind + " comment from the scheduled receipt without trusting headers",
-    async (mode) => {
-      const f = await network();
-      await f.request("/" + kind, { title: "Walk", body: "Intro", category: "general" }, f.owner);
-      if (mode === "direct") await f.connect();
-      const path = "/" + kind + "/1";
-      const input = { action: "comment", body: "Hello", requestId: crypto.randomUUID() };
-      const submit = () => f.request(path, input, f.member);
-      f.faults.afterCommit = 2;
-      f.faults.queue = true;
-      const result = await submit();
-      expect(result.status).toBe(200);
-      expect(await result.json()).toEqual({ number: 1, id: "C_1" });
-      expect(await (await submit()).json()).toEqual({ number: 1, id: "C_1" });
-      expect((await f.request(path, { ...input, body: "Different" }, f.member)).status).toBe(409);
-      const comments = f[kind][0].comments.nodes;
-      expect(comments).toHaveLength(1);
-      expect(f.writes.at(-1)?.auth).toBe(
-        mode === "direct" ? "Bearer ghu_writer" : "Bearer ghs_app",
-      );
-      comments[0].body = f[kind][0].body;
-      f.faults.queue = false;
-      await worker.scheduled({}, f.bindings);
-      expect(f.jobs.at(-1)).toMatchObject({ reason: "comment", node: "C_1" });
-      expect(await (await f.request(path, undefined, f.member)).json()).toMatchObject({
-        comments: [{ canEdit: true }],
-      });
-      expect(
-        (await f.request(path, { action: "edit", node: "C_1", body: "Corrected" }, f.member)).ok,
-      ).toBe(true);
-      expect((await f.request(path, { action: "delete", node: "C_1" }, f.member)).ok).toBe(true);
-    },
-  );
+  it("repairs a " + kind + " comment from the scheduled receipt", async () => {
+    const f = await network();
+    await f.request("/" + kind, { title: "Walk", body: "Intro", category: "general" }, f.owner);
+    const path = "/" + kind + "/1";
+    const input = { action: "comment", body: "Hello", requestId: crypto.randomUUID() };
+    const submit = () => f.request(path, input, f.member);
+    f.faults.afterCommit = 2;
+    f.faults.queue = true;
+    const result = await submit();
+    expect(result.status).toBe(200);
+    expect(await result.json()).toEqual({ number: 1, id: "C_1" });
+    expect(await (await submit()).json()).toEqual({ number: 1, id: "C_1" });
+    expect((await f.request(path, { ...input, body: "Different" }, f.member)).status).toBe(409);
+    const comments = f[kind][0].comments.nodes;
+    expect(comments).toHaveLength(1);
+    expect(f.writes.at(-1)?.auth).toBe("Bearer ghs_app");
+    f.faults.queue = false;
+    await worker.scheduled({}, f.bindings);
+    expect(f.jobs.at(-1)).toMatchObject({ reason: "comment", node: "C_1" });
+    expect(await (await f.request(path, undefined, f.member)).json()).toMatchObject({
+      comments: [{ canEdit: true }],
+    });
+    expect(
+      (await f.request(path, { action: "edit", node: "C_1", body: "Corrected" }, f.member)).ok,
+    ).toBe(true);
+    expect((await f.request(path, { action: "delete", node: "C_1" }, f.member)).ok).toBe(true);
+  });
 }
 
 it("replays a reply after Queue restores the receipt, but allows independent unkeyed comments", async () => {
@@ -121,47 +110,18 @@ it("repairs failed discussion labels without creating or labeling twice", async 
   expect(f.discussions[0].labels.nodes).toEqual([]);
 });
 
-it("blocks conflicting edits until a committed assignment is repaired and never replays stale assignments", async () => {
+it("queues edit, state, assign and board notifications via outbox after an outage without repeating GitHub mutations", async () => {
   const f = await network();
   const { id } = await (await f.request("/me", undefined, f.member)).json<{ id: string }>();
-  await f.request("/issues", { title: "A", body: "Start" }, f.owner);
-  const assign = (assigned: string[]) =>
-    f.request("/issues/1", { action: "assign", assigned }, f.owner);
-  const read = async () => (await f.request("/issues/1", undefined, f.owner)).json();
-  f.faults.afterCommit = 2;
-  f.faults.queue = true;
-  expect((await assign([id])).status).toBe(200);
-  expect((await f.request("/issues/1", { action: "edit", body: "Conflict" }, f.owner)).status).toBe(
-    409,
-  );
-  f.faults.queue = false;
-  await worker.scheduled({}, f.bindings);
-  expect(await read()).toMatchObject({ assignees: [{ id }] });
-  const old = f.jobs.at(-1);
-  expect(old).toMatchObject({ reason: "assign", targets: [id] });
-  f.faults.afterCommit = 1;
-  expect((await assign([])).status).toBe(200);
-  await worker.queue(
-    {
-      messages: f.jobs
-        .slice(1)
-        .reverse()
-        .map((body) => ({ body })),
-    },
-    f.bindings,
-  );
-  expect(await read()).toMatchObject({ assignees: [] });
-});
-
-it("queues edit, state and board notifications after an outage without repeating GitHub mutations", async () => {
-  const f = await network();
   await f.request("/issues", { title: "A", body: "Start" }, f.owner);
   f.faults.queue = true;
   for (const body of [
     { action: "edit", body: "Revised" },
+    { action: "assign", assigned: [id] },
     { action: "state", state: "CLOSED" },
-  ])
+  ]) {
     expect((await f.request("/issues/1", body, f.owner)).status).toBe(200);
+  }
   expect(
     (await f.request("/status/1", { project: 1, item: "P1", option: "O" }, f.owner)).status,
   ).toBe(200);
@@ -169,9 +129,10 @@ it("queues edit, state and board notifications after an outage without repeating
   f.faults.queue = false;
   await worker.scheduled({}, f.bindings);
   await worker.scheduled({}, f.bindings);
-  expect(f.jobs.map((j) => j.reason)).toEqual(["create", "edit", "state", "state"]);
+  expect(f.jobs.map((j) => j.reason)).toEqual(["create", "edit", "assign", "state", "state"]);
+  // Create + edit + state + board status = 4 GitHub writes (assign is pure D1!).
   expect(f.writes).toHaveLength(4);
-  expect(f.issues[0]).toMatchObject({ state: "CLOSED", body: expect.stringContaining("Revised") });
+  expect(f.issues[0]).toMatchObject({ state: "CLOSED", body: "Revised" });
   expect(await (await f.request("/boards", undefined, f.owner)).json()).toMatchObject([
     { cards: [{ value: { optionId: "O" } }] },
   ]);
@@ -200,80 +161,13 @@ it("retains the only queued receipt even if GitHub is unavailable during refresh
   expect(f.writes).toHaveLength(1);
 });
 
-it.each(["edit", "assign", "state", "lost receipt"])(
-  "releases an unresolved %s after a fresh scan without unlocking creations",
-  async (mode) => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      const f = await network();
-      await f.request("/issues", { title: "First", body: "Original" }, f.owner);
-      const edit = () => f.request("/issues/1", { action: "edit", body: "Next" }, f.owner);
-      const write = f.handler.write;
-      f.handler.write = (q) => {
-        write(q);
-        throw Error("Dropped response");
-      };
-      const create = () =>
-        f.request("/issues", { title: "Second", body: "New", requestId: key }, f.owner);
-      const key = crypto.randomUUID();
-      expect((await create()).ok).toBe(false);
-      if (mode === "lost receipt") {
-        f.handler.write = write;
-        f.faults.afterCommit = 1;
-        f.faults.queue = true;
-        expect(await (await edit()).json()).toMatchObject({ recoveryRequired: true });
-      } else
-        expect(
-          (
-            await f.request(
-              "/issues/1",
-              { action: mode, body: "Changed", state: "CLOSED", assigned: [] },
-              f.owner,
-            )
-          ).ok,
-        ).toBe(false);
-      f.handler.write = write;
-      f.faults.queue = false;
-      await worker.scheduled({}, f.bindings);
-      expect((await edit()).status).toBe(409);
-      vi.setSystemTime(Date.now() + 3601000);
-      await worker.scheduled({}, f.bindings);
-      expect((await edit()).status).toBe(200);
-      expect((await create()).status).toBe(409);
-    } finally {
-      vi.useRealTimers();
-    }
-  },
-);
-
-it("rejects an assignment holding the body from before a concurrent edit", async () => {
-  const f = await network();
-  await f.request("/issues", { title: "First", body: "Original" }, f.owner);
-  await f.connect();
-  const { id } = await (await f.request("/me", undefined, f.member)).json<{ id: string }>();
-  const extra = f.handler.extra;
-  f.handler.extra = async (url, init) => {
-    if (url.endsWith("/writer/permission")) {
-      expect(
-        (await f.request("/issues/1", { action: "edit", body: "New body" }, f.owner)).status,
-      ).toBe(200);
-    }
-    return extra(url, init);
-  };
-  expect((await f.request("/issues/1", { action: "assign", assigned: [id] }, f.owner)).status).toBe(
-    409,
-  );
-  expect(f.issues[0].body).toContain("New body");
-  expect(f.writes).toHaveLength(2);
-});
-
 it("retries beyond a full batch of missing label targets", async () => {
   const f = await network();
   const write = f.handler.write;
   f.handler.write = (q) =>
     q.includes("addLabelsToLabelable") ? { addLabelsToLabelable: null } : write(q);
   f.faults.queue = true;
-  for (let n = 0; n < 50; n++)
+  for (let n = 0; n < 50; n++) {
     expect(
       (
         await f.request(
@@ -283,6 +177,7 @@ it("retries beyond a full batch of missing label targets", async () => {
         )
       ).ok,
     ).toBe(true);
+  }
   expect((await f.request("/issues", { title: "Last", body: "C" }, f.owner)).ok).toBe(true);
   f.faults.queue = false;
   await worker.scheduled({}, f.bindings);

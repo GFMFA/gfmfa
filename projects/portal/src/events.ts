@@ -1,5 +1,7 @@
+import type { Receipt } from "./confirmations.ts";
 import { type C, deny, now, sql } from "./core.ts";
 import type { Kind } from "./upstream.ts";
+
 export type Job = {
   kind: Kind;
   number: number;
@@ -7,10 +9,10 @@ export type Job = {
   reason: string;
   actor?: string;
   targets?: string[];
-  receipt?: import("./submissions.ts").Receipt;
-  assignee?: string;
+  receipt?: Receipt;
   sender?: string;
 };
+
 export async function webhook(c: C) {
   const delivery = c.req.header("X-GitHub-Delivery");
   const signature = c.req.header("X-Hub-Signature-256");
@@ -32,20 +34,17 @@ export async function webhook(c: C) {
   const saved = await sql(c, "INSERT OR IGNORE INTO deliveries VALUES(?,?)", delivery, now()).run();
   if (!saved.meta.changes) return c.json({});
   try {
-    await c.env.DB.batch([
-      sql(c, "DELETE FROM cache WHERE key='templates'"),
-      sql(c, "UPDATE revisions SET version=version+1"),
-    ]);
+    await sql(c, "DELETE FROM cache WHERE key='templates'").run();
     const root = data.issue ?? data.discussion;
-    if (root && !data.issue?.pull_request)
+    if (root && !data.issue?.pull_request) {
       await c.env.EVENTS.send({
         kind: data.issue ? "issues" : "discussions",
         number: root.number,
         node: data.comment?.node_id ?? root.node_id,
         reason: data.action,
         sender: data.sender?.node_id,
-        assignee: data.assignee?.node_id,
       });
+    }
   } catch (error) {
     await sql(c, "DELETE FROM deliveries WHERE id=?", delivery).run();
     throw error;

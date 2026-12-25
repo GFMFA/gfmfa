@@ -7,22 +7,26 @@ import { prepare } from "./operator.ts";
 import { attachments } from "./probe-attachments.ts";
 import { boards } from "./src/boards.ts";
 import { compose } from "./src/codec.ts";
-import { drive, files, folderMime, locate, start } from "./src/drive.ts";
+import { driveFetch, files, locateAsset, startResumableUpload } from "./src/drive.ts";
 import { github, graph, installation, mutate } from "./src/github.ts";
 import { taxonomy, templateFiles } from "./src/upstream.ts";
 
 class ProbeFailure extends Error {}
+
 function input<T>(schema: z.ZodType<T>, value: unknown, message: string) {
   const result = schema.safeParse(value);
   if (!result.success) throw new ProbeFailure(message);
   return result.data;
 }
+
 const target = z.enum(["github", "drive", "attachments"]);
+
 export function selection(args: string[], vars: NodeJS.ProcessEnv, repo: string) {
   if (!repo || vars.CONFIRM_SANDBOX !== repo) throw new ProbeFailure("Check CONFIRM_SANDBOX");
   const [command, ...names] = args;
-  if (command === "deployment" && !names.length)
-    return { targets: ["deployment"] as const, login: undefined, issue: undefined };
+  if (command === "deployment" && !names.length) {
+    return { targets: ["deployment"] as const, issue: undefined };
+  }
   if (command !== "contracts") throw new ProbeFailure("Expected deployment or contracts");
   const targets = [
     ...new Set(
@@ -40,17 +44,11 @@ export function selection(args: string[], vars: NodeJS.ProcessEnv, repo: string)
         "Check ATTACHMENT_ISSUE",
       )
     : undefined;
-  const login = targets.includes("github")
-    ? input(
-        z.string().regex(/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i),
-        vars.PROBE_LOGIN ?? "octocat",
-        "Check PROBE_LOGIN",
-      )
-    : undefined;
-  return { targets, issue, login };
+  return { targets, issue };
 }
 
 type Sandbox = ReturnType<typeof prepare>["secrets"];
+
 export async function repositoryChecks(env: Sandbox) {
   const token = await installation(env);
   const data = await taxonomy(env, token);
@@ -61,10 +59,11 @@ export async function repositoryChecks(env: Sandbox) {
       ),
   );
   const root = await github(`/repos/${env.REPO}/contents`, token);
-  if (!root.ok || !Array.isArray(await root.json()))
+  if (!root.ok || !Array.isArray(await root.json())) {
     throw new ProbeFailure(
       "Cannot read repository Contents. Check the initial commit and App permissions",
     );
+  }
   const templates = await templateFiles(env, token);
   const projects = await boards(env, token);
   return {
@@ -89,11 +88,13 @@ async function grant(env: Sandbox) {
   assert.ok(response.ok);
 
   const { scope, access_token } = await response.json<{ scope: string; access_token: string }>();
-  if (scope !== "https://www.googleapis.com/auth/drive.file")
+  if (scope !== "https://www.googleapis.com/auth/drive.file") {
     throw new ProbeFailure("Expected only the drive.file grant");
+  }
   return { accessToken: z.string().min(1).parse(access_token) };
 }
 type Grant = Awaited<ReturnType<typeof grant>>;
+
 async function creation<T>(request: Promise<T>, guidance: string, identifier: string) {
   try {
     return await request;
@@ -102,53 +103,46 @@ async function creation<T>(request: Promise<T>, guidance: string, identifier: st
     throw new ProbeFailure("Creation outcome unknown. Check the sandbox before retrying");
   }
 }
-type TemporaryDriveObject = { portalId: string; parent: string; kind: "folder" | "asset" };
-async function folder(auth: Grant, object: TemporaryDriveObject) {
-  const { portalId: key, parent } = object;
-  const response = await creation(
-    drive(auth, files, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: "portal-probe-" + key,
-        mimeType: folderMime,
-        parents: [parent],
-        appProperties: { portalId: key },
-      }),
-    }),
-    "Inspect Drive for portalId",
-    key,
-  );
-  return objectId(auth, response, object);
+
+async function findAsset(auth: Grant, portalId: string, rootFolderId: string) {
+  for (let n = 0; n < 6; n++) {
+    const found = await locateAsset(auth, portalId, rootFolderId);
+    if (found) return found;
+    await wait(1000);
+  }
+  throw new ProbeFailure("Drive did not index the private Portal identifier");
 }
-async function objectId(auth: Grant, response: Response, object: TemporaryDriveObject) {
+
+async function objectId(auth: Grant, response: Response, portalId: string, rootFolderId: string) {
   try {
     return z.object({ id: z.string().regex(/^[\w-]+$/) }).parse(await response.json()).id;
   } catch {
     try {
-      const recovered = await find(auth, object);
+      const recovered = await findAsset(auth, portalId, rootFolderId);
       await remove(auth, recovered, true);
     } catch {
-      console.error("Inspect and remove Drive object with portalId", object.portalId);
+      console.error("Inspect and remove Drive object with portalId", portalId);
       throw new ProbeFailure("Drive cleanup unconfirmed");
     }
     throw new ProbeFailure("Missing Drive ID");
   }
 }
-async function metadata(auth: Grant, id: string, parent: string, expected: boolean) {
-  const response = await drive(auth, files + "/" + id + "?fields=trashed,parents");
+
+async function metadata(auth: Grant, id: string, parent: string) {
+  const response = await driveFetch(auth, `${files}/${id}?fields=trashed,parents`);
   assert.ok(response.ok);
   const { trashed, parents } = await response.json<{ trashed: boolean; parents: string[] }>();
-  assert.equal(trashed, expected);
+  assert.equal(trashed, false);
   assert.deepEqual(parents, [parent]);
-  return { trashed: expected, parentMatched: true };
+  return { trashed: false as const, parentMatched: true as const };
 }
+
 async function remove(auth: Grant, id: string, verify = false) {
   try {
-    const url = files + "/" + id;
-    const removed = await drive(auth, url, { method: "DELETE" });
+    const url = `${files}/${id}`;
+    const removed = await driveFetch(auth, url, { method: "DELETE" });
     if (verify) {
-      const missing = await drive(auth, url + "?fields=id", {}, undefined, true);
+      const missing = await driveFetch(auth, `${url}?fields=id`, {}, true);
       assert.equal(missing.status, 404);
     }
     return removed.status;
@@ -157,16 +151,35 @@ async function remove(auth: Grant, id: string, verify = false) {
     throw new ProbeFailure("Drive cleanup unconfirmed");
   }
 }
+
 export async function deployment(env: Sandbox, ask: (prompt: string) => Promise<string>) {
   const repository = await repositoryChecks(env);
   const auth = await grant(env);
-  const id = await folder(auth, {
-    parent: env.DRIVE_ROOT,
-    portalId: crypto.randomUUID(),
-    kind: "folder",
-  });
+  const portalId = crypto.randomUUID();
+  const uri = await creation(
+    startResumableUpload(
+      auth,
+      portalId,
+      `portal-probe-${portalId}.bin`,
+      "application/octet-stream",
+      1,
+      env.DRIVE_ROOT,
+    ),
+    "Inspect Drive for portalId",
+    portalId,
+  );
+  const uploaded = await creation(
+    driveFetch(auth, uri, {
+      method: "PUT",
+      body: new Uint8Array(1),
+      headers: { "Content-Range": "bytes 0-0/1" },
+    }),
+    "Inspect Drive for portalId",
+    portalId,
+  );
+  const id = await objectId(auth, uploaded, portalId, env.DRIVE_ROOT);
   try {
-    await metadata(auth, id, env.DRIVE_ROOT, false);
+    await metadata(auth, id, env.DRIVE_ROOT);
   } finally {
     await remove(auth, id);
   }
@@ -199,7 +212,6 @@ export async function deployment(env: Sandbox, ask: (prompt: string) => Promise<
   };
 }
 
-// MutationRejected also covers validation and rate limits. Only permission denial permits closure.
 async function deleteIssue(token: string, id: string) {
   const clientMutationId = crypto.randomUUID();
   const response = await github("/graphql", token, {
@@ -213,8 +225,9 @@ async function deleteIssue(token: string, id: string) {
     if (
       response.headers.get("x-ratelimit-remaining") === "0" ||
       response.headers.has("retry-after")
-    )
+    ) {
       return "failed";
+    }
     const body = await response.text();
     if (/rate[ _-]?limit|abuse detection|too many requests/i.test(body)) return "failed";
     return "forbidden";
@@ -224,12 +237,14 @@ async function deleteIssue(token: string, id: string) {
     errors?: { type?: string; extensions?: { code?: string } }[];
     data?: { deleteIssue?: { clientMutationId: string } };
   }>();
-  if (errors?.length)
+  if (errors?.length) {
     return !data?.deleteIssue && errors.every((e) => (e.type ?? e.extensions?.code) === "FORBIDDEN")
       ? "forbidden"
       : "failed";
+  }
   return data?.deleteIssue?.clientMutationId === clientMutationId ? "deleted" : "failed";
 }
+
 async function cleanupIssue(token: string, id: string, number: number) {
   const result = await deleteIssue(token, id).catch(() => "failed");
   if (result === "deleted") return false;
@@ -246,40 +261,16 @@ async function cleanupIssue(token: string, id: string, number: number) {
     console.error("Check and close temporary issue #" + number);
     throw new ProbeFailure("Issue cleanup unconfirmed");
   }
-  if (result !== "forbidden")
+  if (result !== "forbidden") {
     throw new ProbeFailure("Issue deletion failed despite successful closure");
+  }
   return true;
 }
 
-async function access(token: string, base: string, login: string) {
-  const account = await github("/users/" + login, token);
-  assert.ok(account.ok);
-  const user = z
-    .object({ login: z.string(), node_id: z.string().min(1) })
-    .parse(await account.json());
-  assert.equal(user.login.toLowerCase(), login.toLowerCase());
-  const response = await github(base + "/collaborators/" + login + "/permission", token);
-  if (response.status === 404) {
-    const repository = await github(base, token);
-    assert.ok(repository.ok);
-    const { full_name } = await repository.json<{ full_name: string }>();
-    assert.equal("/repos/" + full_name, base);
-    return { status: response.status, permission: null };
-  }
-  assert.equal(response.status, 200);
-  const { permission } = z
-    .object({
-      permission: z.literal("none"),
-      user: z.object({ node_id: z.literal(user.node_id), login: z.literal(user.login) }).nullable(),
-    })
-    .parse(await response.json());
-  return { status: response.status, permission };
-}
-export async function githubContract(env: Sandbox, login: string) {
+export async function githubContract(env: Sandbox) {
   const token = await installation(env);
   const base = "/repos/" + env.REPO;
-  const observed = await access(token, base, login);
-  const { body } = compose("@[local]", [{ id: "local", name: "local" }]);
+  const { body } = compose("@[local]", [{ id: "local", name: "local", login: "octocat" }]);
   assert.equal(body, "＠local");
   const title = "portal-probe-" + crypto.randomUUID();
   const created = await creation(
@@ -338,70 +329,40 @@ export async function githubContract(env: Sandbox, login: string) {
   } finally {
     closed = await cleanupIssue(token, id, number);
   }
-  return { marker: true, mentionFree: true, ...observed, closed };
+  return { marker: true, mentionFree: true, closed };
 }
 
-async function find(env: Grant, { portalId, parent, kind }: TemporaryDriveObject) {
-  for (let n = 0; n < 6; n++) {
-    const found = await locate(env, portalId, parent, kind);
-    if (found) return found;
-    await wait(1000);
-  }
-  throw new ProbeFailure("Drive did not index the private Portal identifier");
-}
-
-async function lookup(auth: Grant, id: string, object: TemporaryDriveObject) {
-  assert.equal(await find(auth, object), id);
-  return true;
-}
-async function withTemporaryDriveObject<T>(auth: Grant, id: string, check: () => Promise<T>) {
-  let deleteStatus: number;
-  let details: T;
-  try {
-    details = await check();
-  } finally {
-    deleteStatus = await remove(auth, id, true);
-  }
-  return { ...details, deleteStatus, getStatus: 404 };
-}
 export async function driveContract(env: Sandbox) {
   const auth = await grant(env);
-  const object: TemporaryDriveObject = {
-    portalId: crypto.randomUUID(),
-    parent: env.DRIVE_ROOT,
-    kind: "folder",
-  };
-  const id = await folder(auth, object);
-  const { file, ...details } = await withTemporaryDriveObject(auth, id, async () => ({
-    lookup: await lookup(auth, id, object),
-    ...(await metadata(auth, id, env.DRIVE_ROOT, false)),
-    file: await checkAsset(auth, id),
-  }));
-  return { ...file, folder: details };
-}
-async function checkAsset(env: Grant, parent: string) {
-  const object: TemporaryDriveObject = { portalId: crypto.randomUUID(), parent, kind: "asset" };
-  const key = object.portalId;
-  const upload = <T>(request: Promise<T>) => creation(request, "Inspect Drive for portalId", key);
+  const portalId = crypto.randomUUID();
+  const upload = <T>(request: Promise<T>) =>
+    creation(request, "Inspect Drive for portalId", portalId);
   const uri = await upload(
-    start(env, key, "portal-probe.bin", "application/octet-stream", 262145, parent),
+    startResumableUpload(
+      auth,
+      portalId,
+      "portal-probe.bin",
+      "application/octet-stream",
+      262145,
+      env.DRIVE_ROOT,
+    ),
   );
   const chunk = await upload(
-    drive(env, uri, {
+    driveFetch(auth, uri, {
       method: "PUT",
       body: new Uint8Array(262144),
       headers: { "Content-Range": "bytes 0-262143/262145" },
     }),
   );
   if (chunk.ok) {
-    const early = await objectId(env, chunk, object);
-    await remove(env, early, true);
+    const early = await objectId(auth, chunk, portalId, env.DRIVE_ROOT);
+    await remove(auth, early, true);
     throw new ProbeFailure("Unexpected upload completion");
   }
   assert.equal(chunk.status, 308);
   assert.equal(chunk.headers.get("range"), "bytes=0-262143");
   const final = await upload(
-    drive(env, uri, {
+    driveFetch(auth, uri, {
       method: "PUT",
       body: new Uint8Array(1),
       headers: { "Content-Range": "bytes 262144-262144/262145" },
@@ -409,27 +370,24 @@ async function checkAsset(env: Grant, parent: string) {
   );
   assert.ok(final.ok);
 
-  const id = await objectId(env, final, object);
-  const asset = await withTemporaryDriveObject(env, id, async () => {
-    const matched = await lookup(env, id, object);
-    const active = await metadata(env, id, parent, false);
-    await drive(env, `${files}/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ trashed: true }),
-    });
-    return { lookup: matched, active, trash: await metadata(env, id, parent, true) };
-  });
+  const id = await objectId(auth, final, portalId, env.DRIVE_ROOT);
+  let details: { lookup: true; parentMatched: true; trashed: false };
+  let deleteStatus: number;
+  try {
+    assert.equal(await findAsset(auth, portalId, env.DRIVE_ROOT), id);
+    const meta = await metadata(auth, id, env.DRIVE_ROOT);
+    details = { lookup: true, parentMatched: meta.parentMatched, trashed: meta.trashed };
+  } finally {
+    deleteStatus = await remove(auth, id, true);
+  }
   return {
     upload: { status: chunk.status, range: chunk.headers.get("range"), completion: final.status },
-    asset,
+    asset: { ...details, deleteStatus, getStatus: 404 },
   };
 }
 
 const success = z.int().min(200).max(299);
 const yes = z.literal(true);
-const placement = z.object({ parentMatched: yes, trashed: z.boolean() });
-const lifecycle = z.object({ lookup: yes, deleteStatus: success, getStatus: z.literal(404) });
 const readable = z.literal([200, 206]);
 const evidence = z
   .object({
@@ -444,23 +402,24 @@ const evidence = z
       email: success,
       inbox: yes,
     }),
-    github: z
-      .object({
-        marker: yes,
-        mentionFree: yes,
-        status: z.literal([200, 404]),
-        permission: z.literal("none").nullable(),
-        closed: z.boolean(),
-      })
-      .refine((v) => (v.status === 404) === (v.permission === null)),
+    github: z.object({
+      marker: yes,
+      mentionFree: yes,
+      closed: z.boolean(),
+    }),
     drive: z.object({
       upload: z.object({
         status: z.literal(308),
         range: z.literal("bytes=0-262143"),
         completion: success,
       }),
-      folder: lifecycle.extend(placement.shape),
-      asset: lifecycle.extend({ active: placement, trash: placement }),
+      asset: z.object({
+        lookup: yes,
+        parentMatched: yes,
+        trashed: z.literal(false),
+        deleteStatus: success,
+        getStatus: z.literal(404),
+      }),
     }),
     attachments: z.object({
       initial: readable,
@@ -469,9 +428,11 @@ const evidence = z
     }),
   })
   .partial();
+
 export function save(path: string | undefined, result: unknown) {
-  if (path)
+  if (path) {
     writeFileSync(path, JSON.stringify(evidence.parse(result)), { mode: 0o600, flag: "wx" });
+  }
 }
 
 async function confirmInbox(prompt: string) {
@@ -487,13 +448,12 @@ async function confirmInbox(prompt: string) {
 
 function configuration(vars: NodeJS.ProcessEnv) {
   const raw = readFileSync(vars.SANDBOX_CONFIG ?? "", "utf8");
-  const { LOCALE, GRACE, MAX_BYTES, ...core } = z
-    .record(z.string(), z.string())
-    .parse(JSON.parse(raw));
-  assert.ok(LOCALE && GRACE && MAX_BYTES);
-  const { secrets } = prepare(JSON.stringify(core), JSON.stringify({ LOCALE, GRACE, MAX_BYTES }));
+  const { LOCALE, MAX_BYTES, ...core } = z.record(z.string(), z.string()).parse(JSON.parse(raw));
+  assert.ok(LOCALE && MAX_BYTES);
+  const { secrets } = prepare(JSON.stringify(core), JSON.stringify({ LOCALE, MAX_BYTES }));
   return secrets;
 }
+
 export async function run(args: string[], vars: NodeJS.ProcessEnv) {
   let secrets: Sandbox;
   try {
@@ -501,9 +461,10 @@ export async function run(args: string[], vars: NodeJS.ProcessEnv) {
   } catch {
     throw new ProbeFailure("Check the merged SANDBOX_CONFIG file");
   }
-  const { targets, login, issue } = selection(args, vars, secrets.REPO);
-  if (vars.PROBE_OUTPUT && existsSync(vars.PROBE_OUTPUT))
+  const { targets, issue } = selection(args, vars, secrets.REPO);
+  if (vars.PROBE_OUTPUT && existsSync(vars.PROBE_OUTPUT)) {
     throw new ProbeFailure("PROBE_OUTPUT already exists");
+  }
   const results: Record<string, unknown> = {};
   for (const name of targets) {
     console.log("Checking", name);
@@ -515,8 +476,7 @@ export async function run(args: string[], vars: NodeJS.ProcessEnv) {
         results.drive = await driveContract(secrets);
         break;
       case "github":
-        assert.ok(login);
-        results.github = await githubContract(secrets, login);
+        results.github = await githubContract(secrets);
         break;
       case "attachments":
         assert.ok(issue);
@@ -527,15 +487,18 @@ export async function run(args: string[], vars: NodeJS.ProcessEnv) {
   try {
     save(vars.PROBE_OUTPUT, results);
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "EEXIST")
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") {
       throw new ProbeFailure("PROBE_OUTPUT already exists");
+    }
     throw new ProbeFailure("Cannot save evidence to PROBE_OUTPUT");
   }
 }
+
 const attachmentDiagnostics = new Set([
   "Attachment expiry timeout",
   "Paste a private image on the sandbox issue",
 ]);
+
 export async function cli(args: string[], vars: NodeJS.ProcessEnv) {
   try {
     await run(args, vars);
@@ -551,4 +514,5 @@ export async function cli(args: string[], vars: NodeJS.ProcessEnv) {
     return 1;
   }
 }
+
 if (import.meta.main) process.exitCode = await cli(process.argv.slice(2), process.env);

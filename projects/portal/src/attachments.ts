@@ -1,9 +1,10 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { deny, type Portal } from "./core.ts";
-import { stream } from "./drive.ts";
+import { streamResponse } from "./drive.ts";
 import { installation } from "./github.ts";
-import { thread } from "./upstream.ts";
+import { flattenPosts, thread } from "./upstream.ts";
+
 export async function signed(html: string) {
   const links: string[] = [];
   const handler = {
@@ -13,8 +14,9 @@ export async function signed(html: string) {
         !/^https:\/\/(private-user-images\.githubusercontent\.com|github-production-user-asset-6210df\.s3\.amazonaws\.com|user-attachments\.githubusercontent\.com)\//i.test(
           raw,
         )
-      )
+      ) {
         return;
+      }
       const url = raw.replaceAll("&amp;", "&");
       if (!links.includes(url)) links.push(url);
     },
@@ -25,6 +27,7 @@ export async function signed(html: string) {
     .text();
   return links;
 }
+
 export const attachments = new Hono<Portal>();
 attachments.get("/attachments/:kind/:number/:node/:index", async (c) => {
   const { kind, number, node, index } = z
@@ -39,17 +42,15 @@ attachments.get("/attachments/:kind/:number/:node/:index", async (c) => {
   for (let attempt = 0; attempt < 2; attempt++) {
     const item = await thread(c.env, token, kind, number);
     if (!item) deny(404);
-    const post = [
-      item,
-      ...item.comments.nodes.flatMap((p) => [p, ...(p.replies?.nodes ?? [])]),
-    ].find((p) => p.id === node);
+    const post = flattenPosts(item).find((p) => p.id === node);
     if (!post) deny(404);
     const url = (await signed(post.bodyHTML))[index];
     if (!url) deny(404);
     const range = c.req.header("Range");
     const result = await fetch(url, { redirect: "manual", headers: range ? { Range: range } : {} });
-    if (result.ok || result.status === 416)
-      return stream(result, result.headers.get("content-type") ?? "", "attachment", false);
+    if (result.ok || result.status === 416) {
+      return streamResponse(result, result.headers.get("content-type") ?? "", "attachment", false);
+    }
     if (![401, 403, 404].includes(result.status)) break;
   }
   deny(502);

@@ -1,300 +1,300 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { type C, deny, hash, id, now, type Portal, sql, title } from "./core.ts";
-import { commit, drive, files, folderMime, locate, start, stream } from "./drive.ts";
-import { activate, linkFolder, parentDrive, transition } from "./drive-recovery.ts";
+import { admin } from "./governance.ts";
+import { purgeAsset, startUpload, streamAsset, transferChunk } from "./storage.ts";
 
-type Asset = {
+const folderIdSchema = z.union([z.uuid(), z.literal("root")]);
+
+type FolderRow = {
   id: string;
-  uri: string;
-  ticket: string | null;
-  claimed: number | null;
-  drive: string;
-  folder_id: string | null;
-  size: number;
-  offset: number;
-  status: string;
-  uploader: string;
+  parent: string | null;
   name: string;
-  mime: string;
+  owner_group_id: string | null;
 };
+
+type EntryRow = {
+  id: string;
+  folder_id: string;
+  asset_id: string;
+  name: string;
+  creator: string;
+  trashed_at: number | null;
+  owner_group_id: string | null;
+};
+
+async function isGroupLead(c: C, groupId: string) {
+  return !!(await sql(
+    c,
+    "SELECT 1 FROM roster WHERE group_id=? AND member=? AND rank='lead'",
+    groupId,
+    c.var.member.id,
+  ).first());
+}
+
+async function loadFolder(c: C, folderId: string) {
+  const folder = await sql(
+    c,
+    "SELECT id,parent,name,owner_group_id FROM folders WHERE id=?",
+    folderId,
+  ).first<FolderRow>();
+  if (!folder) deny(404);
+  return folder;
+}
+
+async function canWriteFolder(c: C, folder: FolderRow) {
+  if (c.var.member.role === "admin") return true;
+  if (!folder.owner_group_id) return true;
+  return isGroupLead(c, folder.owner_group_id);
+}
+
+async function canManageEntry(c: C, entry: EntryRow) {
+  if (c.var.member.role === "admin" || entry.creator === c.var.member.id) return true;
+  if (entry.owner_group_id && (await isGroupLead(c, entry.owner_group_id))) return true;
+  return false;
+}
+
 export const library = new Hono<Portal>();
+
+// Layer 2: Immutable Asset upload, streaming, and explicit admin destruction.
 library.post("/uploads", async (c) => {
-  const { name, size, mime, folder_id } = z
+  const input = z
     .object({
       name: title,
       size: z.int().positive(),
       mime: z.string().regex(/^[\w.+-]+\/[\w.+-]+$/),
-      folder_id: z
-        .union([z.uuid(), z.literal("root")])
-        .nullable()
-        .default(null),
     })
     .parse(await c.req.json());
-  if (size > Number(c.env.MAX_BYTES)) deny(413);
-  const key = id();
-  const uri = await start(c.env, key, name, mime, size, await parentDrive(c.env, folder_id));
-  await sql(
-    c,
-    "INSERT INTO assets(id,name,size,mime,folder_id,uploader,uri,orphan) VALUES(?,?,?,?,?,?,?,?)",
-    key,
-    name,
-    size,
-    mime,
-    folder_id,
-    c.var.member.id,
-    uri,
-    now(),
-  ).run();
-  return c.json({ id: key });
+  return c.json(await startUpload(c, input));
 });
-function chunkRange(c: C, file: Asset, probe: boolean) {
-  const range = probe ? `bytes */${file.size}` : (c.req.header("content-range") ?? "");
-  if (!probe) {
-    const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range);
-    if (!match || Number(match[3]) !== file.size) deny(400);
-    const [, from, to] = match.map(Number);
-    const length = to - from + 1;
-    if (
-      from !== file.offset ||
-      to >= file.size ||
-      length < 1 ||
-      length > 8388608 ||
-      length !== Number(c.req.header("content-length")) ||
-      (to + 1 < file.size && length % 262144)
-    )
-      deny(400);
-  }
-  const final = !probe && range.endsWith("-" + (file.size - 1) + "/" + file.size);
-  return { range, final };
-}
-async function transfer(c: C, probe: boolean) {
-  const key = c.req.param("id");
-  const file = await sql(
-    c,
-    "SELECT * FROM assets WHERE id=? AND uploader=?",
-    key,
-    c.var.member.id,
-  ).first<Asset>();
-  if (!file) deny(404);
-  if (file.status === "active") return c.json({ offset: file.size, id: key });
-  // A probe owns its own ticket; it may only replace an expired transfer.
-  if (file.ticket && (!probe || !file.claimed || file.claimed >= now() - 3600)) deny(409);
-  const done = { offset: file.size, id: key };
-  if (file.status === "finalizing") {
-    const driveId = await locate(c.env, file.id, await parentDrive(c.env, file.folder_id), "asset");
-    if (driveId) {
-      await commit(activate(c.env, file, driveId), file.id);
-      return c.json(done);
-    }
-    if (!probe) deny(409);
-  } else if (file.status !== "uploading") deny(409);
-  const { range, final } = chunkRange(c, file, probe);
-  const ticket = id();
-  const claim = await sql(
-    c,
-    `UPDATE assets SET claimed=?,ticket=?,status=?
-    WHERE id=? AND status=? AND ticket IS ? AND offset=?`,
-    now(),
-    ticket,
-    final ? "finalizing" : file.status,
-    key,
-    file.status,
-    file.ticket,
-    file.offset,
-  ).run();
-  if (!claim.meta.changes) deny(409);
-  const unlock = sql(c, "UPDATE assets SET ticket=NULL WHERE id=? AND ticket=?", key, ticket);
-  try {
-    const { offset, save } = await sendChunk(c, { ...file, ticket }, probe, range);
-    await commit(save, file.id, unlock);
-    return c.json(offset === file.size ? done : { offset });
-  } catch (error) {
-    // Preserve an uncertain final chunk for lookup, but allow the client to check its session now.
-    await unlock.run();
-    throw error;
-  }
-}
-async function sendChunk(c: C, file: Asset, probe: boolean, range: string) {
-  const key = file.id;
-  const release = sql(
-    c,
-    "UPDATE assets SET status='uploading',ticket=NULL,claimed=NULL WHERE id=? AND ticket IS ?",
-    key,
-    file.ticket,
-  );
-  const r = await drive(
-    c.env,
-    file.uri,
-    {
-      method: "PUT",
-      headers: { "Content-Range": range, "Content-Type": file.mime },
-      body: probe ? new Uint8Array() : c.req.raw.body,
-    },
-    probe ? undefined : release,
-  );
-  if (r.status === 308) {
-    const received = r.headers.get("Range");
-    const offset = received ? Number(received.split("-")[1]) + 1 : 0;
-    return {
-      offset,
-      save: sql(
-        c,
-        "UPDATE assets SET offset=max(offset,?),status='uploading',claimed=NULL,ticket=NULL WHERE id=? AND ticket IS ? AND status IN ('uploading','finalizing')",
-        offset,
-        key,
-        file.ticket,
-      ),
-    };
-  }
-  if (!r.ok) deny(502);
-  const data = await r.json<{ id: string }>();
-  if (!data.id) deny(502);
-  return { offset: file.size, save: activate(c.env, file, data.id) };
-}
-library.put("/uploads/:id", (c) => transfer(c, false));
-library.post("/uploads/:id", (c) => transfer(c, true));
-library.get("/assets/:id", async (c) => {
-  const file = await sql(
-    c,
-    "SELECT * FROM assets WHERE id=? AND status='active'",
-    c.req.param("id"),
-  ).first<Asset>();
-  if (!file) deny(404);
-  const range = c.req.header("Range");
-  const r = await drive(c.env, `${files}/${file.drive}?alt=media`, {
-    headers: range ? { Range: range } : {},
-  });
-  return stream(r, file.mime, file.name, c.req.query("download") !== undefined);
+
+library.put("/uploads/:id", async (c) => c.json(await transferChunk(c, c.req.param("id"), false)));
+library.post("/uploads/:id", async (c) => c.json(await transferChunk(c, c.req.param("id"), true)));
+library.get("/assets/:id", (c) => streamAsset(c, c.req.param("id")));
+
+library.post("/assets/:id/purge", async (c) => {
+  admin(c);
+  await purgeAsset(c, c.req.param("id"));
+  return c.json({});
 });
+
+// Layer 3: Pure-D1 Library (Folders and Library Entries).
 library.get("/files", async (c) => {
-  const [folders, assets] = await c.env.DB.batch([
+  const isAdmin = c.var.member.role === "admin" ? 1 : 0;
+  const memberId = c.var.member.id;
+  const [folders, entries, assets] = await c.env.DB.batch([
+    sql(c, "SELECT id,parent,name,owner_group_id FROM folders ORDER BY name"),
     sql(
       c,
-      "SELECT id,name,parent,owner_group_id FROM folders WHERE id!='root' AND status='active' ORDER BY name",
+      `SELECT e.id,e.folder_id,e.asset_id,e.name,e.creator,e.created,e.trashed_at,
+         a.mime,a.size,a.name AS asset_name,f.owner_group_id
+       FROM library_entries e
+       JOIN assets a ON a.id=e.asset_id AND a.status='active'
+       JOIN folders f ON f.id=e.folder_id
+       WHERE e.trashed_at IS NULL
+         OR ?=1
+         OR e.creator=?
+         OR EXISTS(
+           SELECT 1 FROM roster r
+           WHERE r.group_id=f.owner_group_id AND r.member=? AND r.rank='lead'
+         )
+       ORDER BY e.name`,
+      isAdmin,
+      memberId,
+      memberId,
     ),
     sql(
       c,
-      "SELECT id,name,folder_id,size,mime,status,uploader FROM assets WHERE status='active' AND (folder_id IS NOT NULL OR uploader=? OR ?) OR (status='trashed' AND ?) ORDER BY name",
-      c.var.member.id,
-      c.var.member.role === "admin",
-      c.var.member.role === "admin",
+      `SELECT id,name,size,mime,status,uploader,created FROM assets
+       WHERE status IN ('active','purging') AND (?=1 OR uploader=?)
+       ORDER BY created DESC`,
+      isAdmin,
+      memberId,
     ),
   ]);
-  return c.json({ folders: folders.results, assets: assets.results });
+  return c.json({
+    folders: folders.results,
+    entries: entries.results,
+    assets: assets.results,
+  });
 });
+
 library.post("/folders", async (c) => {
   const data = z
     .object({
       name: title,
       requestId: z.uuid().optional(),
-      parent: z.uuid().nullable().default(null),
+      parent: folderIdSchema.default("root"),
       group: z.uuid().nullable().default(null),
     })
     .parse(await c.req.json());
-  if (data.group && c.var.member.role !== "admin" && !(await lead(c, data.group))) deny();
+
+  const parent = await loadFolder(c, data.parent);
+  const isAdmin = c.var.member.role === "admin";
+  let ownerGroup = data.group;
+  if (!isAdmin) {
+    if (!parent.owner_group_id || !(await isGroupLead(c, parent.owner_group_id))) deny();
+    if (data.group && data.group !== parent.owner_group_id) deny();
+    ownerGroup = parent.owner_group_id;
+  }
+
   const key = id();
-  const actor = c.var.member.id;
   const request = data.requestId ?? id();
-  const fingerprint = await hash(c.env, JSON.stringify(data));
-  const parent = await parentDrive(c.env, data.parent);
-  const claim = await sql(
+  const fingerprint = await hash(c.env, JSON.stringify({ ...data, group: ownerGroup }));
+  const inserted = await sql(
     c,
-    `INSERT INTO folders(id,parent,name,owner_group_id,creator,request,fingerprint,claimed,status)
-    VALUES(?,?,?,?,?,?,?,?,'creating') ON CONFLICT(creator,request) DO NOTHING`,
+    `INSERT INTO folders(id,parent,name,owner_group_id,creator,request,fingerprint,created)
+     VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(creator,request) DO NOTHING`,
     key,
-    data.parent,
+    parent.id,
     data.name,
-    data.group,
-    actor,
+    ownerGroup,
+    c.var.member.id,
     request,
     fingerprint,
     now(),
   ).run();
-  if (!claim.meta.changes) {
+  if (!inserted.meta.changes) {
     const existing = await sql(
       c,
-      "SELECT id,drive,fingerprint FROM folders WHERE creator=? AND request=?",
-      actor,
+      "SELECT id,fingerprint FROM folders WHERE creator=? AND request=?",
+      c.var.member.id,
       request,
-    ).first<{ id: string; drive: string | null; fingerprint: string }>();
+    ).first<{ id: string; fingerprint: string }>();
     if (!existing || existing.fingerprint !== fingerprint) deny(409);
-    if (!existing.drive) {
-      const found = await locate(c.env, existing.id, parent, "folder");
-      if (!found) deny(409);
-      await commit(linkFolder(c.env, existing.id, found), existing.id);
-    }
     return c.json({ id: existing.id });
   }
-  const result = await drive(
-    c.env,
-    files,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: data.name,
-        mimeType: folderMime,
-        parents: [parent],
-        appProperties: { portalId: key, portalKind: "folder" },
-      }),
-    },
-    sql(c, "DELETE FROM folders WHERE id=? AND status='creating'", key),
-  );
-  const created = await result.json<{ id: string }>();
-  if (!created.id) deny(502);
-  await commit(linkFolder(c.env, key, created.id), key);
   return c.json({ id: key });
 });
-async function lead(c: C, group_id: string) {
-  return sql(
-    c,
-    "SELECT 1 FROM roster WHERE group_id=? AND member=? AND rank='lead'",
-    group_id,
-    c.var.member.id,
-  ).first();
-}
-library.post("/assets/:id", async (c) => {
+
+library.post("/folders/:id", async (c) => {
+  const folderId = c.req.param("id");
+  if (folderId === "root") deny();
+  const folder = await loadFolder(c, folderId);
+  const isAdmin = c.var.member.role === "admin";
+  if (!isAdmin && (!folder.owner_group_id || !(await isGroupLead(c, folder.owner_group_id)))) {
+    deny();
+  }
   const data = z
     .object({
-      folder: z.union([z.uuid(), z.literal("root")]).nullable(),
+      name: title.optional(),
+      group: z.uuid().nullable().optional(),
+    })
+    .parse(await c.req.json());
+  if (!isAdmin && data.group !== undefined && data.group !== folder.owner_group_id) deny();
+  await sql(
+    c,
+    "UPDATE folders SET name=?,owner_group_id=? WHERE id=?",
+    data.name ?? folder.name,
+    data.group === undefined ? folder.owner_group_id : data.group,
+    folderId,
+  ).run();
+  return c.json({});
+});
+
+library.post("/folders/:id/delete", async (c) => {
+  const folderId = c.req.param("id");
+  if (folderId === "root") deny();
+  const folder = await loadFolder(c, folderId);
+  if (
+    c.var.member.role !== "admin" &&
+    (!folder.owner_group_id || !(await isGroupLead(c, folder.owner_group_id)))
+  ) {
+    deny();
+  }
+  const occupied = await sql(
+    c,
+    `SELECT 1 FROM folders WHERE parent=?
+     UNION ALL
+     SELECT 1 FROM library_entries WHERE folder_id=?
+     LIMIT 1`,
+    folderId,
+    folderId,
+  ).first();
+  if (occupied) deny(409);
+  await sql(c, "DELETE FROM folders WHERE id=?", folderId).run();
+  return c.json({});
+});
+
+library.post("/library/entries", async (c) => {
+  const data = z
+    .object({
+      assetId: z.uuid(),
+      folderId: folderIdSchema.default("root"),
+      name: title.optional(),
+    })
+    .parse(await c.req.json());
+  const folder = await loadFolder(c, data.folderId);
+  if (!(await canWriteFolder(c, folder))) deny();
+  const asset = await sql(
+    c,
+    "SELECT id,name FROM assets WHERE id=? AND status='active'",
+    data.assetId,
+  ).first<{ id: string; name: string }>();
+  if (!asset) deny(404);
+  const entryId = id();
+  await sql(
+    c,
+    `INSERT INTO library_entries(id,folder_id,asset_id,name,creator,created)
+     VALUES(?,?,?,?,?,?)`,
+    entryId,
+    folder.id,
+    asset.id,
+    data.name ?? asset.name,
+    c.var.member.id,
+    now(),
+  ).run();
+  return c.json({ id: entryId });
+});
+
+library.post("/library/entries/:id", async (c) => {
+  const entryId = c.req.param("id");
+  const entry = await sql(
+    c,
+    `SELECT e.id,e.folder_id,e.asset_id,e.name,e.creator,e.trashed_at,f.owner_group_id
+     FROM library_entries e JOIN folders f ON f.id=e.folder_id
+     WHERE e.id=?`,
+    entryId,
+  ).first<EntryRow>();
+  if (!entry) deny(404);
+  if (!(await canManageEntry(c, entry))) deny();
+
+  const data = z
+    .object({
+      name: title.optional(),
+      folderId: folderIdSchema.optional(),
+      trash: z.boolean().optional(),
+      restore: z.boolean().optional(),
       purge: z.boolean().optional(),
     })
     .parse(await c.req.json());
-  const file = await sql(
-    c,
-    "SELECT a.*,f.owner_group_id FROM assets a LEFT JOIN folders f ON a.folder_id=f.id WHERE a.id=? AND a.status!='purged'",
-    c.req.param("id"),
-  ).first<Asset & { owner_group_id: string }>();
-  if (!file) deny(404);
-  if (file.status !== "active" && file.status !== "trashed") deny(409);
-  const admin = c.var.member.role === "admin";
-  const restore = file.status === "trashed";
-  if (restore && !admin) deny();
+
   if (data.purge) {
-    if (!admin || !restore) deny();
-    await transition(c.env, file, { status: "purging" });
+    if (entry.trashed_at === null) deny(409);
+    await sql(c, "DELETE FROM library_entries WHERE id=?", entryId).run();
     return c.json({});
   }
-  if (restore && !data.folder) deny(400);
-  if (
-    !admin &&
-    file.uploader !== c.var.member.id &&
-    (!file.owner_group_id || !(await lead(c, file.owner_group_id)))
-  )
-    deny();
-  const from = await parentDrive(c.env, file.folder_id);
-  const to = await parentDrive(c.env, data.folder);
-  if (file.folder_id !== data.folder || restore) {
-    await transition(c.env, file, {
-      status: restore ? "restoring" : "moving",
-      from,
-      to,
-      target: data.folder,
-    });
+
+  let targetFolder = entry.folder_id;
+  if (data.folderId !== undefined && data.folderId !== entry.folder_id) {
+    const dest = await loadFolder(c, data.folderId);
+    if (!(await canWriteFolder(c, dest))) deny();
+    targetFolder = dest.id;
   }
+
+  const nextTrashed = data.trash ? now() : data.restore ? null : entry.trashed_at;
+  await sql(
+    c,
+    "UPDATE library_entries SET name=?,folder_id=?,trashed_at=? WHERE id=?",
+    data.name ?? entry.name,
+    targetFolder,
+    nextTrashed,
+    entryId,
+  ).run();
   return c.json({});
 });
+
+// Member avatar (decoupled from Library Folder placement).
 library.post("/avatar", async (c) => {
   const data = z
     .object({ id: z.uuid().nullable().default(null), sync: z.boolean().default(false) })
@@ -302,12 +302,16 @@ library.post("/avatar", async (c) => {
   const result = await sql(
     c,
     `UPDATE members SET avatar=?,sync_avatar=? WHERE id=?
-    AND (? IS NULL OR EXISTS(SELECT 1 FROM assets WHERE id=? AND mime IN ('image/jpeg','image/png','image/webp','image/gif','image/avif') AND status='active'))`,
+     AND (? IS NULL OR EXISTS(
+       SELECT 1 FROM assets
+       WHERE id=? AND mime IN ('image/jpeg','image/png','image/webp','image/gif','image/avif')
+         AND status='active'
+     ))`,
     data.sync ? null : data.id,
-    data.sync,
+    data.sync ? 1 : 0,
     c.var.member.id,
-    data.id,
-    data.id,
+    data.sync ? null : data.id,
+    data.sync ? null : data.id,
   ).run();
   if (!result.meta.changes) deny(400);
   return c.json({});

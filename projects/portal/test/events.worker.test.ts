@@ -1,10 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 import worker from "../src/worker.ts";
-import { network } from "./network.ts";
+import { network, root } from "./network.ts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
+
 it("verifies exact webhook bytes and deduplicates successful deliveries", async () => {
   const { bindings, jobs } = await network();
   const raw = JSON.stringify({
@@ -39,44 +40,133 @@ it("verifies exact webhook bytes and deduplicates successful deliveries", async 
   expect((await post(raw)).ok).toBe(true);
   expect(jobs).toHaveLength(1);
 });
-it("coalesces assignments until the recipient reads the root", async () => {
-  const { owner, member, bindings, jobs, mail, request } = await network();
-  const me = await (await request("/me", undefined, member)).json<{ id: string }>();
-  const create = () =>
-    request("/issues", { title: "Walk", body: "Intro", assigned: [me.id] }, owner);
-  await create();
+
+it("coalesces assignments until the recipient reads the root and notifies assignees on state and board changes", async () => {
+  const { owner, member, connect, bindings, jobs, mail, request } = await network();
+  // Even after connecting a GitHub External Identity, notifications stay enabled by default!
+  await connect();
+  const me = await (await request("/me", undefined, member)).json<{ id: string; email: string }>();
+  await request("/issues", { title: "Walk", body: "Intro", assigned: [me.id] }, owner);
   expect(jobs).toHaveLength(1);
-  const consume = () => worker.queue({ messages: [{ body: jobs[0] }] }, bindings);
+  const consume = (job = jobs.at(-1)) => {
+    if (!job) throw Error("Missing job");
+    return worker.queue({ messages: [{ body: job }] }, bindings);
+  };
   await consume();
   await consume();
   expect(mail.filter((m) => m.subject.startsWith("Re:"))).toHaveLength(1);
+
+  // Reading the Root Thread clears unread state so a subsequent state change sends a fresh email.
   await request("/issues/1", undefined, member);
+  await request("/issues/1", { action: "state", state: "CLOSED" }, owner);
   await consume();
-  expect(mail.filter((m) => m.subject.startsWith("Re:"))).toHaveLength(2);
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(2);
+
+  // Board status change also notifies active assignees after reading.
+  await request("/issues/1", undefined, member);
+  await request("/status/1", { project: 1, item: "P1", option: "O" }, owner);
+  await consume();
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(3);
+
+  // Opting out silences future emails.
+  await request("/issues/1", undefined, member);
+  await request("/profile", { name: "Example", real: "Member", notify: false }, member);
+  await request("/issues/1", { action: "state", state: "OPEN" }, owner);
+  await consume();
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(3);
 });
 
-import { root } from "./network.ts";
+it("notifies bound Members on native GitHub @login mentions and never notifies on self-actions", async () => {
+  const { request, member, owner, connect, mail, issues, bindings } = await network();
+  await connect();
+  const me = await (await request("/me", undefined, member)).json<{ email: string }>();
 
-it("does not send a proxied author mail for their own webhook reply", async () => {
-  const { request, member, mail, handler, bindings } = await network();
-  await request("/issues", { title: "Walk", body: "Intro" }, member);
-  handler.write = () => ({ addComment: { commentEdge: { node: { id: "C" } } } });
-  expect((await request("/issues/1", { action: "comment", body: "Update" }, member)).ok).toBe(true);
-  handler.read = () => ({
-    repository: {
-      issue: {
-        ...root,
-        comments: { pageInfo: {}, nodes: [{ id: "C", body: "Update", author: { login: "bot" } }] },
-      },
-    },
+  // Native GitHub issue mentioning @writer notifies the bound Member.
+  issues.push({
+    ...root,
+    id: "I_gh",
+    number: 1,
+    title: "Native mention",
+    body: "Please inspect @writer",
+    author: { id: "U_other", login: "outsider" },
+    url: "https://github.com/demo/work/issues/1",
+    updatedAt: new Date().toISOString(),
   });
   await worker.queue(
     {
       messages: [
-        { body: { kind: "issues", number: 1, node: "C", sender: "APP", reason: "created" } },
+        {
+          body: {
+            kind: "issues",
+            number: 1,
+            node: "I_gh",
+            sender: "U_other",
+            reason: "opened",
+          },
+        },
       ],
     },
     bindings,
   );
-  expect(mail.filter((m) => m.subject.startsWith("Re:"))).toHaveLength(0);
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(1);
+
+  // Self-triggered reply on Portal never emails the author even when webhook echoes back.
+  await request("/issues", { title: "Walk", body: "Intro" }, member);
+  await request("/issues/2", { action: "comment", body: "Update" }, member);
+  await worker.queue(
+    {
+      messages: [
+        { body: { kind: "issues", number: 2, node: "C_1", sender: "APP", reason: "created" } },
+      ],
+    },
+    bindings,
+  );
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(1);
+
+  // Native GitHub assigned webhook does not notify Portal Members (Portal Assignments are separate).
+  await request("/issues/1", undefined, member);
+  await worker.queue(
+    {
+      messages: [
+        {
+          body: {
+            kind: "issues",
+            number: 1,
+            node: "I_gh",
+            sender: "U_other",
+            reason: "assigned",
+          },
+        },
+      ],
+    },
+    bindings,
+  );
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(1);
+
+  // Native GitHub comment authored by @writer mentioning @writer never self-notifies.
+  issues[0].comments.nodes.push({
+    id: "C_self",
+    body: "Self note @writer",
+    author: { id: "U_1", login: "writer" },
+    updatedAt: new Date().toISOString(),
+  });
+  issues[0].comments.totalCount = 1;
+  await worker.queue(
+    {
+      messages: [
+        {
+          body: {
+            kind: "issues",
+            number: 1,
+            node: "C_self",
+            sender: "U_1",
+            reason: "created",
+          },
+        },
+      ],
+    },
+    bindings,
+  );
+  expect(mail.filter((m) => m.subject.startsWith("Re:") && m.to === me.email)).toHaveLength(1);
+  expect(owner).toBeTruthy();
 });

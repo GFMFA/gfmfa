@@ -28,7 +28,6 @@ export default defineConfig({
       DRIVE_ROOT: bindings.secret(),
       DRIVE_CLIENT: bindings.secret(),
       DRIVE_SECRET: bindings.secret(),
-      GRACE: bindings.secret(),
       MAX_BYTES: bindings.secret(),
       LOCALE: bindings.secret(),
       DB: bindings.d1({ id: process.env.PORTAL_DB }),

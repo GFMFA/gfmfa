@@ -2,19 +2,25 @@ import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { english } from "./copy.ts";
+
 export type Member = {
   id: string;
   name: string;
   real: string;
   email: string;
   role: "admin" | "member";
-  notify: number | null;
+  summary: string;
+  phone: string;
+  contact: string;
+  notify: number;
+  avatar: string | null;
+  sync_avatar: number;
 };
+
 export type Bindings = {
   DB: D1Database;
   KEY: string;
   WEBHOOK: string;
-  GRACE: string;
   EVENTS: { send(job: import("./events.ts").Job): Promise<void> };
   DRIVE_CLIENT: string;
   DRIVE_SECRET: string;
@@ -40,6 +46,7 @@ export type Bindings = {
   };
   LOCALE?: string;
 };
+
 export type Portal = { Bindings: Bindings; Variables: { member: Member; session: string } };
 export type C = Context<Portal>;
 export const id = () => crypto.randomUUID();
@@ -51,12 +58,15 @@ export const title = z
   .max(120)
   .refine((v) => !v.includes("\0"));
 export const email = z.email().toLowerCase();
+
 export function deny(status: 400 | 401 | 403 | 404 | 409 | 413 | 429 | 502 = 403): never {
   throw new HTTPException(status);
 }
+
 export function sql(c: C, query: string, ...params: unknown[]) {
   return c.env.DB.prepare(query).bind(...params);
 }
+
 export async function hash(env: Bindings, value: string) {
   const bytes = new TextEncoder();
   const key = await crypto.subtle.importKey(
@@ -72,9 +82,11 @@ export async function hash(env: Bindings, value: string) {
     ),
   );
 }
+
 export function send(e: Bindings, to: string, subject: string, text: string) {
   return e.EMAIL.send({ from: { email: e.FROM, name: e.SENDER }, to, subject, text });
 }
+
 export const catalog = z
   .object({
     signIn: z.string(),
@@ -85,6 +97,7 @@ export const catalog = z
     taxonomy: z.record(z.string(), z.string()),
   })
   .partial();
+
 export function messages(e: Bindings) {
   const parsed = catalog.safeParse(JSON.parse(e.LOCALE || "{}"));
   if (!parsed.success) throw Error("Invalid locale");

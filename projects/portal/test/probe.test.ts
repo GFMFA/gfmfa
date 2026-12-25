@@ -12,10 +12,12 @@ const { selection } = probe;
 
 const repo = "private/sandbox";
 const env = { CONFIRM_SANDBOX: repo };
+
 test("both commands require exact confirmation and validate all selected targets up front", () => {
   for (const args of [["deployment"], ["contracts", "drive"]]) {
-    for (const confirm of [undefined, repo.toUpperCase()])
+    for (const confirm of [undefined, repo.toUpperCase()]) {
       assert.throws(() => selection(args, { CONFIRM_SANDBOX: confirm }, repo), /CONFIRM_SANDBOX/);
+    }
   }
   for (const args of [
     [],
@@ -23,15 +25,17 @@ test("both commands require exact confirmation and validate all selected targets
     ["contracts"],
     ["contracts", "other"],
     ["contracts", "github", "attachments"],
-  ])
+  ]) {
     assert.throws(() => selection(args, env, repo));
-  for (const issue of ["0", "1e2", "-2", "9007199254740992"])
+  }
+  for (const issue of ["0", "1e2", "-2", "9007199254740992"]) {
     assert.throws(() =>
       selection(["contracts", "attachments"], { ...env, ATTACHMENT_ISSUE: issue }, repo),
     );
-  assert.throws(() => selection(["contracts", "github"], { ...env, PROBE_LOGIN: "../bad" }, repo));
-  for (const target of ["github", "drive"])
+  }
+  for (const target of ["github", "drive"]) {
     assert.deepEqual(selection(["contracts", target], env, repo).targets, [target]);
+  }
   assert.deepEqual(selection(["deployment"], env, repo).targets, ["deployment"]);
   assert.deepEqual(
     selection(
@@ -62,18 +66,19 @@ const sandbox = {
   DRIVE_SECRET: "secret",
   DRIVE_REFRESH: "refresh",
   LOCALE: "{}",
-  GRACE: "60",
   MAX_BYTES: "1000000",
 };
 const json = (value: unknown, status = 200) => Response.json(value, { status });
+
 function githubRead(url: string, init?: RequestInit) {
   if (url.endsWith("/access_tokens")) return json({ token: "ghs_app" }, 201);
   const { query } = JSON.parse(String(init?.body));
-  if (query.includes("projectsV2"))
+  if (query.includes("projectsV2")) {
     return json({
       data: { organization: { projectsV2: { nodes: [], pageInfo: { hasNextPage: false } } } },
     });
-  if (query.includes("issueTypes"))
+  }
+  if (query.includes("issueTypes")) {
     return json({
       data: {
         repository: {
@@ -84,12 +89,14 @@ function githubRead(url: string, init?: RequestInit) {
         },
       },
     });
+  }
   throw Error("Unexpected request");
 }
+
 test("only readable repository Contents allow an absent template directory", async (t) => {
-  let root = 403,
-    directory = 404,
-    attempts = 0;
+  let root = 403;
+  let directory = 404;
+  let attempts = 0;
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     if (url.endsWith("/contents")) return json([], root);
     if (url.endsWith("/ISSUE_TEMPLATE")) {
@@ -111,21 +118,27 @@ test("only readable repository Contents allow an absent template directory", asy
   await assert.rejects(probe.repositoryChecks(sandbox));
 });
 
-test("deployment uses only the checked grant, deletes even on read failure and requires a fresh inbox confirmation", async (t) => {
-  let scope = "https://www.googleapis.com/auth/drive.file",
-    parent = "wrong",
-    deleted = 0,
-    email = 0;
+test("deployment verifies flat Drive round-trip, deletes even on read failure and requires inbox confirmation", async (t) => {
+  let scope = "https://www.googleapis.com/auth/drive.file";
+  let parent = "wrong";
+  let deleted = 0;
+  let email = 0;
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     if (url.endsWith("/contents")) return json([]);
     if (url.endsWith("/ISSUE_TEMPLATE")) return json({}, 404);
     if (url.includes("oauth2")) return json({ scope, access_token: "checked" });
-    if (url.includes("/drive/")) {
+    if (url.includes("/upload/drive/")) {
       assert.equal(new Headers(init?.headers).get("authorization"), "Bearer checked");
       if (init?.method === "POST") {
         assert.deepEqual(JSON.parse(String(init.body)).parents, ["root"]);
-        return json({ id: "folder" });
+        return new Response(null, {
+          headers: { location: "https://www.googleapis.com/upload/drive/v3/files?upload_id=probe" },
+        });
       }
+      return json({ id: "probe-asset" });
+    }
+    if (url.includes("/drive/")) {
+      assert.equal(new Headers(init?.headers).get("authorization"), "Bearer checked");
       if (init?.method === "DELETE") {
         deleted++;
         return new Response(null, { status: 204 });
@@ -158,27 +171,22 @@ test("deployment uses only the checked grant, deletes even on read failure and r
   assert.equal(email, 2);
 });
 
-test("installation verifies a real non-collaborator and cleans up even after bad rendering", async (t) => {
-  let permission = "none",
-    html = "<p>＠local</p>",
-    reject = true,
-    closed = true,
-    accountStatus = 200,
-    partial = false,
-    title = "";
-  const actions: string[] = [],
-    logs: string[] = [];
+test("GitHub contract checks non-pinging mention rendering and cleans up even after bad rendering", async (t) => {
+  let html = "<p>＠local</p>";
+  let reject = true;
+  let closed = true;
+  let partial = false;
+  let title = "";
+  const actions: string[] = [];
+  const logs: string[] = [];
   t.mock.method(console, "error", (...args: unknown[]) => logs.push(args.join(" ")));
-  const user = { login: "octocat", node_id: "U" };
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     if (url.endsWith("/access_tokens")) return json({ token: "ghs_app" });
     assert.equal(new Headers(init?.headers).get("authorization"), "Bearer ghs_app");
-    if (url.endsWith("/users/octocat")) return json(user, accountStatus);
-    if (url.endsWith("/collaborators/octocat/permission")) return json({ permission, user });
     if (url.endsWith("/issues/98765")) return json({ node_id: "I", number: 98765, title });
     const data = JSON.parse(String(init?.body));
     if (url.endsWith("/issues")) {
-      assert.match(data.body, /＠local/);
+      assert.equal(data.body, "＠local");
       actions.push("create");
       title = data.title;
       if (partial) return json({ number: 98765 }, 201);
@@ -204,13 +212,10 @@ test("installation verifies a real non-collaborator and cleans up even after bad
     }
     return json({ data: { node: { bodyHTML: html } } });
   });
-  const check = () => probe.githubContract(sandbox, "octocat");
-  const result = await check();
-  assert.deepEqual(result, {
+  const check = () => probe.githubContract(sandbox);
+  assert.deepEqual(await check(), {
     marker: true,
     mentionFree: true,
-    status: 200,
-    permission: "none",
     closed: true,
   });
   assert.match(logs.join(" "), /98765/);
@@ -219,11 +224,6 @@ test("installation verifies a real non-collaborator and cleans up even after bad
   closed = false;
   await assert.rejects(check(), /cleanup/);
   reject = false;
-  await assert.rejects(check());
-  permission = "read";
-  await assert.rejects(check());
-  permission = "none";
-  accountStatus = 404;
   await assert.rejects(check());
   assert.deepEqual(actions, [
     "create",
@@ -238,7 +238,6 @@ test("installation verifies a real non-collaborator and cleans up even after bad
     "create",
     "delete",
   ]);
-  accountStatus = 200;
   partial = true;
   actions.length = 0;
   await assert.rejects(check());
@@ -255,42 +254,48 @@ function mockDrive(
 ) {
   const fake = driveFake(() => {});
   const requests = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
-    if (url.includes("oauth2"))
+    if (url.includes("oauth2")) {
       return json({ access_token: "drive", scope: "https://www.googleapis.com/auth/drive.file" });
+    }
     return intercept ? intercept(url, init, fake) : fake.fetch(url, init);
   });
   return { fake, requests };
 }
-test("Drive verifies both lifecycles and attempts both deletions after a failed assertion", async (t) => {
-  let fail = false,
-    deletes = 0;
+
+test("Drive contract verifies flat chunked upload, portalId lookup and DELETE -> 404 under DRIVE_ROOT", async (t) => {
+  let fail = false;
   const logs: string[] = [];
   t.mock.method(console, "error", (...args: unknown[]) => logs.push(args.join(" ")));
   const { fake } = mockDrive(t, async (url, init, fake) => {
-    if (fail && init.method === "PATCH") return json({}, 500);
-    if (fail && init.method === "DELETE" && ++deletes === 1) throw Error("private-secret");
+    if (fail && init.method === "DELETE") throw Error("private-secret");
     return fake.fetch(url, init);
   });
   const result = await probe.driveContract(sandbox);
   assert.equal(fake.files.size, 0);
-  assert.equal(fake.lookups.length, 2);
-  assert.deepEqual(result.upload, { status: 308, range: "bytes=0-262143", completion: 200 });
-  assert.equal(result.asset.trash.trashed, true);
-  assert.equal(result.folder.getStatus, 404);
+  assert.equal(fake.lookups.length, 1);
+  assert.deepEqual(result, {
+    upload: { status: 308, range: "bytes=0-262143", completion: 200 },
+    asset: {
+      lookup: true,
+      parentMatched: true,
+      trashed: false,
+      deleteStatus: 204,
+      getStatus: 404,
+    },
+  });
   fail = true;
   await assert.rejects(probe.driveContract(sandbox), /cleanup/);
-  assert.equal(deletes, 2);
   assert.ok(logs.join(" ").includes([...fake.files.keys()][0]));
   assert.doesNotMatch(logs.join(" "), /private-secret/);
 });
 
 test("attachment reads require one stable path, expiry within twenty minutes and fresh access", async (t) => {
   const link = "https://private-user-images.githubusercontent.com/path";
-  let urls = [link + "?old"],
-    refreshed = link + "?new",
-    expires = true,
-    time = 0,
-    reads = 0;
+  let urls = [link + "?old"];
+  let refreshed = link + "?new";
+  let expires = true;
+  let time = 0;
+  let reads = 0;
   const clock = {
     now: () => time,
     wait: async (ms: number) => {
@@ -334,8 +339,6 @@ test("only allowlisted values survive anywhere in exclusive evidence files", (t)
   const dir = mkdtempSync(join(tmpdir(), "portal-proof-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "proof.json");
-  const metadata = { parentMatched: true, trashed: false };
-  const cleanup = { lookup: true, deleteStatus: 204, getStatus: 404 };
   const proof = {
     deployment: {
       taxonomy: true,
@@ -351,15 +354,18 @@ test("only allowlisted values survive anywhere in exclusive evidence files", (t)
     github: {
       marker: true,
       mentionFree: true,
-      status: 200,
-      permission: "none",
       closed: true,
     },
     attachments: { initial: 200, expired: 401, refreshed: 206 },
     drive: {
       upload: { status: 308, range: "bytes=0-262143", completion: 201 },
-      folder: { ...cleanup, ...metadata },
-      asset: { ...cleanup, active: metadata, trash: { ...metadata, trashed: true } },
+      asset: {
+        lookup: true,
+        parentMatched: true,
+        trashed: false,
+        deleteStatus: 204,
+        getStatus: 404,
+      },
     },
   };
   const secret = {
@@ -377,10 +383,11 @@ test("only allowlisted values survive anywhere in exclusive evidence files", (t)
   probe.save(undefined, dirty);
   assert.deepEqual(readdirSync(dir), []);
   for (const wrong of [
-    { github: { ...proof.github, permission: "private" } },
+    { github: { ...proof.github, marker: false } },
     { drive: { ...proof.drive, upload: { ...proof.drive.upload, range: "private" } } },
-  ])
+  ]) {
     assert.throws(() => probe.save(path, wrong));
+  }
   probe.save(path, dirty);
   assert.throws(() => probe.save(path, { github: proof.github }), /EEXIST/);
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), proof);
@@ -396,8 +403,9 @@ test("merged configuration gates all network calls and runs drive alone without 
   };
   writeFileSync(vars.SANDBOX_CONFIG, JSON.stringify(sandbox));
   const { requests } = mockDrive(t);
-  for (const args of [["deployment"], ["contracts", "drive"]])
+  for (const args of [["deployment"], ["contracts", "drive"]]) {
     await assert.rejects(probe.run(args, { ...vars, CONFIRM_SANDBOX: "wrong" }), /CONFIRM_SANDBOX/);
+  }
   await assert.rejects(probe.run(["contracts", "drive", "attachments"], vars));
   assert.equal(requests.mock.callCount(), 0);
   await probe.run(["contracts", "drive"], vars);
@@ -420,7 +428,7 @@ test("unexpected first-chunk completion still removes the confirmed Asset", asyn
       fake.files.set("early", {
         name: "early",
         id: "early",
-        parents: [],
+        parents: ["root"],
         appProperties: {},
         trashed: false,
       });
@@ -460,41 +468,31 @@ test("CLI distinguishes safe diagnostics and never prints raw inputs or provider
 test("lost Drive creation responses identify the exact private portalId for recovery", async (t) => {
   const logs: string[] = [];
   t.mock.method(console, "error", (...args: unknown[]) => logs.push(args.join(" ")));
-  let drop = "POST",
-    created = "";
+  let created = "";
   mockDrive(t, async (url, init, fake) => {
     const response = await fake.fetch(url, init);
-    if (init.method === drop && response.ok) {
+    if (init.method === "PUT" && response.ok) {
       created = [...fake.files.values()].at(-1)?.appProperties.portalId ?? "";
       throw Error("private-secret");
     }
     return response;
   });
-  for (drop of ["POST", "PUT"]) {
-    logs.length = 0;
-    await assert.rejects(probe.driveContract(sandbox));
-    assert.ok(created && logs.join(" ").includes(created));
-    assert.doesNotMatch(logs.join(" "), /private-secret/);
-  }
+  await assert.rejects(probe.driveContract(sandbox));
+  assert.ok(created && logs.join(" ").includes(created));
+  assert.doesNotMatch(logs.join(" "), /private-secret/);
 });
 
-function mockGithub(t: import("node:test").TestContext) {
-  const user = { login: "octocat", node_id: "U" };
+test("close after failed deletion satisfies only a permission denial", async (t) => {
   const state = {
     logs: [] as string[],
     title: "",
     drop: false,
-    permission: json({ permission: "none", user }),
-    repo: 200,
     deleted: json({ errors: [{ type: "FORBIDDEN", path: ["deleteIssue"] }] }),
     closes: 0,
   };
   t.mock.method(console, "error", (...args: unknown[]) => state.logs.push(args.join(" ")));
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     if (url.endsWith("/access_tokens")) return json({ token: "ghs_app" });
-    if (url.endsWith("/users/octocat")) return json(user);
-    if (url.endsWith("/permission")) return state.permission.clone();
-    if (url.endsWith("/repos/" + repo)) return json({ full_name: repo }, state.repo);
     const data = JSON.parse(String(init.body));
     if (url.endsWith("/issues")) {
       state.title = data.title;
@@ -508,51 +506,14 @@ function mockGithub(t: import("node:test").TestContext) {
     }
     return json({ data: { node: { bodyHTML: "＠local" } } });
   });
-  return state;
-}
-test("unknown issue creation prints only the generated recovery title", async (t) => {
-  const state = mockGithub(t);
+
   state.drop = true;
-  await assert.rejects(probe.githubContract(sandbox, "octocat"));
+  await assert.rejects(probe.githubContract(sandbox));
   assert.match(state.title, /^portal-probe-/);
   assert.ok(state.logs.join(" ").includes(state.title));
   assert.doesNotMatch(state.logs.join(" "), /private-secret/);
-});
+  state.drop = false;
 
-test("permission observations distinguish explicit none from verified absence", async (t) => {
-  const state = mockGithub(t);
-  const check = () => probe.githubContract(sandbox, "octocat");
-  state.permission = json({ permission: "none", user: null });
-  assert.deepEqual(await check(), {
-    marker: true,
-    mentionFree: true,
-    status: 200,
-    permission: "none",
-    closed: true,
-  });
-  state.permission = json({ permission: "none", user: { login: "octocat", node_id: "wrong" } });
-  await assert.rejects(check());
-  state.permission = json({}, 404);
-  state.repo = 403;
-  await assert.rejects(check());
-  state.repo = 200;
-  const result = await check();
-  const dir = mkdtempSync(join(tmpdir(), "portal-permission-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const path = join(dir, "proof");
-  probe.save(path, { github: result });
-  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).github, {
-    marker: true,
-    mentionFree: true,
-    status: 404,
-    permission: null,
-    closed: true,
-  });
-});
-
-test("close after failed deletion satisfies only a permission denial", async (t) => {
-  const state = mockGithub(t);
-  const check = () => probe.githubContract(sandbox, "octocat");
   let closes = 0;
   for (const failure of [
     json({ message: "You have exceeded a secondary rate limit" }, 403),
@@ -564,9 +525,9 @@ test("close after failed deletion satisfies only a permission denial", async (t)
     json({ errors: [{ type: "FORBIDDEN" }, { type: "OTHER" }] }),
   ]) {
     state.deleted = failure;
-    await assert.rejects(check(), /deletion/);
+    await assert.rejects(probe.githubContract(sandbox), /deletion/);
     assert.equal(state.closes, ++closes);
   }
   state.deleted = json({}, 403);
-  assert.equal((await check()).closed, true);
+  assert.equal((await probe.githubContract(sandbox)).closed, true);
 });

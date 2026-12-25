@@ -18,6 +18,7 @@ import {
 
 const cookie = "__Host-portal";
 const year = 365 * 86400;
+
 export async function session(c: C, member: string) {
   const token = id();
   const issued = await sql(
@@ -37,7 +38,9 @@ export async function session(c: C, member: string) {
   });
   return c.json({ id: member });
 }
+
 export const auth = new Hono<Portal>();
+
 auth.post("/auth/start", async (c) => {
   const input = z.object({ email, invite: z.string().default("") }).parse(await c.req.json());
   const member = await sql(c, "SELECT status FROM members WHERE email=?", input.email).first();
@@ -53,8 +56,9 @@ auth.post("/auth/start", async (c) => {
           now(),
           input.email,
         ).first())))
-  )
+  ) {
     return c.json({});
+  }
   const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, "0");
   const link = id();
   const challenge = await hash(c.env, link);
@@ -63,7 +67,7 @@ auth.post("/auth/start", async (c) => {
     sql(
       c,
       `INSERT INTO limits(key,until,challenge) VALUES(?,?,?)
-        ON CONFLICT(key) DO UPDATE SET until=excluded.until,challenge=excluded.challenge WHERE until<=?`,
+       ON CONFLICT(key) DO UPDATE SET until=excluded.until,challenge=excluded.challenge WHERE until<=?`,
       input.email,
       now() + 60,
       challenge,
@@ -71,8 +75,8 @@ auth.post("/auth/start", async (c) => {
     ),
     sql(
       c,
-      `INSERT OR REPLACE INTO challenges
-      SELECT key,?,challenge,?,?,5 FROM limits WHERE key=? AND challenge=?`,
+      `INSERT OR REPLACE INTO challenges(email,proof,link,invite,expires,attempts)
+       SELECT key,?,challenge,?,?,5 FROM limits WHERE key=? AND challenge=?`,
       await hash(c.env, `${input.email}:${code}`),
       digest,
       now() + 600,
@@ -86,7 +90,11 @@ auth.post("/auth/start", async (c) => {
       c.env,
       input.email,
       `${code} ${m.code}`,
-      `${m.signIn} ${c.env.ORIGIN}/#${new URLSearchParams({ email: input.email, link, ...(member ? { mode: "login" } : {}) })}`,
+      `${m.signIn} ${c.env.ORIGIN}/#${new URLSearchParams({
+        email: input.email,
+        link,
+        ...(member ? { mode: "login" } : {}),
+      })}`,
     );
   } catch (error) {
     // A slow failure must not revoke a newer challenge after the cooldown.
@@ -98,6 +106,7 @@ auth.post("/auth/start", async (c) => {
   }
   return c.json({});
 });
+
 auth.post("/auth/verify", async (c) => {
   const body = await c.req.json();
   const input = z
@@ -126,7 +135,6 @@ auth.post("/auth/verify", async (c) => {
   const challenge = verified.results[0];
   if (!challenge) deny();
 
-  // Pin the write to this challenge even if a new code was sent after verification.
   const current = "email=? AND link=? AND expires>? AND attempts>0";
   const match = [input.email, challenge.link, now()];
   if (challenge.member) {
@@ -137,7 +145,6 @@ auth.post("/auth/verify", async (c) => {
 
   const { name, real } = z.object({ name: title, real: title }).parse(body);
   const key = id();
-  // Only a successful insert consumes the challenge and applies Invite defaults.
   const admission =
     input.email === c.env.OWNER
       ? sql(
@@ -169,6 +176,7 @@ auth.post("/auth/verify", async (c) => {
   if (!inserted.meta.changes) deny();
   return session(c, key);
 });
+
 export async function identify(c: C) {
   const token = getCookie(c, cookie);
   if (!token) deny(401);
@@ -184,6 +192,7 @@ export async function identify(c: C) {
   c.set("member", member);
   return member;
 }
+
 export const protectedAuth = new Hono<Portal>();
 protectedAuth.get("/me", (c) => c.json(c.var.member));
 protectedAuth.post("/logout", async (c) => {
