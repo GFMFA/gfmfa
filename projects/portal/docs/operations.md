@@ -31,9 +31,9 @@ Portal merges two JSON layers, required `PORTAL_CONFIG` and optional `PORTAL_SET
 
 Follow these operator requirements when assembling the two JSON files outside the checkout in an operator-only directory:
 
-- **Vault `PORTAL_CONFIG`**: keep an encrypted copy so `KEY` can always be recovered. Rotating `KEY` invalidates active sessions, unused Invites, pending verification challenges, and submission fingerprints.
-- **Match external identifiers**: set `WEBHOOK` to the GitHub App webhook secret, `REPO` to the exact case-sensitive `owner/repo` full name, `ORIGIN` to the canonical HTTPS Custom Domain origin, `FROM` to an address on the verified sending subdomain, `OWNER` to the first admin email, and `DRIVE_ROOT` to the dedicated directory created by that environment's Drive OAuth client.
-- **Keep `PORTAL_SETTINGS` minimal**: leave it unset, empty, or `{}` unless overriding runtime defaults defined in [operator.ts](../operator.ts).
+- **Vault `PORTAL_CONFIG`**: keep an encrypted copy so `KEY` can always be recovered. Rotating `KEY` invalidates active sessions, unused Invites, pending sign-in and OAuth challenges, and request idempotency fingerprints.
+- **Map external credentials and identifiers**: populate GitHub App credentials (`CLIENT`, `CLIENT_SECRET`, `INSTALLATION`, `APP_KEY`), Google Drive OAuth credentials (`DRIVE_CLIENT`, `DRIVE_SECRET`, `DRIVE_REFRESH`), and email display name (`SENDER`). Match `WEBHOOK` to the GitHub App webhook secret, `REPO` to the exact case-sensitive `owner/repo` full name, `ORIGIN` to the canonical HTTPS Custom Domain origin, `FROM` to an address on the verified sending subdomain, `OWNER` to the first admin email, and `DRIVE_ROOT` to the dedicated directory created by that environment's Drive OAuth client.
+- **Keep `PORTAL_SETTINGS` minimal**: leave it unset, empty, or `{}` unless overriding runtime defaults defined in [operator.ts](../operator.ts). When overriding `LOCALE`, encode its catalog JSON as a string value rather than a nested JSON object.
 
 Load `PORTAL_CONFIG` and `PORTAL_SETTINGS` in a fresh PowerShell session, point `$merged` and `$hostname` to unused absolute paths in the private directory, and run [operator.ts](../operator.ts):
 
@@ -131,7 +131,7 @@ Start with the acting Member, submission identifier, and GitHub node ID or threa
 | Submission rejected as a conflict | The submission identifier matches different input or an unresolved creation reservation. Inspect GitHub for an existing Contribution before starting a new submission. |
 | Persisted receipt or notification failed immediate delivery | Scheduled reconciliation retries persisted creation receipts and notification entries automatically. Confirm Queue delivery and scheduled runs succeed. |
 | Both local persistence and direct Queue send failed for a notification | No durable retry record exists. Inspect the affected thread and notify impacted Members manually if needed. |
-| Recovery-required warning after creation | GitHub confirmed the Contribution, but both local receipt storage and Queue handoff failed. Keep the GitHub node, avoid resubmitting, and preserve the acting Member, submission identifier, GitHub node, and original input so a maintainer can reconcile full Sidecar authorship, Assignments, mentions, and labels. |
+| Recovery-required warning after creation | GitHub confirmed the Contribution, but both local receipt storage and Queue handoff failed. Keep the GitHub node, avoid resubmitting, and preserve the acting Member, submission identifier, GitHub node, and original input so a maintainer can reconcile full Sidecar authorship, Assignments, mentions, discussion labels, and notifications. |
 
 ## Recover a Drive write
 
@@ -142,4 +142,4 @@ A deferred Drive-recovery log event indicates Google Drive confirmed a chunk tra
 
 ## Check outbound email
 
-Failed single-recipient Invite emails in [src/governance.ts](../src/governance.ts) and failed sign-in verification emails in [src/auth.ts](../src/auth.ts) roll back their new rows atomically so the actor can retry immediately. If Email Sending accepted the message, wait for the sign-in cooldown to expire before retrying and inspect provider delivery logs separately.
+Failed single-recipient Invite sends in [src/governance.ts](../src/governance.ts) and failed sign-in verification sends in [src/auth.ts](../src/auth.ts) compensate by deleting their newly created local rows so the actor can retry immediately. If Email Sending accepted a sign-in verification message, wait for the sign-in cooldown to expire before retrying; if it accepted a single-recipient Invite, share the Invite link directly or revoke and reissue it, and inspect provider delivery logs separately.

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-GFMFA organization monorepo with repo-level tooling in `tools/` and independent projects in `projects/`. Run `pnpm run verify` before finishing a change.
+GFMFA is an organization monorepo with repository tooling in `tools/` and independent projects in `projects/`. Run `pnpm run verify` before finishing a change.
 
 ## Guides
 

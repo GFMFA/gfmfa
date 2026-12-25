@@ -17,11 +17,10 @@ Multi-context repo rooted at `GLOSSARY-MAP.md`:
 /
 ├── GLOSSARY-MAP.md
 ├── docs/adr/                          ← system-wide decisions
-├── projects/
-│   └── <name>/
-│       ├── GLOSSARY.md
-│       └── docs/adr/                  ← context-specific decisions
-└── tools/
+└── projects/
+    └── <name>/
+        ├── GLOSSARY.md
+        └── docs/adr/                  ← context-specific decisions
 ```
 
 ## Use the glossary's vocabulary

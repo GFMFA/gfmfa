@@ -23,7 +23,7 @@ A named unit of **Portal** membership that can own **Folders**. A **Member** can
 _Avoid_: Team, department, squad, user group, circle
 
 **Group Lead**:
-A **Member** with authority over ordinary membership in one **Group** and **Library Entries** in its **Folders**. This authority belongs to that membership and leaves the **Portal Role** unchanged.
+A **Member** with authority over ordinary membership in one **Group**, subfolders under its **Folders**, and **Library Entries** in them. This authority belongs to that membership and leaves the **Portal Role** unchanged.
 _Avoid_: Team maintainer, group admin, moderator
 
 **Invite**:

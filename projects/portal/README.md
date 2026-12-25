@@ -25,7 +25,7 @@ Portal separates data ownership across three systems without cross-system bidire
 
 ## Local verification
 
-Match the Node version in [verify.yml](../../.github/workflows/verify.yml) and the pinned `pnpm` version in [package.json](../../package.json). Run `pnpm install --frozen-lockfile` at the repository root, then run the checks below from `projects/portal`:
+Match the Node version in [portal.yml](../../.github/workflows/portal.yml) and the pinned `pnpm` version in [package.json](../../package.json). Run `pnpm install --frozen-lockfile` at the repository root, then run `pnpm test` from `projects/portal` for the full local unit and Worker suite or pick a targeted check below:
 
 | Change | Check | Passing result |
 | --- | --- | --- |

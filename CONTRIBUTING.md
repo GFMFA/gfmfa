@@ -34,10 +34,10 @@ Branches, commits, and pull request titles share the Conventional Commit types d
 ## Documentation and decisions
 
 - **Code facts**: source code, schemas, config files, tests, and workflows own what the system does and mechanically enforces. Reference the owning file directly rather than duplicating volatile implementation details in prose.
-- **Live documents**: guides, glossaries, and runbooks state current truth in one authoritative home. Update them in place when current truth changes, keep one-off migration or version history out of them, keep document navigation pointers strictly one-way toward more specific docs, and route readers to ADR directories rather than individual ADRs.
+- **Live documents**: guides, glossaries, and runbooks state current truth in one authoritative home. Keep `AGENTS.md` at the repository root as the sole agent progressive-disclosure entry, and place project-specific guides in `projects/<name>/README.md` and `projects/<name>/docs/`. Update live documents in place when current truth changes, keep one-off migration or version history out of them, keep document navigation pointers strictly one-way toward more specific docs, and route readers to ADR directories rather than individual ADRs.
 - **ADRs**: record hard-to-reverse, non-obvious trade-offs in `docs/adr/` or `projects/<name>/docs/adr/` to explain why an active choice holds. When a newer decision replaces an old one, record the superseded approach under `Considered Options` in the new ADR and delete the old file.
 - **Historical records**: Git history, issues, and pull requests hold past context and one-off transition notes rather than active conventions.
 - **Links**: match each reference format to its resolution boundary.
   - **Live repository files**: use relative paths in tracked Markdown so links stay valid across branches and pass `pnpm run verify`.
-  - **GitHub tracker surfaces**: use bare `#N` or `owner/repo#N` inside issues and pull requests.
+  - **GitHub issues and pull requests**: use bare `#N` or `owner/repo#N` inside GitHub issues and pull requests.
   - **Tracker records and historical snapshots in Markdown**: use full GitHub URLs for issues, pull requests, comments, and attachments, and exact commit permalinks for historical files.
