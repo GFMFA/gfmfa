@@ -8,9 +8,9 @@ import {
   Form,
   go,
   Heading,
-  Loading,
   type Person,
   run,
+  Skeleton,
   t,
   warn,
 } from "./shared.tsx";
@@ -215,7 +215,10 @@ function TrashView({
           <div className="entry-head">
             <strong className="entry-title">{entry.name}</strong>
             <div className="entry-head-meta">
-              <span className="badge badge-kind">{folderName(entry.folder_id)}</span>
+              <span className="meta row-inline">
+                <Folder size={13} aria-hidden="true" />
+                {folderName(entry.folder_id)}
+              </span>
               <span className="meta tabular">{formatBytes(entry.size)}</span>
             </div>
           </div>
@@ -575,7 +578,7 @@ export function Files({ me, folder }: { me: Person; folder?: string }) {
     };
   }, []);
 
-  if (!lib || !dir) return <Loading />;
+  if (!lib || !dir) return <Skeleton variant="library" />;
 
   const section: "library" | "trash" | "assets" =
     folder === "trash" ? "trash" : folder === "assets" ? "assets" : "library";

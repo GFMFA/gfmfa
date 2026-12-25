@@ -9,10 +9,10 @@ import {
   Form,
   github,
   Heading,
-  Loading,
   type Person,
   refresh,
   run,
+  Skeleton,
   t,
   useData,
 } from "./shared.tsx";
@@ -100,7 +100,7 @@ function Admin({ data }: { data: Directory }) {
                 <div className="panel-item" key={i.id}>
                   <div className="entry-head-meta">
                     <span>{i.email ?? i.id.slice(0, 8)}</span>
-                    <span className="badge badge-kind tabular">
+                    <span className="meta tabular">
                       {t("Uses")}: {i.remaining}
                     </span>
                   </div>
@@ -158,7 +158,7 @@ function Admin({ data }: { data: Directory }) {
 export function DirectoryPage({ me }: { me: Person }) {
   const data = useData<Directory>("/members");
   const [group, pick] = useState("");
-  if (!data) return <Loading />;
+  if (!data) return <Skeleton variant="list" />;
   const isAdmin = me.role === "admin";
   const rank = (member: string, group_id: string) =>
     data.roster.find((r) => r.member === member && r.group_id === group_id)?.rank;
@@ -207,7 +207,7 @@ export function DirectoryPage({ me }: { me: Person }) {
                       {data.groups
                         .filter((g) => rank(p.id, g.id))
                         .map((g) => (
-                          <span className="badge badge-kind" key={g.id}>
+                          <span className="meta-kind" key={g.id}>
                             {g.name}
                             {rank(p.id, g.id) === "lead" ? ` (${t("Lead")})` : ""}
                           </span>
@@ -272,7 +272,7 @@ export function DirectoryPage({ me }: { me: Person }) {
 export function Profile() {
   const me = useData<Person>("/me");
   const identity = useData<{ login?: string; avatar?: string }>("/identity");
-  if (!me || !identity) return <Loading />;
+  if (!me || !identity) return <Skeleton variant="settings" />;
 
   return (
     <div className="settings-shell">

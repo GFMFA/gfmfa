@@ -156,6 +156,8 @@ export function Editor({
   );
 }
 
+const PREVIEW_HINT = /\.(png|jpe?g|webp|gif|avif|mp4|webm|ogg|pdf)(?:\s|\(|$)/i;
+
 export function Media({
   src,
   name,
@@ -174,6 +176,7 @@ export function Media({
   const dialog = useRef<HTMLDialogElement>(null);
   const [type, set] = useState(mime ?? "");
   const [cataloged, setCataloged] = useState(false);
+  const pendingPreview = !type && PREVIEW_HINT.test(name);
   return (
     <span
       className="preview"
@@ -187,6 +190,7 @@ export function Media({
           .catch(() => set("unknown"));
       }}
     >
+      {pendingPreview && <span className="sk media-placeholder" aria-hidden="true" />}
       {type.startsWith("image/") && (
         <>
           <button

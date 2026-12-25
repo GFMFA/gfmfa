@@ -14,10 +14,10 @@ import {
   Form,
   go,
   Heading,
-  Loading,
   type Person,
   refresh,
   run,
+  Skeleton,
   t,
   term,
   useData,
@@ -85,7 +85,8 @@ export function Threads({
 }) {
   const people = useData<Directory>("/members");
   const options = useData<Options>("/options");
-  if (!people || !options) return <Loading />;
+  if (!people || !options)
+    return <Skeleton variant={detail && detail !== "new" ? "detail" : "list"} />;
   if (detail === "new") {
     return <New kind={kind} source={source} people={people} options={options} />;
   }
@@ -188,7 +189,7 @@ function Browse({ kind, people, options }: { kind: Kind; people: Directory; opti
         </select>
       </div>
       {!visible ? (
-        <Loading />
+        <Skeleton variant="rows" />
       ) : (
         <div className="sheet">
           {!visible.length ? (
@@ -204,12 +205,12 @@ function Browse({ kind, people, options }: { kind: Kind; people: Directory; opti
                     <span>{item.author?.name ?? item.author?.login}</span>
                     <span className="tabular">{date(item.updatedAt)}</span>
                     {(item.issueType ?? item.category)?.name && (
-                      <span className="badge badge-kind">
+                      <span className="meta-kind">
                         {term((item.issueType ?? item.category)?.name)}
                       </span>
                     )}
                     {item.labels.nodes.map((l) => (
-                      <span className="badge badge-label" key={l.name}>
+                      <span className="tag" key={l.name}>
                         {term(l.name)}
                       </span>
                     ))}
@@ -297,7 +298,7 @@ function New({
     return !options.blank && options.forms.length ? options.forms[0].file : "";
   });
   const original = useData<Thread>(source ? `/discussions/${source}` : "/me");
-  if (source && !original) return <Loading />;
+  if (source && !original) return <Skeleton variant="detail" />;
   const ref = source ? (original?.url ?? "") : "";
   const form = options.forms.find((candidate) => candidate.file === file);
   const first = form?.fields.findIndex((f) => ["input", "textarea"].includes(f.kind));
@@ -529,7 +530,7 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
   const [editing, edit] = useState("");
   const [replying, reply] = useState("");
   const [assigning, setAssigning] = useState(false);
-  if (!item) return <Loading />;
+  if (!item) return <Skeleton variant="detail" />;
   const writableFolders = lib?.folders.filter((f) => !!f.canWrite) ?? [];
 
   async function change(data: object) {
@@ -649,14 +650,16 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
         <span className="meta tabular">#{item.number}</span>
         {issue ? (
           <>
-            <span className={item.state === "OPEN" ? "badge badge-open" : "badge badge-closed"}>
-              {t(item.state === "OPEN" ? "Open" : "Closed")}
-            </span>
+            {item.state === "OPEN" ? (
+              <span className="status-indicator">{t("Open")}</span>
+            ) : (
+              <span className="badge badge-closed">{t("Closed")}</span>
+            )}
             {item.issueType?.name && (
-              <span className="badge badge-kind">{term(item.issueType.name)}</span>
+              <span className="meta meta-kind">{term(item.issueType.name)}</span>
             )}
             {item.labels.nodes.map((l) => (
-              <span className="badge badge-label" key={l.name}>
+              <span className="tag" key={l.name}>
                 {term(l.name)}
               </span>
             ))}
@@ -669,10 +672,10 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
         ) : (
           <>
             {item.category?.name && (
-              <span className="badge badge-kind">{term(item.category.name)}</span>
+              <span className="meta meta-kind">{term(item.category.name)}</span>
             )}
             {item.labels.nodes.map((l) => (
-              <span className="badge badge-label" key={l.name}>
+              <span className="tag" key={l.name}>
                 {term(l.name)}
               </span>
             ))}
@@ -695,7 +698,7 @@ function Read({ kind, detail, people }: { kind: Kind; detail: string; people: Di
       )}
       {issue && item.canEdit && (
         <>
-          <div className="row">
+          <div className="row action-bar">
             <button
               type="button"
               onClick={() =>

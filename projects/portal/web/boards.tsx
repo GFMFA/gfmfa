@@ -1,7 +1,7 @@
 import { ExternalLink } from "lucide-react";
 import { useState } from "react";
 import type { board } from "../src/boards.ts";
-import { api, Heading, Loading, refresh, run, t, term, useData } from "./shared.tsx";
+import { api, Heading, refresh, run, Skeleton, t, term, useData } from "./shared.tsx";
 
 type Board = Awaited<ReturnType<typeof board>>;
 
@@ -90,7 +90,7 @@ export function Boards() {
     <>
       <Heading label="Boards" />
       {!data ? (
-        <Loading />
+        <Skeleton variant="boards" />
       ) : data.length ? (
         data.map((view) => <Lanes key={view.id} view={view} />)
       ) : (

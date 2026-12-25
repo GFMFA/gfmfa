@@ -108,6 +108,140 @@ export function Loading() {
   return <LoaderCircle className="spin" aria-label={t("Loading")} />;
 }
 
+const SKELETON_ROWS = ["r1", "r2", "r3", "r4", "r5"] as const;
+const SKELETON_LANES = ["l1", "l2", "l3"] as const;
+const SKELETON_CARDS = ["c1", "c2", "c3"] as const;
+const SKELETON_FOLDERS = ["f1", "f2", "f3", "f4"] as const;
+
+export function Skeleton({
+  variant,
+}: {
+  variant: "rows" | "list" | "detail" | "boards" | "library" | "settings";
+}) {
+  if (variant === "rows") {
+    return (
+      <div className="sheet" role="status" aria-label={t("Loading")}>
+        {SKELETON_ROWS.map((key) => (
+          <div className="sk-row" key={key}>
+            <span className="sk sk-circle" style={{ width: 34, height: 34 }} />
+            <div className="sk-stack">
+              <span className="sk" style={{ height: 15, width: "58%" }} />
+              <span className="sk" style={{ height: 12, width: "36%" }} />
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+  if (variant === "list") {
+    return (
+      <div role="status" aria-label={t("Loading")}>
+        <span className="sk sk-heading" />
+        <div className="sheet">
+          {SKELETON_ROWS.map((key) => (
+            <div className="sk-row" key={key}>
+              <span className="sk sk-circle" style={{ width: 34, height: 34 }} />
+              <div className="sk-stack">
+                <span className="sk" style={{ height: 15, width: "58%" }} />
+                <span className="sk" style={{ height: 12, width: "36%" }} />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+  if (variant === "detail") {
+    return (
+      <div role="status" aria-label={t("Loading")}>
+        <span className="sk" style={{ height: 14, width: 92, marginBottom: 14 }} />
+        <span className="sk sk-heading" style={{ width: "62%", marginBottom: 16 }} />
+        <span className="sk" style={{ height: 14, width: "42%", marginBottom: 24 }} />
+        <div className="post">
+          <div className="post-head">
+            <span className="sk sk-circle" style={{ width: 28, height: 28 }} />
+            <span className="sk" style={{ height: 14, width: 120 }} />
+          </div>
+          <div className="sk-stack" style={{ maxWidth: "65ch" }}>
+            <span className="sk" style={{ height: 14, width: "92%" }} />
+            <span className="sk" style={{ height: 14, width: "84%" }} />
+            <span className="sk" style={{ height: 14, width: "56%" }} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (variant === "boards") {
+    return (
+      <div className="lanes" role="status" aria-label={t("Loading")}>
+        {SKELETON_LANES.map((lane) => (
+          <section className={lane === "l1" ? "active" : ""} key={lane}>
+            <div className="lane-head">
+              <span className="sk" style={{ height: 16, width: 96 }} />
+              <span className="sk" style={{ height: 14, width: 20 }} />
+            </div>
+            {SKELETON_CARDS.map((card) => (
+              <div className="sk-card" key={card}>
+                <span className="sk" style={{ height: 14, width: "78%" }} />
+                <span className="sk" style={{ height: 12, width: "44%" }} />
+              </div>
+            ))}
+          </section>
+        ))}
+      </div>
+    );
+  }
+  if (variant === "library") {
+    return (
+      <div role="status" aria-label={t("Loading")}>
+        <span className="sk sk-heading" />
+        <div className="library-shell">
+          <aside className="library-sidebar">
+            <span className="sk" style={{ height: 16, width: 80, marginBottom: 14 }} />
+            <div className="sk-stack">
+              {SKELETON_FOLDERS.map((key) => (
+                <span className="sk" key={key} style={{ height: 28, width: "100%" }} />
+              ))}
+            </div>
+          </aside>
+          <section className="library-main">
+            <span className="sk" style={{ height: 22, width: 140, marginBottom: 14 }} />
+            <div className="sheet">
+              {SKELETON_CARDS.map((key) => (
+                <div className="sk-row" key={key}>
+                  <div className="sk-stack">
+                    <span className="sk" style={{ height: 15, width: "42%" }} />
+                    <span className="sk" style={{ height: 12, width: "24%" }} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="settings-shell" role="status" aria-label={t("Loading")}>
+      <span className="sk sk-heading" />
+      <section className="settings-card">
+        <div className="row" style={{ marginTop: 0 }}>
+          <span className="sk sk-circle" style={{ width: 34, height: 34 }} />
+          <span className="sk" style={{ height: 36, width: 112 }} />
+          <span className="sk" style={{ height: 36, width: 140 }} />
+        </div>
+      </section>
+      <section className="settings-card">
+        <div className="sk-stack">
+          {SKELETON_FOLDERS.map((key) => (
+            <span className="sk" key={key} style={{ height: 42, width: "100%" }} />
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
 export function Form({
   submit,
   children,
@@ -204,8 +338,9 @@ export function Avatar({ person, small = false }: { person: Partial<Person>; sma
       ? `/assets/${person.avatar}`
       : null;
   const cls = small ? "avatar avatar-sm" : "avatar";
+  const size = small ? 28 : 34;
   return url ? (
-    <img className={cls} alt="" src={url} />
+    <img className={cls} alt="" src={url} width={size} height={size} />
   ) : (
     <span className={cls}>{(person.name ?? person.login ?? "?").slice(0, 1).toUpperCase()}</span>
   );

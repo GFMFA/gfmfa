@@ -338,11 +338,14 @@
   padding: 2px 4px;
 }
 
+.action-bar {
+  min-height: 40px;
+}
+
 .card {
   display: block;
   border-radius: var(--radius-sm);
   border: 1px solid var(--line);
-  border-left: 3px solid transparent;
   background: var(--paper);
   margin-bottom: 8px;
   padding: 13px 14px;
@@ -350,11 +353,12 @@
   font-weight: 550;
   transition:
     border-color 160ms var(--ease),
-    transform 160ms var(--ease);
+    box-shadow 160ms var(--ease);
 }
 
 .card:hover {
-  border-left-color: var(--accent);
+  border-color: var(--accent);
+  box-shadow: 0 1px 3px rgba(17, 24, 39, 0.06);
   text-decoration: none;
 }
 
@@ -572,7 +576,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .spin {
+  .spin,
+  .sk {
     animation: none;
   }
   * {
