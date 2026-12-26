@@ -1,5 +1,5 @@
-.refs .heading {
-  margin-bottom: 6px;
+.comment-views {
+  margin-top: 16px;
 }
 .ref-photo {
   display: grid;
@@ -23,7 +23,7 @@
   outline: 2px solid var(--accent);
 }
 .ref-tools,
-.ref-tools a,
+.comment-views a,
 .ref-links a,
 .ref-art small {
   display: flex;
@@ -31,21 +31,22 @@
   gap: 6px;
 }
 .ref-tools {
-  margin: 16px 0 10px;
+  margin: 0 0 10px;
   gap: 12px;
   flex-wrap: wrap;
 }
 .ref-tools input {
-  flex: 1 1 190px;
+  flex: 1 1 140px;
+  min-width: 0;
 }
-.ref-tools a {
+.comment-views a {
   padding: 6px 11px;
   font-size: var(--text-sm);
   font-weight: 600;
   color: var(--muted);
   border-radius: var(--radius-sm);
 }
-.ref-tools a[aria-current] {
+.comment-views a[aria-current] {
   background: var(--paper);
   color: var(--accent-ink);
 }
@@ -187,8 +188,8 @@
   .ref-titles {
     display: none;
   }
-  .ref-tools input {
-    flex-basis: 100%;
+  .comment-views a {
+    padding-inline: 8px;
   }
   .ref-list .ref-card {
     display: block;

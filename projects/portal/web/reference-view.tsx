@@ -1,6 +1,6 @@
-import { ArrowLeft, Images, LayoutGrid, Link2, MessageSquare, Table2 } from "lucide-react";
+import { Images, LayoutGrid, Link2, MessageSquare, Table2 } from "lucide-react";
 import { fromMarkdown } from "mdast-util-from-markdown";
-import { type ReactNode, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { ReferenceForm } from "./reference-form.tsx";
 import { t } from "./shared.tsx";
 import type { ContributionItem } from "./threads.tsx";
@@ -41,7 +41,7 @@ function summary(post: ContributionItem) {
   function visit(node: Part) {
     if (node.type === "text") {
       const value = node.value ?? "";
-      text.push(value);
+      if (value.trim() !== "·") text.push(value);
       for (const match of value.matchAll(/https?:\/\/[^\s<>"，。]+/gi)) addSource(match[0]);
     }
     if (node.type === "link" || node.type === "image") {
@@ -62,21 +62,36 @@ function summary(post: ContributionItem) {
   };
 }
 
+export function CommentViews({ base, mode }: { base: string; mode: string }) {
+  return (
+    <div className="segmented comment-views">
+      <a href={base} aria-current={!mode ? "page" : undefined}>
+        <MessageSquare size={15} />
+        {t("Discussion")}
+      </a>
+      <a href={`${base}/references`} aria-current={mode === "references" ? "page" : undefined}>
+        <LayoutGrid size={15} />
+        {t("Gallery")}
+      </a>
+      <a href={`${base}/table`} aria-current={mode === "table" ? "page" : undefined}>
+        <Table2 size={15} />
+        {t("Table")}
+      </a>
+    </div>
+  );
+}
+
 const pageSize = 18;
 export function ReferenceView({
   base,
   mode,
-  title,
   comments,
-  brief,
   submit,
 }: {
   submit: (body: string, requestId: string) => Promise<void>;
   base: string;
   mode: "references" | "table";
-  title: string;
   comments: ContributionItem[];
-  brief: ReactNode;
 }) {
   const table = mode === "table";
   const [adding, toggle] = useState(false);
@@ -93,22 +108,6 @@ export function ReferenceView({
   const rows = useMemo(() => filtered.slice(0, limit).map(summary), [filtered, limit]);
   return (
     <section className="refs">
-      <a className="back-link" href={base}>
-        <ArrowLeft size={15} />
-        {t("Full discussion")}
-      </a>
-      <div className="heading">
-        <h1>{title}</h1>
-        {!adding && (
-          <button className="primary" type="button" onClick={() => toggle(true)}>
-            {t("Add reference")}
-          </button>
-        )}
-      </div>
-      <details className="ref-brief">
-        <summary>{t("Brief")}</summary>
-        {brief}
-      </details>
       {adding && <ReferenceForm post={submit} cancel={() => toggle(false)} />}
       <div className="ref-tools">
         <input
@@ -121,16 +120,11 @@ export function ReferenceView({
             show(pageSize);
           }}
         />
-        <div className="segmented">
-          <a href={`${base}/references`} aria-current={table ? undefined : "page"}>
-            <LayoutGrid size={15} />
-            {t("Gallery")}
-          </a>
-          <a href={`${base}/table`} aria-current={table ? "page" : undefined}>
-            <Table2 size={15} />
-            {t("Table")}
-          </a>
-        </div>
+        {!adding && (
+          <button className="primary" type="button" onClick={() => toggle(true)}>
+            {t("Add reference")}
+          </button>
+        )}
       </div>
       <p className="meta" role="status">
         {t("Comments")} {filtered.length} · {t("Latest first")}

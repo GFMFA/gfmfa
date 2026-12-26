@@ -430,11 +430,21 @@ test("existing comments open as references without converting the discussion", a
   await page.getByLabel("Body").fill("What about the rain?");
   await submit(page, "Comment");
   await expect(page.getByText("What about the rain?")).toBeVisible();
-  await expect(page.getByRole("link", { name: "Reference view" })).toBeVisible();
-  await page.getByRole("link", { name: "Reference view" }).click();
+  const reloads: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/discussions/13") reloads.push(request.method());
+  });
+  await page.getByRole("link", { name: "Gallery" }).click();
   await expect(page).toHaveURL(/#discussions\/13\/references$/);
+  await expect(page.getByText("When do we open?")).toBeVisible();
   await expect(page.getByText("What about the rain?")).toBeVisible();
   await page.getByRole("link", { name: "Table", exact: true }).click();
+  await expect(page.getByRole("link", { name: "Table", exact: true })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await expect(page.getByText("When do we open?")).toBeVisible();
+  expect(reloads).toEqual([]);
   await page.getByLabel("Search comments").fill("example.org");
   await expect(page.getByText("What about the rain?")).toHaveCount(0);
   await page.getByText("Blue hour").click();
@@ -444,7 +454,7 @@ test("existing comments open as references without converting the discussion", a
   await expect(page.getByText("Keep this light")).toBeVisible();
   await page.getByRole("link", { name: "Back to overview" }).click();
   await expect(page.getByText("Replies 1")).toBeVisible();
-  await page.getByRole("link", { name: "Full discussion" }).click();
+  await page.getByRole("link", { name: "Discussion", exact: true }).click();
   await expect(page.getByText("Keep this light")).toBeVisible();
 });
 
@@ -488,7 +498,7 @@ test("a mobile shoot submission keeps both sources and retries only the failed w
   await post.click();
   await page.locator(".error").click();
   await post.click();
-  await expect(page.getByText("Coat and shoes")).toHaveCount(1);
+  await expect(page.getByText("Coat and shoes", { exact: true })).toHaveCount(1);
   expect(uploads).toEqual(["coat.png", "shoes.png", "shoes.png"]);
   expect(comments).toHaveLength(2);
   expect(comments[0].requestId).toBeTruthy();
@@ -497,7 +507,7 @@ test("a mobile shoot submission keeps both sources and retries only the failed w
   await expect(page.getByRole("img", { name: /Reference view/ })).toHaveCount(2);
   await expect(page.locator('a[href="https://example.org/look"]')).toHaveCount(1);
   await expect(page.locator('a[href="https://example.org/shoes"]')).toHaveCount(1);
-  await page.getByRole("link", { name: "Full discussion" }).click();
+  await page.getByRole("link", { name: "Discussion", exact: true }).click();
   await expect(page.getByText("Coat and shoes")).toBeVisible();
   await expect(page.locator('a[href*="/assets/"][download]')).toHaveCount(2);
 });

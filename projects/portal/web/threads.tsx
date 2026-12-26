@@ -5,7 +5,7 @@ import { Status } from "./boards.tsx";
 import { Body } from "./body.tsx";
 import type { FolderItem } from "./files.tsx";
 import { Editor } from "./media.tsx";
-import { ReferenceView } from "./reference-view.tsx";
+import { CommentViews, ReferenceView } from "./reference-view.tsx";
 import {
   Avatar,
   api,
@@ -604,33 +604,10 @@ function Read({
   }
 
   const [mode, selected] = (view ?? "").split(":");
-  if (!issue && !item.poll && (mode === "references" || mode === "table")) {
-    const base = `#discussions/${detail}`;
-    const entry = selected && item.comments.find((p) => p.id === selected);
-    if (entry)
-      return (
-        <>
-          <a className="back-link" href={`${base}/${mode}`}>
-            <ArrowLeft size={15} />
-            {t("Back to overview")}
-          </a>
-          <h1>{item.title}</h1>
-          {render(entry, 1)}
-        </>
-      );
-    return (
-      <ReferenceView
-        base={base}
-        mode={mode}
-        title={item.title}
-        comments={item.comments}
-        submit={(body, requestId) => change({ action: "comment", body, requestId })}
-        brief={
-          <Body contribution={item} path={path} people={people} writableFolders={writableFolders} />
-        }
-      />
-    );
-  }
+  const base = `#discussions/${detail}`;
+  const switchable = !issue && !item.poll;
+  const overview = switchable && (mode === "references" || mode === "table");
+  const entry = overview && selected && item.comments.find((p) => p.id === selected);
   return (
     <>
       <a className="back-link" href={`#${kind}`}>
@@ -671,7 +648,6 @@ function Read({
                 {term(l.name)}
               </span>
             ))}
-            {!item.poll && <a href={`#discussions/${detail}/references`}>{t("Reference view")}</a>}
             {!item.poll && item.canEdit && (
               <a href={`#issues/new/${detail}`}>{t("Convert to issue")}</a>
             )}
@@ -734,8 +710,26 @@ function Read({
         </>
       )}
       {render(item, 0)}
-      {item.comments.map((p) => render(p, 1))}
-      {!item.poll && (
+      {switchable && <CommentViews base={base} mode={mode} />}
+      {entry ? (
+        <>
+          <a className="back-link" href={`${base}/${mode}`}>
+            <ArrowLeft size={15} />
+            {t("Back to overview")}
+          </a>
+          {render(entry, 1)}
+        </>
+      ) : overview ? (
+        <ReferenceView
+          base={base}
+          mode={mode}
+          comments={item.comments}
+          submit={(body, requestId) => change({ action: "comment", body, requestId })}
+        />
+      ) : (
+        item.comments.map((p) => render(p, 1))
+      )}
+      {!item.poll && !overview && (
         <Form
           submit={async (f, requestId) =>
             change({ action: "comment", requestId, body: f.get("body") })
