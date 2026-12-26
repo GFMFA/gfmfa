@@ -1,4 +1,5 @@
 import { test as base, expect, type Page } from "@playwright/test";
+import { githubPhotos, markdownReferences } from "./references.ts";
 
 async function control(
   page: Page,
@@ -511,6 +512,9 @@ test("a mobile shoot submission keeps both sources and retries only the failed w
   await expect(page.getByText("Coat and shoes")).toBeVisible();
   await expect(page.locator('a[href*="/assets/"][download]')).toHaveCount(2);
 });
+
+test("GitHub photos use the authenticated attachment order in both views", githubPhotos);
+test("Markdown references resolve source links and both kinds of photo", markdownReferences);
 
 test("a large overview limits previews but searches the entire discussion", async ({ page }) => {
   await page.route("**/discussions/12", async (route) => {

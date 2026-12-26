@@ -1,16 +1,15 @@
 import { createContext, type ReactNode, useContext } from "react";
 import Markdown from "react-markdown";
 import { nativeMentions } from "../src/codec.ts";
+import { attachmentResolver } from "./attachments.ts";
 import type { FolderItem } from "./files.tsx";
 import { Media } from "./media.tsx";
 import type { Directory } from "./shared.tsx";
 import type { ContributionItem } from "./threads.tsx";
 
 type BodyMediaContext = {
-  path: string;
-  contributionId: string;
   writableFolders: FolderItem[];
-  attachments: Map<string, number>;
+  attachment: ReturnType<typeof attachmentResolver>;
 };
 
 const BodyContext = createContext<BodyMediaContext | null>(null);
@@ -22,16 +21,8 @@ function renderMediaLink(ctx: BodyMediaContext | null, src: string, name: string
     const assetId = src.slice(prefix.length).split(/[?#]/, 1)[0];
     return <Media src={src} name={name} assetId={assetId} writableFolders={ctx.writableFolders} />;
   }
-  if (src.startsWith("https://github.com/user-attachments/")) {
-    if (!ctx.attachments.has(src)) ctx.attachments.set(src, ctx.attachments.size);
-    return (
-      <Media
-        src={`/attachments${ctx.path}/${ctx.contributionId}/${ctx.attachments.get(src)}`}
-        name={name}
-      />
-    );
-  }
-  return null;
+  const attachment = ctx.attachment(src);
+  return attachment ? <Media src={attachment} name={name} /> : null;
 }
 
 // Keep Markdown element renderers module-scoped so thread UI state changes do not remount <Media>.
@@ -65,13 +56,11 @@ export function Body({
   people: Directory;
   writableFolders: FolderItem[];
 }) {
-  const attachments = new Map<string, number>();
+  const attachment = attachmentResolver(path, contribution.id);
   const { body } = nativeMentions(contribution.body, people.members);
   return (
     <div className="prose">
-      <BodyContext.Provider
-        value={{ path, contributionId: contribution.id, writableFolders, attachments }}
-      >
+      <BodyContext.Provider value={{ writableFolders, attachment }}>
         <Markdown components={markdownComponents}>{body}</Markdown>
       </BodyContext.Provider>
     </div>

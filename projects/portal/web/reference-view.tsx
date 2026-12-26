@@ -1,18 +1,33 @@
 import { Images, LayoutGrid, Link2, MessageSquare, Table2 } from "lucide-react";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { useMemo, useState } from "react";
+import { attachmentResolver, githubUploads } from "./attachments.ts";
 import { ReferenceForm } from "./reference-form.tsx";
 import { t } from "./shared.tsx";
 import type { ContributionItem } from "./threads.tsx";
 import "./reference-view.css";
 
-type Part = { type: string; url?: string; value?: string; alt?: string | null; children?: Part[] };
+type Root = ReturnType<typeof fromMarkdown>;
+type Part = Root | Root["children"][number];
+
+function linkDefinitions(root: Root) {
+  const definitions = new Map<string, string>();
+  // Markdown resolves forward references and uses the first definition for each identifier.
+  function collect(node: Part) {
+    if (node.type === "definition" && !definitions.has(node.identifier)) {
+      definitions.set(node.identifier, node.url);
+    }
+    if ("children" in node) node.children.forEach(collect);
+  }
+  collect(root);
+  return definitions;
+}
 
 function sourceLink(url: string) {
   if (
     !/^https?:\/\//i.test(url) ||
-    url.startsWith("https://github.com/user-attachments/") ||
-    url.startsWith(location.origin + "/assets/")
+    url.startsWith(githubUploads) ||
+    url.startsWith(`${location.origin}/assets/`)
   )
     return;
   try {
@@ -23,14 +38,11 @@ function sourceLink(url: string) {
   }
 }
 
-function isPicture(node: Part, url: string) {
-  const prefix = location.origin + "/assets/";
-  if (!url.startsWith(prefix) || !/^[\w-]+$/.test(url.slice(prefix.length))) return false;
-  const name = node.alt || node.children?.[0]?.value || "";
-  return node.type === "image" || /\.(png|jpe?g|webp|avif|gif)(?:\s|$)/i.test(name);
-}
-
-function summary(post: ContributionItem) {
+function summary(post: ContributionItem, path: string) {
+  const root = fromMarkdown(post.body);
+  const definitions = linkDefinitions(root);
+  const attachment = attachmentResolver(path, post.id);
+  const prefix = `${location.origin}/assets/`;
   const images = new Set<string>();
   const links = new Set<string>();
   const text: string[] = [];
@@ -38,21 +50,37 @@ function summary(post: ContributionItem) {
     const url = sourceLink(input);
     if (url) links.add(url);
   }
-  function visit(node: Part) {
-    if (node.type === "text") {
-      const value = node.value ?? "";
+  function addMedia(
+    node: Extract<Part, { type: "link" | "linkReference" | "image" | "imageReference" }>,
+  ) {
+    const url = "url" in node ? node.url : definitions.get(node.identifier);
+    if (!url) return;
+    const proxy = attachment(url);
+    const asset = url.startsWith(prefix) && /^[\w-]+$/.test(url.slice(prefix.length));
+    if (!proxy && !asset) {
+      if ("children" in node) addSource(url);
+      return;
+    }
+    if ("children" in node) {
+      const first = node.children[0];
+      if (first?.type !== "text" || !/\.(png|jpe?g|webp|avif|gif)(?:\s|$)/i.test(first.value))
+        return;
+    }
+    images.add(proxy ?? url);
+  }
+  function visit(node: Part, insideLink = false) {
+    if (node.type === "text" && !insideLink) {
+      const value = node.value;
       if (value.trim() !== "·") text.push(value);
       for (const match of value.matchAll(/https?:\/\/[^\s<>"，。]+/gi)) addSource(match[0]);
     }
-    if (node.type === "link" || node.type === "image") {
-      const url = node.url ?? "";
-      if (isPicture(node, url)) images.add(url);
-      else if (node.type === "link") addSource(url);
-      return;
+    const link = node.type === "link" || node.type === "linkReference";
+    if (link || node.type === "image" || node.type === "imageReference") addMedia(node);
+    if ("children" in node) {
+      for (const child of node.children) visit(child, insideLink || link);
     }
-    node.children?.forEach(visit);
   }
-  visit(fromMarkdown(post.body));
+  visit(root);
   return {
     post,
     images: [...images],
@@ -94,6 +122,7 @@ export function ReferenceView({
   comments: ContributionItem[];
 }) {
   const table = mode === "table";
+  const path = base.replace(/^#/, "/");
   const [adding, toggle] = useState(false);
   const [query, search] = useState("");
   const [limit, show] = useState(pageSize);
@@ -105,7 +134,10 @@ export function ReferenceView({
       )
       .reverse();
   }, [query, comments]);
-  const rows = useMemo(() => filtered.slice(0, limit).map(summary), [filtered, limit]);
+  const rows = useMemo(
+    () => filtered.slice(0, limit).map((post) => summary(post, path)),
+    [filtered, limit, path],
+  );
   return (
     <section className="refs">
       {adding && <ReferenceForm post={submit} cancel={() => toggle(false)} />}
