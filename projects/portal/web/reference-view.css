@@ -1,0 +1,222 @@
+.comment-views {
+  margin-top: 16px;
+}
+.ref-photo {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+.ref-photo img {
+  width: 64px;
+  height: 76px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+}
+.ref-form textarea {
+  min-height: 82px;
+}
+.ref-form .row {
+  margin: 0;
+}
+.ref-form .upload:focus-within {
+  outline: 2px solid var(--accent);
+}
+.ref-tools,
+.comment-views a,
+.ref-links a,
+.ref-art small {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ref-tools {
+  margin: 0 0 10px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ref-tools input {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.comment-views a {
+  padding: 6px 11px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--muted);
+  border-radius: var(--radius-sm);
+}
+.comment-views a[aria-current] {
+  background: var(--paper);
+  color: var(--accent-ink);
+}
+.ref-grid,
+.ref-list {
+  margin: 14px 0 22px;
+}
+.ref-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.ref-card {
+  overflow: hidden;
+  background: var(--paper);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+}
+.ref-card:hover {
+  border-color: var(--accent);
+}
+.ref-open {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 1fr auto;
+  gap: 10px;
+  color: var(--ink);
+  padding: 12px;
+}
+.ref-open:hover {
+  text-decoration: none;
+  color: var(--accent);
+}
+.ref-open:focus-visible {
+  outline-offset: -3px;
+}
+.ref-copy {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.ref-copy strong {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-height: 1.45;
+  font-size: var(--text-base);
+}
+.ref-art {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  gap: 3px;
+  background: var(--tint);
+  color: var(--muted);
+  aspect-ratio: 1.7;
+  overflow: hidden;
+  margin-bottom: 12px;
+  border-radius: var(--radius-sm);
+}
+.ref-art img {
+  object-fit: cover;
+  height: 100%;
+  width: 0;
+  flex: 1;
+}
+.ref-art small {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  color: white;
+  background: var(--hero-bg);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.ref-by {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.ref-by small {
+  display: block;
+  font-weight: 400;
+}
+.ref-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+.ref-links a {
+  min-width: 0;
+}
+.ref-grid .ref-links:not(:empty) {
+  padding: 0 12px 12px;
+}
+.ref-list .ref-card,
+.ref-titles {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 0;
+  border-radius: 0;
+}
+.ref-list .ref-card {
+  border-top: 1px solid var(--line);
+}
+.ref-titles {
+  background: var(--tint);
+  font-size: var(--text-sm);
+  color: var(--muted);
+  font-weight: 600;
+  grid-template-columns: 50fr 17fr 13fr 20fr;
+}
+.ref-list .ref-open {
+  grid-template-columns: minmax(0, 50fr) 17fr 13fr;
+  padding: 0;
+}
+.ref-list .ref-copy {
+  grid-column: auto;
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+.ref-list .ref-art {
+  margin: 0;
+}
+@media (max-width: 800px) {
+  .ref-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+}
+@media (max-width: 620px) {
+  .ref-titles {
+    display: none;
+  }
+  .comment-views a {
+    padding-inline: 8px;
+  }
+  .ref-list .ref-card {
+    display: block;
+  }
+  .ref-list .ref-open {
+    grid-template-columns: 1fr auto;
+  }
+  .ref-list .ref-copy {
+    grid-column: 1 / -1;
+  }
+  .ref-list .ref-links:not(:empty) {
+    padding-top: 6px;
+  }
+  .ref-grid .ref-art {
+    aspect-ratio: 1.2;
+  }
+  .ref-grid .ref-open {
+    gap: 6px;
+    padding: 8px;
+  }
+  .ref-grid .ref-copy strong {
+    font-size: var(--text-sm);
+  }
+  .ref-grid .ref-links:not(:empty) {
+    padding: 0 8px 8px;
+  }
+  .ref-grid small {
+    font-size: 0.72rem;
+  }
+}

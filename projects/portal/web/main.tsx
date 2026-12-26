@@ -139,11 +139,19 @@ function Login() {
   );
 }
 
+function discussionPage(hash: string) {
+  return /^#discussions\/\d+(?=\/|$)/.exec(hash)?.[0];
+}
+
 function Workspace({ me }: { me: Person }) {
   const [route, update] = useState({ hash: location.hash, refreshVersion: 0 });
   useEffect(() => {
-    const onHash = () => {
+    const onHash = (event: HashChangeEvent) => {
       update((prev) => ({ ...prev, hash: location.hash }));
+      const from = new URL(event.oldURL).hash;
+      const to = location.hash;
+      const page = discussionPage(to);
+      if (page && page === discussionPage(from) && !from.includes(":") && !to.includes(":")) return;
       window.scrollTo(0, 0);
     };
     const onRefresh = () => {
@@ -163,7 +171,9 @@ function Workspace({ me }: { me: Person }) {
       : page === "settings"
         ? ""
         : "discussions";
-  const mainKey = page === "files" ? "files" : `${route.hash}:${route.refreshVersion}`;
+  // Views of the same discussion share a read. Mutations still trigger a fresh read.
+  const key = discussionPage(route.hash) ?? route.hash;
+  const mainKey = page === "files" ? "files" : `${key}:${route.refreshVersion}`;
 
   return (
     <>
