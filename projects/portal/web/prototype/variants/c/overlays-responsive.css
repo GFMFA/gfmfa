@@ -1,0 +1,322 @@
+.vc-layer {
+  position: fixed;
+  inset: var(--vc-top, 0) 0 0 var(--vc-left, 0);
+  display: grid;
+  place-items: center;
+  z-index: 40;
+}
+.vc-root .vc-scrim {
+  position: fixed;
+  inset: 0;
+  background: #070f213d;
+  cursor: default;
+}
+.vc-panel {
+  position: relative;
+  width: min(560px, 95vw);
+  max-height: 85dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--vc-surface);
+  padding: 0 22px 22px;
+  border-radius: 16px;
+  box-shadow: 0 16px 64px #06143326;
+}
+.vc-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--vc-surface);
+  padding: 14px 0;
+  font-size: 16px;
+}
+.vc-menu,
+.vc-tree {
+  right: auto;
+  bottom: auto;
+}
+.vc-menu .vc-panel,
+.vc-tree .vc-panel {
+  width: 288px;
+  max-height: min(390px, 90dvh);
+  padding: 0 16px 16px;
+}
+.vc-menu .vc-stack {
+  gap: 8px;
+}
+.vc-menu .vc-stack button {
+  justify-content: flex-start;
+}
+.vc-menu .vc-scrim {
+  background: transparent;
+}
+.vc-root .vc-scrim:enabled:hover {
+  background: #070f213d;
+}
+.vc-menu .vc-scrim:enabled:hover {
+  background: transparent;
+}
+.vc-preview {
+  justify-items: end;
+}
+.vc-preview .vc-panel {
+  width: min(460px, 90vw);
+  height: 100dvh;
+  max-height: none;
+}
+.vc-lightbox .vc-panel {
+  width: min(800px, 90vw);
+}
+.vc-toast {
+  position: fixed;
+  bottom: calc(72px + var(--vc-switch));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  width: max-content;
+  max-width: 90vw;
+  padding: 8px 16px;
+  background: var(--vc-ink);
+  color: var(--vc-surface);
+  border-radius: 10px;
+  pointer-events: none;
+}
+@media (max-width: 767px) {
+  .vc-root .vc-wide,
+  .vc-sidebar,
+  .vc-post .vc-more {
+    display: none;
+  }
+  .vc-root .vc-mobile {
+    display: flex;
+  }
+  .vc-top {
+    height: 50px;
+  }
+  .vc-top-inner {
+    padding: 0 12px;
+  }
+  .vc-mobile-head button {
+    padding: 4px 0;
+    font-size: 16px;
+    font-weight: 650;
+    gap: 10px;
+  }
+  .vc-tools {
+    flex: none;
+    gap: 8px;
+  }
+  .vc-tools button {
+    width: 38px;
+    padding: 0;
+  }
+  .vc-tools svg,
+  .vc-mobile-head svg {
+    width: 20px;
+    height: 20px;
+  }
+  .vc-badge {
+    position: absolute;
+    top: 0;
+    right: -2px;
+    min-width: 19px;
+    height: 19px;
+    padding: 0 4px;
+    font-size: 13px;
+    line-height: 1;
+    color: #ffffff;
+    background: var(--vc-accent);
+    box-shadow: 0 0 0 2px var(--vc-surface);
+  }
+  [data-theme="dark"] .vc-badge {
+    color: #0e1016;
+  }
+  .vc-layout {
+    display: block;
+    padding: 0 0 calc(10px + var(--vc-switch));
+  }
+  .vc-heading {
+    padding: 12px 14px 0;
+  }
+  .vc-heading h1 {
+    font-size: 20px;
+  }
+  .vc-root button.vc-primary {
+    height: 32px;
+    padding: 0 10px;
+    gap: 8px;
+  }
+  .vc-tabs {
+    margin: 0 0 10px;
+    padding: 9px 12px;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--vc-surface);
+  }
+  .vc-tabs > button,
+  .vc-tabs > button[aria-current="true"] {
+    height: 36px;
+    padding: 0 8px;
+  }
+  .vc-post-group,
+  .vc-empty,
+  .vc-files {
+    margin: 0 12px 10px;
+    border-radius: 14px;
+  }
+  .vc-post {
+    display: grid;
+    grid-template-columns: 34px minmax(0, 1fr) auto;
+    align-items: center;
+    padding: 17px 10px;
+    gap: 11px 10px;
+  }
+  .vc-post > .vc-grow {
+    display: contents;
+  }
+  .vc-post .vc-avatar {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+  }
+  .vc-post .vc-meta {
+    grid-column: 2 / -1;
+    grid-row: 1;
+    margin: 0;
+  }
+  .vc-post .vc-meta span {
+    margin-left: auto;
+  }
+  .vc-post .vc-line,
+  .vc-post .vc-snippet {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+  .vc-post:has(.vc-thumb) :is(.vc-line, .vc-snippet) {
+    grid-column-end: 3;
+  }
+  .vc-thumb {
+    grid-column: 3;
+    grid-row: 2 / 4;
+    align-self: start;
+    width: 72px;
+    height: 52px;
+  }
+  .vc-post .vc-hit {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    font-size: 16px;
+  }
+  .vc-utility {
+    margin-inline: 12px;
+  }
+  .vc-utility .vc-post-group,
+  .vc-utility .vc-empty {
+    margin-inline: 0;
+  }
+  .vc-utility .vc-group {
+    padding-inline: 12px;
+    border-radius: 14px;
+  }
+  .vc-root:has(.vc-reading) {
+    background: var(--vc-surface);
+  }
+  .vc-reading {
+    padding: 14px 16px 72px;
+    border: none;
+    border-radius: unset;
+  }
+  .vc-reading > .vc-line {
+    float: right;
+    margin: 0 0 0 6px;
+  }
+  .vc-order {
+    clear: both;
+  }
+  .vc-image img {
+    max-height: 195px;
+  }
+  .vc-entry {
+    padding: 12px 0;
+  }
+  .vc-reading .vc-order {
+    margin: 12px 0;
+  }
+  .vc-child {
+    margin-left: 14px;
+  }
+  .vc-entry > .vc-line {
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .vc-reactions button {
+    padding: 5px 7px;
+  }
+  .vc-path {
+    padding: 10px 12px 0;
+    margin-bottom: 10px;
+  }
+  .vc-folders {
+    padding-inline: 16px;
+  }
+  .vc-file-row {
+    grid-template-columns: auto auto 1fr 28px;
+    gap: 4px 10px;
+    padding: 12px 8px;
+  }
+  .vc-file-row .vc-hit {
+    grid-column: 1 / 4;
+  }
+  .vc-file-row .vc-more {
+    grid-column: 4;
+    grid-row: 1 / 3;
+  }
+  .vc-file-row .vc-author {
+    font-size: 13px;
+    color: var(--vc-muted);
+  }
+  .vc-dock {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: var(--vc-switch);
+    height: 56px;
+    background: var(--vc-surface);
+    border-top: 1px solid var(--vc-hairline);
+    z-index: 20;
+    align-items: center;
+  }
+  .vc-dock .vc-reply {
+    margin: 0 12px;
+    padding: 8px 14px;
+  }
+  .vc-root .vc-layer {
+    inset: 0;
+    place-items: end center;
+  }
+  .vc-layer .vc-panel {
+    width: 100%;
+    height: auto;
+    max-height: 88dvh;
+    border-radius: 18px 18px 0 0;
+    padding: 0 16px max(22px, env(safe-area-inset-bottom));
+  }
+  .vc-menu .vc-scrim,
+  .vc-menu .vc-scrim:enabled:hover {
+    background: #070f213d;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vc-root *,
+  .vc-root .vc-post,
+  .vc-root button,
+  .vc-root a[download] {
+    animation: none;
+    transition: none;
+    scroll-behavior: auto;
+  }
+}

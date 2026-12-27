@@ -1,0 +1,223 @@
+@media (max-width: 767px) {
+  .vb-root {
+    --vb-bottom: 0px;
+  }
+  body:has(.dz-switch) .vb-root {
+    --vb-bottom: 76px;
+  }
+  .vb-root .vb-wide {
+    display: none;
+  }
+  .vb-root .vb-mobile {
+    display: block;
+  }
+  .vb-bar {
+    height: 48px;
+  }
+  .vb-inner {
+    width: 100%;
+    padding: 0 12px;
+  }
+  .vb-mobile button {
+    max-width: 100%;
+    white-space: nowrap;
+    font-size: 16px;
+    font-weight: 650;
+    padding-left: 0;
+  }
+  .vb-tools button {
+    position: relative;
+    padding: 8px;
+  }
+  .vb-tools svg {
+    width: 19px;
+    height: 19px;
+  }
+  .vb-tools b {
+    position: absolute;
+    top: -2px;
+    right: -3px;
+    min-width: 17px;
+    line-height: 17px;
+    padding: 0 3px;
+    color: var(--vb-surface);
+    background: var(--vb-accent);
+  }
+  .vb-tools .vb-me {
+    padding: 4px;
+  }
+  .vb-layout {
+    display: block;
+    width: 100%;
+    margin: 0;
+    padding-bottom: calc(16px + var(--vb-bottom));
+  }
+  .vb-root .vb-page:not([data-page="帖子"]) {
+    padding: 12px 14px;
+    border: 0;
+    border-radius: 0;
+    min-height: calc(100dvh - 48px);
+  }
+  .vb-tabs {
+    margin: -12px -14px 10px;
+    padding: 10px 12px;
+    background: var(--vb-surface);
+  }
+  .vb-page[data-page="帖子"] .vb-tabs {
+    margin: 0;
+  }
+  .vb-switch {
+    padding: 3px;
+    border-radius: 12px;
+    background: var(--vb-subtle);
+  }
+  .vb-switch button {
+    padding: 4px clamp(6px, 2.6vw, 12px);
+    font-size: 13px;
+  }
+  .vb-switch button[aria-current="true"] {
+    background: var(--vb-surface);
+    box-shadow: 0 1px 3px var(--vb-hairline);
+  }
+  .vb-root button.vb-cta {
+    font-size: 13px;
+    padding: 0 11px;
+  }
+  .vb-root .vb-group h2 {
+    margin: 10px 14px 7px;
+  }
+  .vb-story {
+    margin: 0 10px 7px;
+    padding: 10px 12px;
+    border-radius: 11px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px 10px;
+  }
+  .vb-summary {
+    display: contents;
+  }
+  .vb-story .vb-face {
+    position: absolute;
+    top: 10px;
+    left: 12px;
+  }
+  .vb-story .vb-avatar {
+    width: 24px;
+  }
+  .vb-summary .vb-meta span:not(:first-child) {
+    display: none;
+  }
+  .vb-summary .vb-meta {
+    grid-area: 1 / 1 / 2 / -1;
+    line-height: 24px;
+    padding-left: 32px;
+  }
+  .vb-root .vb-title {
+    grid-area: 2 / 1;
+  }
+  .vb-root .vb-excerpt {
+    grid-area: 3 / 1;
+    font-size: 13px;
+  }
+  .vb-story img.vb-cover {
+    grid-area: 2 / 2 / 4 / 3;
+    width: 68px;
+    height: 48px;
+  }
+  .vb-story:not(:has(.vb-cover)) {
+    grid-template-columns: minmax(0, 1fr);
+    column-gap: 0;
+  }
+  .vb-page[data-page="个人"] .vb-story {
+    margin-inline: 0;
+  }
+  .vb-root .vb-page[data-page="阅读"] {
+    padding: 12px 14px 80px;
+    min-height: calc(100dvh - 46px);
+  }
+  .vb-dock {
+    position: fixed;
+    inset: auto 0 var(--vb-bottom);
+    z-index: 11;
+    margin: 0;
+    padding: 8px 14px max(8px, env(safe-area-inset-bottom));
+    background: var(--vb-surface);
+    border-top: 1px solid var(--vb-hairline);
+  }
+  .vb-root .vb-dock button {
+    height: 38px;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+  .vb-root h1 {
+    font-size: 19px;
+    line-height: 1.35;
+    margin-bottom: 10px;
+  }
+  .vb-options {
+    margin: 0;
+    padding-bottom: 8px;
+  }
+  .vb-root .vb-segment button {
+    padding: 2px 9px;
+    font-size: 13px;
+  }
+  .vb-entry {
+    padding: 12px 0;
+  }
+  .vb-entry[data-group="true"] {
+    margin-left: 10px;
+  }
+  .vb-prose {
+    font-size: 15px;
+  }
+  .vb-table :is(td, th) {
+    padding: 3px 8px;
+  }
+  .vb-root .vb-prose label {
+    margin: 3px 0;
+  }
+  .vb-image img {
+    max-height: 190px;
+  }
+  .vb-folders {
+    grid-template-columns: 1fr;
+  }
+  .vb-gallery {
+    gap: 10px;
+  }
+  /* biome-ignore lint/style/noDescendingSpecificity: Drive gallery labels never appear inside post summaries. */
+  .vb-gallery span {
+    font-size: 13px;
+    padding: 8px;
+  }
+  .vb-root .vb-sheet[open] {
+    inset: auto 0 0;
+    margin: 0;
+    width: 100%;
+    height: auto;
+    max-height: 90dvh;
+    padding: 0 16px 32px;
+    border-radius: 20px 20px 0 0;
+    --vb-x: 0;
+    --vb-y: 24px;
+  }
+  .vb-row {
+    gap: 8px;
+  }
+  .vb-root .vb-row button {
+    padding: 6px 4px;
+  }
+  .vb-root .vb-row select {
+    max-width: 108px;
+  }
+  .vb-root .vb-prose blockquote {
+    padding: 10px 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vb-root {
+    --vb-ease: 0s linear;
+  }
+}

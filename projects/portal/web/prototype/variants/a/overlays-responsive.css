@@ -1,0 +1,460 @@
+.va-invite,
+.va-shade {
+  display: grid;
+  place-items: center;
+  padding: 18px;
+}
+.va-invite {
+  min-height: 100dvh;
+  padding-bottom: calc(18px + var(--va-offset));
+  background: radial-gradient(ellipse at 50% 25%, var(--va-accent-soft), transparent 62%);
+}
+.va-sheet,
+.va-invite form {
+  width: min(100%, 540px);
+  padding: 22px;
+  border: 0;
+  background: var(--va-surface);
+  color: var(--va-ink);
+  border-radius: 14px;
+  box-shadow:
+    0 12px 48px #0002,
+    0 0 0 1px var(--va-hairline);
+}
+.va-invite form {
+  max-width: 440px;
+  border-radius: 20px;
+  padding: 36px 32px;
+  text-align: center;
+  box-shadow:
+    0 1px 3px #1113120d,
+    0 18px 56px #11131212,
+    0 0 0 1px var(--va-hairline);
+}
+.va-invite .va-arch {
+  width: 56px;
+  height: 56px;
+  color: var(--va-accent);
+  margin-bottom: 14px;
+}
+.va-invite h1 {
+  font-size: clamp(18px, 5vw, 23px);
+  text-wrap: balance;
+}
+.va-invite p {
+  margin-top: 10px;
+  color: var(--va-muted);
+}
+.va-steps,
+.va-steps li {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--va-muted);
+}
+.va-steps {
+  margin: 26px 0;
+  padding: 0;
+}
+.va-steps::before {
+  content: "";
+  width: 14%;
+  height: 1px;
+  background: var(--va-hairline);
+}
+.va-steps li:first-child {
+  order: -1;
+}
+.va-steps span {
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 50%;
+  background: var(--va-subtle);
+}
+.va-steps [aria-current] {
+  color: var(--va-accent);
+  font-weight: 600;
+}
+.va-steps [aria-current] span {
+  background: var(--va-accent);
+  color: var(--va-on);
+}
+.va-invite .va-stack {
+  text-align: left;
+  gap: 18px;
+}
+.va-invite .va-between button {
+  flex: none;
+  color: var(--va-accent);
+}
+.va-invite input,
+.va-invite .va-primary {
+  height: 46px;
+  width: 100%;
+  font-size: 16px;
+}
+.va-invite input {
+  background: var(--va-frame);
+  box-shadow: inset 0 0 0 1px var(--va-muted);
+}
+.va-invite .va-note {
+  margin-top: 18px;
+}
+.va-invalid {
+  margin-top: 24px;
+  padding: 22px 12px;
+  border-radius: 14px;
+  background: var(--va-subtle);
+}
+.va-invalid svg {
+  color: var(--va-muted);
+  width: 24px;
+  height: 24px;
+  margin-bottom: 8px;
+}
+.va-shade {
+  position: fixed;
+  inset: 0;
+  background: rgba(12, 18, 30, 0.26);
+  z-index: 10;
+  padding-bottom: calc(18px + var(--va-offset));
+}
+.va-root .va-shade > .va-dismiss {
+  position: absolute;
+  inset: 0;
+  background: transparent;
+}
+.va-sheet {
+  position: relative;
+  inset: auto;
+  margin: 0;
+  max-height: calc(100dvh - 40px - var(--va-offset));
+  overscroll-behavior: contain;
+  overflow: auto;
+  padding-top: 0;
+  animation: va-in var(--va-ease);
+}
+.va-sheet > header {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--va-surface);
+  min-height: 58px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--va-hairline);
+}
+.va-sheet iframe {
+  border: none;
+  width: 100%;
+  height: 340px;
+  border-radius: 10px;
+}
+.va-sheet[data-kind="预览"] {
+  width: min(100%, 760px);
+}
+.va-sheet[data-kind="成员资料"],
+.va-sheet[data-kind="帖子设置"] {
+  max-width: 360px;
+}
+.va-toast {
+  position: fixed;
+  bottom: calc(22px + var(--va-offset));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 12;
+  padding: 9px 14px;
+  color: var(--va-surface);
+  background: var(--va-ink);
+  border-radius: 9px;
+  pointer-events: none;
+  width: max-content;
+  max-width: 92vw;
+}
+html:not([data-embedded="true"]) .va-toast {
+  display: none;
+}
+@keyframes va-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+@media (hover: hover) {
+  .va-post:hover,
+  .va-post:focus-within {
+    border-color: color-mix(in srgb, var(--va-muted) 24%, transparent);
+    box-shadow: 0 3px 12px #1017280d;
+  }
+  .va-actions button:hover {
+    text-decoration: underline;
+  }
+  .va-root
+    :where(
+      button:not(
+        :disabled,
+        .va-avatar,
+        .va-title,
+        .va-primary,
+        .va-person,
+        [aria-current="true"],
+        [aria-pressed="true"]
+      )
+    ):hover {
+    background-color: var(--va-hover);
+  }
+  .va-person:hover {
+    text-decoration: underline;
+  }
+  .va-title:hover {
+    color: var(--va-accent);
+  }
+  .va-primary:not(:disabled):hover {
+    box-shadow: 0 2px 8px var(--va-hairline);
+  }
+}
+@media (min-width: 768px) {
+  .va-sheet[data-kind="文件详情"] {
+    justify-self: end;
+    align-self: start;
+    height: calc(100dvh - 36px);
+    max-height: none;
+    max-width: min(420px, 50vw);
+  }
+}
+@media (max-width: 767px) {
+  .va-frame {
+    width: 100%;
+  }
+  .va-layout {
+    display: block;
+    padding: 0 12px calc(24px + var(--va-offset));
+  }
+  .va-phone {
+    display: flex;
+  }
+  .va-bar {
+    height: 50px;
+    padding: 0 12px;
+  }
+  .va-picker {
+    font-size: 17px;
+    font-weight: 600;
+    padding-left: 2px;
+  }
+  .va-utilities button {
+    width: 36px;
+    height: 40px;
+    padding: 0;
+  }
+  .va-utilities svg {
+    width: 20px;
+    height: 20px;
+  }
+  .va-subbar {
+    margin: 0;
+    padding-block: 12px;
+  }
+  .va-subbar .va-primary {
+    padding-inline: 10px;
+    gap: 4px;
+  }
+  .va-tabs button {
+    padding-inline: clamp(6px, 3vw, 13px);
+  }
+  .va-return {
+    margin: 6px 0 10px;
+  }
+  .va-card,
+  .va-inbox,
+  .va-notices,
+  .va-work[data-kind="成员"] .va-choice {
+    padding: 14px 16px;
+  }
+  .va-work:has(.va-reply) {
+    padding-bottom: calc(60px + env(safe-area-inset-bottom));
+  }
+  .va-feed {
+    margin-inline: -12px;
+  }
+  .va-post {
+    grid-template-columns: 36px 1fr auto;
+    gap: 10px;
+    margin: 0 12px 10px;
+    padding: 14px 16px;
+  }
+  .va-post[data-pinned="true"] + .va-post[data-pinned="false"] {
+    margin-top: 18px;
+  }
+  .va-post > .va-avatar {
+    grid-row: 1;
+  }
+  .va-meta {
+    gap: 4px 8px;
+  }
+  .va-summary,
+  .va-post .va-meta {
+    grid-column-start: 1;
+  }
+  .va-title {
+    font-size: 16px;
+    line-height: 25px;
+  }
+  .va-title:only-child {
+    -webkit-line-clamp: 3;
+  }
+  .va-excerpt {
+    line-height: 24px;
+  }
+  .va-thumb {
+    width: 84px;
+    height: 58px;
+  }
+  .va-reply {
+    background: var(--va-surface);
+    padding: 8px 14px calc(8px + env(safe-area-inset-bottom));
+    display: flex;
+    position: fixed;
+    bottom: var(--va-offset);
+    left: 0;
+    right: 0;
+    height: calc(56px + env(safe-area-inset-bottom));
+    border: 0;
+    border-top: 1px solid var(--va-hairline);
+    z-index: 4;
+    border-radius: 9px;
+  }
+
+  .va-bell {
+    position: relative;
+  }
+  .va-bell .va-count {
+    position: absolute;
+    top: 0;
+    padding: 0 3px;
+    left: 19px;
+    font-size: 13px;
+    line-height: 17px;
+    min-width: 17px;
+    border-radius: 9px;
+    color: var(--va-on);
+    background: var(--va-accent);
+  }
+  .va-reply {
+    gap: 10px;
+  }
+  .va-sidebar,
+  .va-wide,
+  .va-page[inert] .va-reply {
+    display: none;
+  }
+  .va-reply span {
+    background: var(--va-subtle);
+    border-radius: 9px;
+    text-align: left;
+    flex: 1;
+    padding: 8px 12px;
+  }
+  .va-entry {
+    display: grid;
+    gap: 10px;
+    margin-inline: -12px;
+    padding: 12px;
+  }
+  .va-entry .va-avatar {
+    height: 24px;
+    min-height: 24px;
+    width: 24px;
+    font-size: 13px;
+  }
+  .va-prose,
+  .va-responses {
+    margin: 0;
+  }
+  .va-prose {
+    font-size: 15px;
+    line-height: 24px;
+  }
+  .va-picture img {
+    max-height: 195px;
+  }
+  .va-actions {
+    gap: 8px;
+  }
+  .va-responses button {
+    padding: 2px 4px;
+    min-height: 28px;
+  }
+  .va-child {
+    margin-left: 0;
+  }
+  .va-root h1 {
+    font-size: 20px;
+  }
+  .va-order {
+    margin: 10px 0;
+    gap: 10px;
+  }
+  .va-order button {
+    padding-inline: 8px;
+  }
+  .va-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .va-folder {
+    position: relative;
+  }
+  .va-folder button:first-child {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 11px;
+    gap: 8px;
+  }
+  .va-folder button:last-child {
+    position: absolute;
+    right: 0;
+    top: 5px;
+  }
+  .va-file:not(.va-photo) {
+    grid-column: 1 / -1;
+  }
+  .va-shade {
+    align-items: end;
+    padding: 0;
+  }
+  .va-sheet,
+  .va-sheet[data-kind] {
+    width: 100%;
+    max-width: none;
+    max-height: 92dvh;
+    border-radius: 20px 20px 0 0;
+    padding: 0 16px calc(24px + env(safe-area-inset-bottom));
+  }
+  .va-sheet .va-stack {
+    gap: 10px;
+  }
+  .va-sheet input,
+  .va-sheet select,
+  .va-sheet textarea,
+  .va-invite input {
+    font-size: 16px;
+  }
+  :is(.va-sheet, .va-work) form.va-line {
+    flex-wrap: wrap;
+  }
+  :is(.va-sheet, .va-work) form.va-line :is(input, select) {
+    flex: 1 1 112px;
+  }
+  .va-toast {
+    bottom: calc(68px + var(--va-offset));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .va-root * {
+    transition: none;
+    animation: none;
+  }
+}

@@ -128,7 +128,8 @@ export function DayZeroPrototype() {
       if (event.origin !== window.location.origin || !event.data || typeof event.data !== "object")
         return;
       if (event.data.type === "dz-cycle" && typeof event.data.step === "number") {
-        const next = order[(order.indexOf(variant) + event.data.step + order.length) % order.length];
+        const next =
+          order[(order.indexOf(variant) + event.data.step + order.length) % order.length];
         change(next);
       }
     };
@@ -154,9 +155,15 @@ export function DayZeroPrototype() {
     const win = frameRef.current?.contentWindow;
     if (!win) return;
     win.postMessage({ type: "dz-variant", variant }, window.location.origin);
-    win.postMessage({ type: "dz-action", action: { type: "theme", theme } }, window.location.origin);
+    win.postMessage(
+      { type: "dz-action", action: { type: "theme", theme } },
+      window.location.origin,
+    );
     if (actorMode === "invite-preview") {
-      win.postMessage({ type: "dz-action", action: { type: "invite-preview" } }, window.location.origin);
+      win.postMessage(
+        { type: "dz-action", action: { type: "invite-preview" } },
+        window.location.origin,
+      );
       win.postMessage(
         { type: "dz-action", action: { type: "select-invite", code: ctrl.state.activeInviteCode } },
         window.location.origin,
