@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 
-const isPrototype = () => location.hash.startsWith("#prototype/day-zero");
+const isPrototype = () => import.meta.env.DEV && location.hash.startsWith("#prototype/day-zero");
 const prototype = isPrototype();
 
 // Vite leaves imported styles in the document after React unmounts.

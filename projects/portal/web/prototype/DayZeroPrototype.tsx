@@ -190,7 +190,7 @@ export function DayZeroPrototype() {
       ) : (
         <View key={preview ? "invite-preview" : ctrl.state.actorId} ctrl={ctrl} />
       )}
-      {!embedded && (
+      {import.meta.env.DEV && !embedded && (
         <PrototypeSwitcher
           ctrl={switcherCtrl}
           variant={variant}
