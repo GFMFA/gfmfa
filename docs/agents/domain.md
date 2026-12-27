@@ -4,7 +4,7 @@ How engineering skills consume this repository's domain documentation when explo
 
 ## Before exploring, read these
 
-- **[`GLOSSARY-MAP.md`](../../GLOSSARY-MAP.md)**: read the root map to find every bounded context and each relevant `GLOSSARY.md`.
+- **[`GLOSSARY-MAP.md`](../../GLOSSARY-MAP.md)**: read the root map, then read each `GLOSSARY.md` relevant to the topic.
 - **[`docs/adr/`](../adr/)** and **`projects/<name>/docs/adr/`**: read active ADRs that touch the area you are about to work in.
 
 If any of these files or directories do not exist, proceed silently and leave creation and updates to `/domain-modeling`.
