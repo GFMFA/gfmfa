@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "prototype": "vite --config prototype/vite.ts",
     "verify:deployment": "node probe.ts deployment",
     "probe": "node probe.ts contracts",
     "browser": "vite build --config browser/vite.ts && playwright test",
