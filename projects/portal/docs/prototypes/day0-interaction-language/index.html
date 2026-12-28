@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- Throwaway prototype: compare direct manipulation with stationary reading via ?variant=a|b. -->
+  <title>示例工作室 HQ · 方案对比</title>
+<link rel="stylesheet" href="./tokens.css">
+<link rel="stylesheet" href="./layout.css">
+<link rel="stylesheet" href="./overlays.css">
+</head>
+<body class="prototype">
+<header class="controls row wrap">
+ <div class="row"><button data-scheme="a" class="preset-btn text-xs">方案 A</button><button data-scheme="b" class="preset-btn text-xs">方案 B</button></div>
+ <button id="more-controls" aria-expanded="false">更多</button>
+ <div class="row wrap extra"><button id="scr-post">单帖阅读</button><button id="scr-list">帖子列表</button><button id="scr-drive">网盘</button></div>
+ <div class="row wrap extra"><button id="mode-light">浅色</button><button id="mode-dark">深色</button></div>
+ <div class="row wrap extra"><button id="vp-desktop">桌面</button><button id="vp-mobile">375 px</button></div>
+ <div class="row wrap extra"><button id="toggle-touch">模拟触屏</button><button id="toggle-reduced">减弱动态</button><button id="btn-bg-refresh">模拟后台刷新</button><button id="btn-spec" aria-controls="spec-panel" aria-expanded="false">交互规范</button></div>
+</header>
+<div id="spec-panel" hidden></div>
+<div id="specimen-shell">
+ <div id="specimen-stage" class="stage-root arch-field font-sans-cjk" data-ver="p1" data-mode="dark" data-scheme="a">
+  <div class="top"><div class="frame row between wrap">
+   <span class="datum-node" style="left:-0.5px;top:calc(100% + 0.5px);"></span><span class="datum-node" style="left:calc(100% + 0.5px);top:calc(100% + 0.5px);"></span>
+   <strong class="row" id="org">示例工作室 HQ</strong>
+   <span class="wide muted" id="current-space"></span>
+   <button id="mobile-space-btn" class="phone micro-cap">空间 ▾</button>
+   <button class="end" data-page="动态">动态 <span class="pin font-mono-meta">2</span></button>
+   <button class="wide" data-page="成员">成员</button>
+   <button class="micro-cap" data-page="个人资料">林知行</button>
+  </div></div>
+  <div class="bottom-rule"><div class="datum-bay frame">
+   <span class="datum-node" style="left:-0.5px;top:calc(100% + 0.5px);"></span><span class="datum-node" style="left:calc(100% + 0.5px);top:calc(100% + 0.5px);"></span>
+   <aside class="craft-rail">
+    <div class="row between rail-head"><span class="muted">常用空间</span><button class="rail-toggle-btn" aria-expanded="true">收起</button></div>
+    <nav class="rail-nav"><div id="rail-hover-pill" aria-hidden="true"></div></nav>
+   </aside>
+   <main class="craft-panel">
+    <section id="post">
+     <div class="row wrap post-head"><div class="row muted" style="gap:6px"><button id="back-list" data-screen="list" style="color:var(--fg-primary);font-weight:500;padding:2px 4px">视觉与展陈</button><span>/</span><span>帖子</span></div><span id="post-head-pin" class="pin">置顶</span><button class="end craft-cta" data-action="写回复">写回复</button></div>
+     <div id="reply-1"><h1 class="font-serif-cjk"></h1>
+     <div class="meta row"><b>林知行</b><span class="font-mono-meta micro-cap">#1</span><span class="font-mono-meta">今天 10:15</span></div>
+     <div class="prose" id="opening"></div></div>
+     <div class="row between wrap bar">
+      <div class="post-tabs tabs"><div id="post-tab-pill" aria-hidden="true"></div><button class="vtab-btn" data-vtab="讨论">讨论</button><button class="vtab-btn" data-vtab="画廊">画廊</button><button class="vtab-btn" data-vtab="表格">表格</button></div>
+      <button id="order-btn" class="micro-cap" aria-label="视图内排列">最早在前 ▾</button>
+     </div>
+     <div id="post-content"></div>
+     <form hidden id="inline-composer" class="notice">
+      <div class="row wrap mb-3"><span class="pin" id="reply-target"></span><button type="button" class="micro-cap" data-insert="1">#1</button><button type="button" class="micro-cap" data-insert="2">#2</button><button type="button" class="micro-cap end" id="photo-mode">传图附来源</button></div>
+      <textarea id="reply-text" required rows="4" aria-label="回复内容" placeholder="写下回复，输入 # 引用帖内内容"></textarea>
+      <div hidden id="photo-fields"></div>
+      <div class="row mt-3"><button class="link end" type="button" id="cancel-reply">取消</button><button class="craft-cta" id="send-reply">发送回复</button></div>
+     </form>
+    </section>
+    <section id="space" hidden>
+     <div class="row between wrap"><h2 class="font-serif-cjk" id="space-title"></h2><button id="new-post" class="new-post-btn craft-cta dialog-trigger" data-action="发新帖">发新帖</button></div>
+     <div class="bar"><div class="space-tabs tabs"><div id="space-tab-pill" aria-hidden="true"></div><button class="space-tab" data-stab="posts">帖子</button><button class="space-tab" data-stab="drive">网盘</button><button class="space-tab" data-stab="manage">管理</button></div></div>
+     <div id="list-content"></div>
+     <div id="drive" hidden>
+      <div class="row between wrap bar"><strong id="breadcrumb"></strong><div class="drive-tabs tabs"><div id="drive-tab-pill" aria-hidden="true"></div><button class="dtab-btn" data-dtab="列表">列表</button><button class="dtab-btn" data-dtab="网格">网格</button></div></div>
+      <div id="drive-content"></div>
+     </div>
+    </section>
+    <section id="secondary" hidden></section>
+   </main>
+  </div></div>
+  <div class="frame tail"></div>
+  <button id="bg-refresh-cue" class="craft-panel" hidden>有 1 条新回复 · 点击查看</button>
+  <div hidden class="popover craft-panel" id="sort-popover"></div>
+  <div hidden class="popover craft-panel" id="cite-popover"></div>
+  <div hidden class="popover craft-panel" id="mobile-space-popover"></div>
+  <output hidden id="receipt" class="craft-panel"></output>
+  <dialog id="hq-lightbox" class="craft-panel" aria-label="画廊">
+   <img id="full-photo" alt="">
+   <div class="row wrap"><span id="caption" class="muted"></span><button id="lb-prev" aria-label="上一张" class="micro-cap">←</button><button id="lb-next" aria-label="下一张" class="micro-cap">→</button><button class="end link" id="lightbox-jump">回到 #2 讨论</button><button id="lightbox-close" class="micro-cap">关闭</button></div>
+  </dialog>
+  <dialog id="hq-dialog" class="craft-panel" aria-labelledby="dialog-title">
+   <form><h2 id="dialog-title"></h2><div id="fields"></div>
+    <div class="row"><button type="button" id="dialog-close" class="end">取消</button><button id="confirm" class="craft-cta">确认</button></div>
+   </form>
+  </dialog>
+ </div>
+</div>
+<footer id="proto-switcher" class="row"><button id="proto-prev" aria-label="上一方案">←</button><strong id="proto-label" aria-live="polite">方案 A</strong><button id="proto-next" aria-label="下一方案">→</button><span id="proto-telemetry" class="text-[var(--muted-foreground)]"></span><button id="proto-dock-toggle">收起</button></footer>
+<script src="./data.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>

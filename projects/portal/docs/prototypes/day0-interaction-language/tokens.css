@@ -1,0 +1,213 @@
+@layer prototype {
+  :root {
+    --background: #eceff3;
+    --foreground: #111622;
+    --card: white;
+    --border: #ced4df;
+    --primary: #1740a6;
+    --primary-foreground: white;
+    --muted-foreground: #566378;
+  }
+  * {
+    box-sizing: border-box;
+  }
+  .font-sans-cjk {
+    font-family:
+      -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+      "Segoe UI", sans-serif;
+  }
+  .font-serif-cjk {
+    font-family:
+      "Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC", "SimSun", Georgia, serif;
+  }
+  .font-mono-meta {
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* =====================================================================
+       版本 1 — Micro-Drafting Grid Datum + Specular Slate-Cobalt Craft
+       ===================================================================== */
+  .stage-root[data-ver="p1"][data-mode="light"] {
+    --bg-field: #eceff3;
+    --bg-topbar: rgba(247, 249, 252, 0.92);
+    --bg-rail: #ffffff;
+    --bg-sheet: #ffffff;
+    --bg-subtle: #f4f6f9;
+    --bg-chip: #f6f8fb;
+    --bg-err: #fdf2f3;
+    --fg-primary: #111622;
+    --fg-secondary: #343f52;
+    --fg-muted: #566378;
+    --fg-err: #a11f2d;
+    --datum-line: rgba(22, 34, 56, 0.13);
+    --border-panel: rgba(22, 34, 56, 0.16);
+    --border-soft: rgba(22, 34, 56, 0.09);
+    --border-photo: rgba(22, 34, 56, 0.11);
+    --specular-top: rgba(255, 255, 255, 0.95);
+    --node-fill: #ffffff;
+    --node-stroke: rgba(22, 34, 56, 0.34);
+    /* Tinted translucent active controls (Zed light keycap craft) */
+    --cta-bg: linear-gradient(180deg, #1e4ec2 0%, #1740a6 100%);
+    --cta-border: #123386;
+    --cta-inset: rgba(255, 255, 255, 0.22);
+    --cta-fg: #ffffff;
+    --active-bg: rgba(26, 74, 188, 0.08);
+    --active-border: rgba(26, 74, 188, 0.28);
+    --active-fg: #133994;
+    --accent-link: #1947b5;
+    --accent-rule: #1a4abc;
+    --pin-bg: rgba(26, 74, 188, 0.09);
+    --pin-border: rgba(26, 74, 188, 0.2);
+    --pin-fg: #133994;
+    --keycap-bg: rgba(22, 34, 56, 0.05);
+    --keycap-border: rgba(22, 34, 56, 0.14);
+    --panel-shadow: 0 1px 0 rgba(17, 22, 34, 0.05), 0 8px 22px -16px rgba(17, 22, 34, 0.16);
+    --field-pattern:
+      linear-gradient(to right, rgba(22, 34, 56, 0.038) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(22, 34, 56, 0.038) 1px, transparent 1px);
+    --field-size: 16px 16px;
+  }
+  .stage-root[data-ver="p1"][data-mode="dark"] {
+    /* Zed Dark Craft: Deep textured obsidian field + whisper datum lines + specular top edge + translucent cobalt-tinted chrome */
+    --bg-field: #0b0d10;
+    --bg-topbar: rgba(15, 18, 23, 0.9);
+    --bg-rail: #13161c;
+    --bg-sheet: #13161c;
+    --bg-subtle: #191d26;
+    --bg-chip: #181c24;
+    --bg-err: rgba(168, 42, 56, 0.16);
+    --fg-primary: #eceff5;
+    --fg-secondary: #c3ccd9;
+    --fg-muted: #8e99ab;
+    --fg-err: #ff9ea8;
+    --datum-line: rgba(220, 232, 255, 0.085);
+    --border-panel: rgba(220, 232, 255, 0.11);
+    --border-soft: rgba(220, 232, 255, 0.075);
+    --border-photo: rgba(220, 232, 255, 0.1);
+    --specular-top: rgba(235, 242, 255, 0.13);
+    --node-fill: #0b0d10;
+    --node-stroke: rgba(220, 232, 255, 0.28);
+    /* Zed-grade tinted translucent dark CTA (zero loud pastel blob!) */
+    --cta-bg: linear-gradient(180deg, rgba(64, 114, 218, 0.36) 0%, rgba(42, 80, 168, 0.28) 100%);
+    --cta-border: rgba(124, 168, 255, 0.48);
+    --cta-inset: rgba(220, 235, 255, 0.16);
+    --cta-fg: #eef4ff;
+    --active-bg: rgba(76, 128, 235, 0.16);
+    --active-border: rgba(124, 168, 255, 0.34);
+    --active-fg: #cfe0ff;
+    --accent-link: #8ab4ff;
+    --accent-rule: rgba(124, 168, 255, 0.65);
+    --pin-bg: rgba(76, 128, 235, 0.16);
+    --pin-border: rgba(124, 168, 255, 0.3);
+    --pin-fg: #c4d9ff;
+    --keycap-bg: rgba(255, 255, 255, 0.05);
+    --keycap-border: rgba(255, 255, 255, 0.14);
+    --panel-shadow: 0 14px 36px -18px rgba(0, 0, 0, 0.85);
+    --field-pattern:
+      linear-gradient(to right, rgba(220, 232, 255, 0.028) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(220, 232, 255, 0.028) 1px, transparent 1px);
+    --field-size: 16px 16px;
+  }
+
+  /* Textured Architectural Field & Universal Datum Bay Inset Invariant */
+  .stage-root {
+    --bay-inset: 20px;
+  }
+  .arch-field {
+    background-color: var(--bg-field);
+    background-image: var(--field-pattern);
+    background-size: var(--field-size);
+  }
+
+  /* Floating Panel with Specular Top Hairline */
+  .craft-panel {
+    background: var(--bg-sheet);
+    border: 1px solid var(--border-panel);
+    border-radius: 3px;
+    box-shadow:
+      inset 0 1px 0 var(--specular-top),
+      var(--panel-shadow);
+  }
+  .craft-rail {
+    background: var(--bg-rail);
+    border: 1px solid var(--border-panel);
+    border-radius: 3px;
+    box-shadow:
+      inset 0 1px 0 var(--specular-top),
+      var(--panel-shadow);
+  }
+
+  /* Zed-Grade Tinted Translucent Primary CTA */
+  .craft-cta {
+    background: var(--cta-bg);
+    color: var(--cta-fg);
+    border: 1px solid var(--cta-border);
+    border-radius: 3px;
+    box-shadow:
+      inset 0 1px 0 var(--cta-inset),
+      0 1px 2px rgba(0, 0, 0, 0.16);
+    transition: filter 140ms ease-out;
+  }
+
+  /* Tinted Active Chip / Rail Item with Specular Top Edge */
+  .craft-active {
+    background: var(--active-bg);
+    color: var(--active-fg);
+    border: 1px solid var(--active-border);
+    box-shadow: inset 0 1px 0 var(--specular-top);
+  }
+
+  /* Precision Datum Intersection Node (5px diamond centered dead-on datum crossing) */
+  .datum-node {
+    position: absolute;
+    width: 5px;
+    height: 5px;
+    background: var(--node-fill);
+    border: 1px solid var(--node-stroke);
+    transform: translate(-50%, -50%) rotate(45deg);
+    pointer-events: none;
+    z-index: 5;
+  }
+
+  /* Micro Keycap / Coordinate Pill */
+  .micro-cap {
+    background: var(--keycap-bg);
+    border: 1px solid var(--keycap-border);
+    border-radius: 2px;
+  }
+
+  .hq-focusable:focus-visible {
+    outline: 2px solid var(--accent-link);
+    outline-offset: 2px;
+  }
+
+  .prototype,
+  .stage-root :is(h1, h2, p, figure) {
+    margin: 0;
+  }
+  :where(.prototype) :where(button, input, textarea, select) {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: 0;
+    padding: 0;
+  }
+
+  .stage-root .my-2 {
+    margin-block: 8px;
+  }
+  .text-xs {
+    font-size: 12px;
+    line-height: 16px;
+  }
+  .stage-root .mt-3 {
+    margin-top: 12px;
+  }
+  .stage-root .mb-3 {
+    margin-bottom: 12px;
+  }
+}

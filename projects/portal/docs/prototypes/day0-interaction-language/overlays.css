@@ -1,0 +1,358 @@
+@layer prototype {
+  .stage-root #receipt {
+    pointer-events: none;
+  }
+  .stage-root #bg-refresh-cue {
+    position: fixed;
+    bottom: 76px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 8;
+    color: var(--accent-link);
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+    padding: 8px 16px;
+  }
+  .stage-root dialog {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    padding: 22px;
+    color: var(--fg-primary);
+    width: min(440px, 92vw);
+    max-width: 92vw;
+    max-height: 92dvh;
+    font-size: 13px;
+  }
+  .stage-root dialog::backdrop {
+    background: var(--modal-scrim);
+    backdrop-filter: blur(2px);
+  }
+  .stage-root #hq-lightbox {
+    width: fit-content;
+    max-width: min(980px, 92vw);
+    padding: 14px;
+  }
+  .stage-root #full-photo {
+    display: block;
+    width: auto;
+    max-width: 100%;
+    max-height: 72dvh;
+    margin: 0 auto 12px;
+    object-fit: contain;
+    border: 1px solid var(--border-photo);
+    border-radius: 2px;
+  }
+  .stage-root #hq-dialog h2 {
+    font-size: 18px;
+    margin-bottom: 4px;
+  }
+  .stage-root #fields {
+    margin: 14px 0 18px;
+    display: grid;
+    gap: 10px;
+  }
+  .stage-root #dialog-close {
+    padding: 7px 14px;
+    border: 1px solid var(--border-panel);
+    color: var(--fg-secondary);
+  }
+  .stage-root #lightbox-close {
+    padding: 5px 12px;
+  }
+  .stage-root[data-scheme="a"] :is(button, a):active {
+    transform: scale(0.988);
+  }
+  .stage-root[data-scheme="b"] :is(button, a):active {
+    filter: brightness(0.84);
+    background-color: var(--active-bg);
+  }
+  .stage-root[data-scheme="b"] .craft-cta {
+    transition: none;
+  }
+  .stage-root .popover {
+    position: fixed;
+    z-index: 22;
+    padding: 5px;
+    width: 164px;
+    max-height: 80dvh;
+    overflow: auto;
+  }
+  .stage-root .popover button {
+    width: 100%;
+    padding: 7px 10px;
+    justify-content: flex-start;
+  }
+  .stage-root #cite-popover {
+    width: min(290px, 88vw);
+    padding: 14px;
+    line-height: 1.7;
+  }
+  .stage-root .cite-ref {
+    display: inline-flex;
+    vertical-align: baseline;
+    padding: 0 4px;
+    background: var(--active-bg);
+    color: var(--accent-link);
+  }
+  .stage-root .prose .cite-ref {
+    font-size: inherit;
+  }
+  .stage-root .reaction-btn[aria-pressed="true"],
+  .stage-root button.micro-cap[aria-pressed="true"] {
+    background: var(--active-bg);
+    color: var(--active-fg);
+    border-color: var(--active-border);
+  }
+  .stage-root .progress {
+    height: 1px;
+    background: var(--accent-link);
+    animation: upload 380ms linear;
+  }
+  @keyframes upload {
+    from {
+      width: 0;
+    }
+    to {
+      width: 100%;
+    }
+  }
+  .stage-root .arrival-flash {
+    animation: arrive 900ms ease-out;
+    outline: none;
+  }
+  .stage-root[data-scheme="b"] .arrival-flash {
+    animation: tint 800ms ease-out;
+  }
+  .stage-root #post .arrival-flash:focus {
+    outline: none;
+  }
+  @keyframes arrive {
+    0%,
+    28% {
+      box-shadow:
+        inset 1px 1px var(--accent-rule),
+        0 0 14px var(--glide);
+      background: var(--active-bg);
+    }
+  }
+  @keyframes tint {
+    0%,
+    35% {
+      background: var(--active-bg);
+    }
+  }
+  .stage-root #inline-composer {
+    color: var(--fg-primary);
+    overflow: clip;
+    scroll-margin-bottom: 90px;
+  }
+  .stage-root #inline-composer .row {
+    flex-wrap: wrap;
+  }
+  .stage-root .capture {
+    display: grid;
+    gap: 8px;
+    margin-block: 10px;
+  }
+  .stage-root .capture input {
+    width: 100%;
+    min-width: 0;
+  }
+  .stage-root #receipt {
+    position: fixed;
+    bottom: 88px;
+    inset-inline: 0;
+    margin: auto;
+    width: fit-content;
+    padding: 10px 18px;
+    z-index: 9;
+  }
+  .stage-root #full-photo {
+    aspect-ratio: 4 / 3;
+    width: min(84vw, 84dvh, 860px);
+    object-fit: contain;
+  }
+  @media (max-width: 639px) {
+    .controls {
+      gap: 4px;
+      padding: 8px;
+    }
+    #more-controls {
+      display: flex;
+    }
+    .controls:not(.open) .extra {
+      display: none;
+    }
+  }
+
+  :is(.mobile, .sim-touch) #rail-hover-pill {
+    visibility: hidden;
+    transition: none;
+  }
+  @media (hover: none), (pointer: coarse) {
+    #rail-hover-pill {
+      visibility: hidden;
+      transition: none;
+    }
+  }
+  .stage-root.mobile {
+    --bay-inset: 0px;
+  }
+  .stage-root.mobile .craft-rail,
+  .stage-root.mobile .wide,
+  .stage-root.mobile .datum-node,
+  .stage-root.mobile .tail {
+    display: none;
+  }
+  .stage-root:not(.mobile) .phone {
+    display: none;
+  }
+  .stage-root.mobile .phone {
+    display: flex;
+  }
+  .stage-root.mobile .frame {
+    border: 0;
+  }
+  .stage-root.mobile .top .frame {
+    padding: 4px 12px;
+    gap: 6px;
+  }
+  .stage-root.mobile main {
+    padding: 16px;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .stage-root.mobile h1 {
+    font-size: 21px;
+  }
+  .stage-root.mobile dialog {
+    max-width: min(355px, 94vw);
+    padding: 16px;
+  }
+  .stage-root.mobile .tabs button {
+    padding: 6px 12px;
+  }
+  .stage-root.mobile figcaption {
+    flex-direction: column;
+    gap: 2px;
+    font-size: 12px;
+  }
+  .stage-root.mobile .top .frame {
+    padding-inline: 8px;
+    gap: 4px;
+  }
+  .stage-root.mobile .top button {
+    padding-inline: 5px;
+  }
+  .stage-root.mobile .top strong {
+    font-size: 12px;
+  }
+  .stage-root.mobile figcaption .cap-sub {
+    align-self: flex-end;
+  }
+  .stage-root.mobile .cap-name {
+    max-width: 100%;
+  }
+  .stage-root.mobile #hq-lightbox {
+    max-width: min(355px, 94vw);
+  }
+  .stage-root.mobile .tabs button {
+    padding-inline: 9px;
+  }
+  .stage-root.mobile .tabs {
+    gap: 0;
+  }
+  body:has(.mobile) #proto-switcher {
+    gap: 4px;
+    padding: 3px 8px;
+  }
+  body:has(.mobile) #proto-switcher button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  body:has(.mobile) #proto-telemetry {
+    display: none;
+  }
+  @media (max-width: 1172px) {
+    .stage-root .frame {
+      border-inline: 0;
+    }
+    .stage-root .datum-node {
+      display: none;
+    }
+  }
+  .stage-root.mobile .bar {
+    gap: 4px;
+  }
+  .stage-root.mobile #order-btn {
+    padding-inline: 5px;
+  }
+  .stage-root:is(.mobile, .sim-touch) :is(button:not(.cite-ref), a, input, select, textarea),
+  .stage-root:is(.mobile, .sim-touch) .rail-item {
+    min-height: 44px;
+  }
+  @media (pointer: coarse) {
+    .stage-root :is(button:not(.cite-ref), a, input, select, textarea),
+    .stage-root .rail-item {
+      min-height: 44px;
+    }
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .stage-root:not(.mobile, .sim-touch)
+      :is(
+        .listing,
+        .drive-row:not(.drive-grid .drive-row),
+        .actions button,
+        .tabs button:not(.is-active),
+        .link,
+        .top button
+      ):hover {
+      background: var(--keycap-bg);
+    }
+    .stage-root:not(.mobile, .sim-touch) .lightbox-trigger:hover img {
+      border-color: var(--active-border);
+    }
+    .stage-root:not(.mobile, .sim-touch) .craft-cta:hover {
+      filter: brightness(1.08);
+    }
+    .stage-root:not(.mobile, .sim-touch)
+      :is(.rail-toggle-btn, a, .link, .actions button, .dialog-trigger:not(.craft-cta)):hover {
+      text-decoration: underline;
+    }
+    .stage-root:not(.mobile, .sim-touch) :is(.popover button, .reaction-btn):hover {
+      background: var(--glide);
+    }
+  }
+}
+#spec-panel[hidden],
+.stage-root[hidden],
+.stage-root [hidden] {
+  display: none;
+}
+.stage-root.sim-reduced * {
+  transition: none;
+  animation: none;
+}
+.stage-root.sim-reduced :is(button, a):active {
+  transform: none;
+}
+.sim-reduced .arrival-flash {
+  background: var(--active-bg);
+  box-shadow: inset 2px 0 0 var(--accent-rule);
+}
+@media (prefers-reduced-motion: reduce) {
+  .stage-root * {
+    transition: none;
+    animation: none;
+  }
+  .stage-root :is(button, a):active {
+    transform: none;
+  }
+  .stage-root .arrival-flash {
+    background: var(--active-bg);
+    box-shadow: inset 2px 0 0 var(--accent-rule);
+  }
+}
