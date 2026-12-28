@@ -4,7 +4,7 @@ This repository is GFMFA's organization monorepo. TypeScript is the primary lang
 
 ## Structure
 
-- `projects/<name>/` holds independent organization projects, including [Portal](projects/portal/README.md).
+- `projects/<name>/` holds independent organization projects.
 - `tools/` holds repository verification, Git hooks, and GitHub workflow checks.
 - [docs/adr/](docs/adr/) holds repository-wide architectural decision records.
 
