@@ -2,4 +2,4 @@
 
 ## Contexts
 
-- [Portal](./projects/portal/GLOSSARY.md): runs an internal collaboration workspace for discussions, issues, project boards, shared files, and member management
+- [HQ](./projects/hq/GLOSSARY.md): provides the private internal collaboration home for the Organization
