@@ -42,3 +42,48 @@ async function render(start: Start) {
   } else app.render(<Admission start={start} />);
 }
 void render(start);
+
+// On touch screens :active can arrive only on release. Observe the contact
+// without taking over the browser's choice between scrolling and activation.
+let contact: HTMLElement | null = null;
+const passive = { passive: true, capture: true };
+function release() {
+  contact?.removeAttribute("data-touch");
+  contact = null;
+}
+window.addEventListener(
+  "pointerdown",
+  (event) => {
+    if (event.pointerType !== "touch") return;
+    release();
+    if (!event.isPrimary || !(event.target instanceof Element)) return;
+    const target = event.target.closest<HTMLElement>(
+      "button:enabled, a[href], summary, .choice:has(input:enabled)",
+    );
+    if (!target || target.closest('[inert], [aria-disabled="true"]')) return;
+    contact = target;
+    target.setAttribute("data-touch", "");
+  },
+  passive,
+);
+window.addEventListener(
+  "pointermove",
+  (event) => {
+    if (
+      contact &&
+      event.pointerType === "touch" &&
+      !contact.contains(document.elementFromPoint(event.clientX, event.clientY))
+    )
+      release();
+  },
+  passive,
+);
+for (const name of [
+  "pointerup",
+  "pointercancel",
+  "lostpointercapture",
+  "scroll",
+  "visibilitychange",
+])
+  window.addEventListener(name, release, passive);
+window.addEventListener("blur", release);

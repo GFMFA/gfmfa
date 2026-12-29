@@ -178,8 +178,8 @@ export function Spaces({ spaces, update }: { spaces: Summary[]; update: Update }
   );
 }
 
-const drive = onDemand(() => import("./Drive.tsx"));
-const management = onDemand(() => import("./Management.tsx"));
+const drive = onDemand(() => import("./Drive.tsx"), "files");
+const management = onDemand(() => import("./Management.tsx"), "settings");
 const sorts = { activity: "最近活跃", created: "最新发布" };
 const modes = { posts: "帖子", drive: "网盘", manage: "管理" };
 function currentTab() {

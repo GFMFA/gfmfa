@@ -19,13 +19,7 @@
   align-items: center;
   min-height: 38px;
   color: var(--secondary);
-  padding-bottom: 5px;
   white-space: nowrap;
-}
-.organization nav a[aria-current] {
-  font-weight: 600;
-  color: var(--selected);
-  box-shadow: inset 0 -2px var(--link);
 }
 .organization .list-row,
 .participants .list-row {
@@ -281,7 +275,7 @@
   margin-top: 4px;
 }
 @media (hover: hover) and (pointer: fine) {
-  :is(.organization, .space-management) a:hover {
+  :is(.organization, .space-management) a:hover:not(nav a) {
     color: var(--link);
     text-decoration: underline;
     text-underline-offset: 4px;

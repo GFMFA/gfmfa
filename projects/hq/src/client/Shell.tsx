@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Start } from "../index.ts";
 import { useLoad } from "./api.ts";
-import { Popover, Unavailable } from "./Controls.tsx";
+import { FirstLoad, Popover, Unavailable } from "./Controls.tsx";
 import { Mark } from "./Mark.tsx";
 import { onDemand, Page } from "./Page.tsx";
 import { SpaceIcon, SpacePage, Spaces } from "./Spaces.tsx";
@@ -13,10 +13,16 @@ import "./lists.css";
 import "./reading.css";
 
 type Home = NonNullable<Start["home"]>;
-const activity = onDemand(() => import("./Activity.tsx"));
-const directory = onDemand(() => import("./Directory.tsx"));
-const personal = onDemand(() => import("./Personal.tsx"));
-const administration = onDemand(() => import("./Administration.tsx"));
+const navigation = performance.getEntriesByType("navigation")[0] as
+  | PerformanceNavigationTiming
+  | undefined;
+const activity = onDemand(() => import("./Activity.tsx"), "activity");
+const directory = onDemand(() => import("./Directory.tsx"), "people");
+const personal = onDemand(
+  () => import("./Personal.tsx"),
+  location.pathname === "/me" ? "settings" : "rows",
+);
+const administration = onDemand(() => import("./Administration.tsx"), "settings");
 
 function Links({
   path,
@@ -56,7 +62,7 @@ function Links({
             key={s.id}
             aria-current={path === spacePath(s.id) ? "page" : undefined}
             href={spacePath(s.id)}
-            title={s.name}
+            title={fold ? s.name : undefined}
             aria-label={s.name}
           >
             {fold && !s.commons ? (
@@ -69,7 +75,12 @@ function Links({
             )}
           </a>
         ))}
-      <a aria-current={path === "/spaces" ? "page" : undefined} href="/spaces" title="全部空间">
+      <a
+        aria-current={path === "/spaces" ? "page" : undefined}
+        href="/spaces"
+        aria-label="全部空间"
+        title={fold ? "全部空间" : undefined}
+      >
         <SpaceIcon />
         {!fold && "全部空间"}
       </a>
@@ -156,8 +167,8 @@ export default function Shell({
   return (
     <div className="shell">
       <header className="top">
-        <div className="frame row">
-          <a className="brand" href="/" title={name}>
+        <div className="frame row destinations">
+          <a className="brand" href="/">
             <Mark path={mark} />
             <strong>{name}</strong>
           </a>
@@ -202,7 +213,9 @@ export default function Shell({
         </div>
         <Rail path={path} spaces={spaces} />
         <main className="panel sheet">
-          <VisibleSpaces.Provider value={spaces}>{content()}</VisibleSpaces.Provider>
+          <FirstLoad opened={navigation?.responseEnd ?? null}>
+            <VisibleSpaces.Provider value={spaces}>{content()}</VisibleSpaces.Provider>
+          </FirstLoad>
         </main>
       </div>
     </div>

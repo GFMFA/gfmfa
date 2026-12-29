@@ -118,6 +118,9 @@ label :where(input:not([type="checkbox"], [type="radio"]), textarea, select) {
   color: var(--muted);
   opacity: 1;
 }
+:where(a[href], button, summary, .choice) {
+  -webkit-tap-highlight-color: transparent;
+}
 :where(button, a, input, select, textarea, summary, [contenteditable]) {
   scroll-margin-block: 8px;
 }
@@ -154,11 +157,39 @@ input:disabled {
   border-color: var(--edge);
   box-shadow: none;
 }
-button:enabled:active {
+button:enabled:is(:active, [data-touch]),
+:where(.destinations) > a:is(:active, [data-touch]) {
   scale: 0.988;
 }
+:where(.choice:has(input:enabled), .choice input:enabled) {
+  cursor: pointer;
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  :where(button, a[href], summary, input, select, textarea, .choice, .personal .cap):not(
+    :active,
+    [data-touch],
+    :disabled
+  ) {
+    &,
+    &::before {
+      transition-property: background-color, border-color, filter;
+      transition-duration: 85ms;
+      transition-timing-function: ease-out;
+    }
+    &:hover,
+    &:hover::before {
+      transition-duration: 120ms;
+      transition-timing-function: cubic-bezier(0.2, 0.9, 0.25, 1);
+    }
+  }
+}
 @media (hover: hover) and (pointer: fine) {
-  button:enabled:hover {
+  :where(a[href]):hover {
+    color: var(--selected);
+    text-decoration-thickness: 2px;
+  }
+  button:enabled:hover,
+  :where(summary, .choice:has(input:enabled)):hover {
     background-color: var(--hover-fill, var(--cap));
   }
   button.primary:enabled:hover {
@@ -203,9 +234,40 @@ button:enabled:active {
   overflow: clip;
   padding: 16px;
 }
+.startup-wait,
 .startup {
+  grid-area: 1 / 1;
   padding: 20px 24px;
   visibility: hidden;
+}
+.startup-wait {
+  display: grid;
+  gap: 14px;
+  width: min(100%, 390px);
+  animation: startup-wait 1820ms step-end 180ms;
+}
+.startup-wait :is(b, i) {
+  height: 14px;
+  background: var(--cap);
+  border-radius: 2px;
+}
+.startup-wait b {
+  height: 20px;
+  width: 43%;
+  margin-bottom: 8px;
+}
+.startup-wait i:last-child {
+  width: 72%;
+}
+@keyframes startup-wait {
+  from {
+    visibility: visible;
+  }
+  to {
+    visibility: hidden;
+  }
+}
+.startup {
   animation: stalled 0s 2s forwards;
 }
 @keyframes stalled {
@@ -335,15 +397,17 @@ button:enabled:active {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  button:enabled:active {
+  button:enabled:is(:active, [data-touch]),
+  :where(.destinations) > a:is(:active, [data-touch]) {
     scale: none;
   }
 }
-a[href]:active,
-summary:active,
-button:enabled:active {
+a[href]:is(:active, [data-touch]),
+.choice[data-touch],
+summary:is(:active, [data-touch]),
+button:enabled:is(:active, [data-touch]) {
   background-color: var(--press-fill, var(--selection));
 }
-button.primary:enabled:active {
+button.primary:enabled:is(:active, [data-touch]) {
   filter: brightness(0.96);
 }

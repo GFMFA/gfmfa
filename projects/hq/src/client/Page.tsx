@@ -1,17 +1,19 @@
-import { type ComponentType, useEffect, useState } from "react";
-import { ErrorText, Loading } from "./Controls.tsx";
+import { type ComponentType, useContext, useEffect, useState } from "react";
+import { ErrorText, FirstLoad, Loading, type LoadingLayout, PageOpenedAt } from "./Controls.tsx";
 
 type Source<Props extends object> = {
   label: string;
+  layout: LoadingLayout;
   load: () => Promise<{ default: ComponentType<Props> }>;
   component?: ComponentType<Props>;
 };
 
 export function onDemand<Props extends object>(
   load: Source<Props>["load"],
+  layout: LoadingLayout = "rows",
   label = "页面",
 ): Source<Props> {
-  return { load, label };
+  return { load, layout, label };
 }
 
 // Cache only component code. Every visit loads its own authorized content.
@@ -22,6 +24,8 @@ export function Page<Props extends object>({
   source: Source<Props>;
   params: Props;
 }) {
+  const initial = useContext(PageOpenedAt);
+  const [opened] = useState(() => initial ?? performance.now());
   const [View, show] = useState(() => source.component);
   const [failed, fail] = useState(false);
   useEffect(() => {
@@ -40,7 +44,6 @@ export function Page<Props extends object>({
       current = false;
     };
   }, [View, source]);
-  if (View) return <View {...params} />;
   if (failed)
     return (
       <ErrorText
@@ -48,10 +51,15 @@ export function Page<Props extends object>({
         retry={() => location.reload()}
       />
     );
-  return <Loading label={`正在加载${source.label}`} />;
+  if (!View) return <Loading layout={source.layout} label={`正在加载${source.label}`} />;
+  return (
+    <FirstLoad opened={opened}>
+      <View {...params} />
+    </FirstLoad>
+  );
 }
 
-const writing = onDemand(() => import("./Composer.tsx"), "编辑器");
+const writing = onDemand(() => import("./Composer.tsx"), "editor", "编辑器");
 export function Composer(props: Parameters<typeof import("./Composer.tsx").default>[0]) {
   return <Page source={writing} params={props} />;
 }

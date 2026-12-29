@@ -136,21 +136,9 @@ dialog h2 {
   }
 }
 .switch button {
-  --hover-fill: transparent;
-  position: relative;
   color: var(--secondary);
   padding-inline: 14px;
   white-space: nowrap;
-}
-@media (hover: hover) and (pointer: fine) {
-  .switch button:enabled[aria-pressed="false"]:hover::before {
-    content: "";
-    position: absolute;
-    inset: 0 2px;
-    background: var(--cap);
-    border-radius: 3px;
-    pointer-events: none;
-  }
 }
 .switch [aria-pressed="true"] {
   color: var(--selected);
@@ -178,7 +166,14 @@ dialog h2 {
     margin-top: 6px;
   }
 }
-:where(.row-hit, .picker button, .popover > button, .popover nav a) {
+:where(
+  .row-hit,
+  .picker button,
+  .popover > button,
+  .popover nav a,
+  .destinations > a,
+  .switch button
+) {
   --press-fill: transparent;
   --hover-fill: transparent;
   position: relative;
@@ -193,18 +188,34 @@ dialog h2 {
     pointer-events: none;
   }
   @media (hover: hover) and (pointer: fine) {
-    &:not(:disabled, [aria-current]):hover::before {
+    &:not(:disabled, :active, [data-touch]):hover::before {
       background: var(--cap);
     }
   }
-  &:not(:disabled):active::before {
+  &:not(:disabled):is(:active, [data-touch])::before {
     background: var(--selection);
+  }
+}
+.destinations > a::before {
+  inset: 4px var(--destination-edge, -6px);
+}
+.switch button::before {
+  inset: 0 2px;
+}
+@media (min-width: 768px) and (pointer: fine) {
+  .switch button:active::before {
+    inset-inline: -1px;
+  }
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .switch button::before {
+    inset-block: 4px;
   }
 }
 .row-hit::before {
   inset: 3px -8px;
 }
-button.row-hit:enabled:active {
+button.row-hit:enabled:is(:active, [data-touch]) {
   scale: none;
 }
 .order .popover {
@@ -292,11 +303,49 @@ progress::-moz-progress-bar {
     min-height: 74px;
   }
 }
-.drive .skeleton.rows div {
-  min-height: 56px;
+.skeleton[data-layout="people"] div {
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 8px 12px;
 }
-.drive .skeleton.rows i {
-  display: none;
+.skeleton[data-layout="people"] div::before {
+  content: "";
+  grid-row: span 2;
+  border-radius: 50%;
+  background: var(--cap);
+}
+.skeleton[data-layout="people"] p {
+  width: min(48%, 12em);
+}
+.skeleton[data-layout="people"] i {
+  width: min(90%, 24em);
+}
+.skeleton[data-layout="activity"] > b {
+  width: 60px;
+  height: 26px;
+  margin-bottom: 24px;
+}
+.skeleton[data-layout="activity"] div {
+  min-height: 128px;
+}
+.skeleton[data-layout="activity"] :where(div) b {
+  width: min(92%, 44em);
+}
+.skeleton.stack {
+  gap: 18px;
+}
+.skeleton[data-layout="settings"] {
+  max-width: 36rem;
+  padding-block: 16px;
+}
+.skeleton.stack b {
+  height: 40px;
+}
+.skeleton[data-layout="editor"] :where(b) + b {
+  height: 112px;
+}
+.skeleton.stack .end {
+  height: 36px;
+  width: 88px;
 }
 .skeleton.detail {
   display: grid;
@@ -317,10 +366,42 @@ progress::-moz-progress-bar {
   border-top: 1px solid var(--rule);
   margin: 0;
 }
-.skeleton .end {
+.skeleton.detail .end {
   width: 74px;
 }
 .skeleton.detail hr + b {
   width: 156px;
   height: 34px;
+}
+.skeleton[data-layout="files"] div,
+.drive .skeleton.rows div {
+  min-height: 56px;
+}
+.skeleton[data-layout="files"] i,
+.drive .skeleton.rows i {
+  display: none;
+}
+.drive:has(> .drive-grid) .skeleton.rows {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(180px, 100%), 1fr));
+  gap: 16px;
+  @container (max-width: 560px) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  div {
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    gap: 16px;
+    padding-bottom: 16px;
+  }
+  p {
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    height: auto;
+  }
+  i {
+    display: block;
+    margin-left: 10px;
+  }
 }

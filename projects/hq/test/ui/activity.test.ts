@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { publish } from "../../src/posts.ts";
+import { lock, publish } from "../../src/posts.ts";
 import { erase } from "../../src/trash.ts";
 import { opening } from "../post-data.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { capture, session, visit } from "./browser.ts";
+import { capture, colorsAt, session, visit } from "./browser.ts";
 
 // #107. Navigate a direct signal and clear the remaining Post explicitly.
 test("activity leads to the exact reply and clears only opened or acknowledged Posts", async (t) => {
@@ -53,7 +53,7 @@ test("activity groups equal replies by Post with a single, explicit read action"
     .waitFor();
   const group = page.getByRole("region", { name: "渡口" });
   assert.equal(await group.getByRole("link", { name: /明天见/ }).count(), 2);
-  await group.getByRole("button", { name: "整帖标为已读" }).tap();
+  await group.getByRole("button", { name: "标为已读", exact: true }).tap();
   await page.getByRole("link", { name: "动态，1 条未读" }).waitFor();
   const left = page.getByRole("region", { name: "早市" });
   await left.getByRole("link", { name: /明天见/ }).waitFor();
@@ -79,8 +79,8 @@ test("direct and ambient replies to one Post explain one read action", async (t)
   assert.equal(await postGroup.count(), 1);
   await postGroup.getByRole("link", { name: /徐川.*我来吧/ }).waitFor();
   await postGroup.getByRole("link", { name: /唐晓.*我来帮忙/ }).waitFor();
-  assert.match(await postGroup.innerText(), /同帖.*未读/);
-  await postGroup.getByRole("button", { name: "整帖标为已读" }).tap();
+  assert.match(await postGroup.innerText(), /本帖.*其他未读回复/);
+  await postGroup.getByRole("button", { name: "标为已读", exact: true }).tap();
   await page.getByRole("link", { name: "动态，1 条未读" }).waitFor();
   await page.getByRole("link", { name: /船票已取/ }).waitFor();
   assert.equal(await postGroup.count(), 0);
@@ -158,7 +158,7 @@ test("retrying a failed read action leaves newer replies unread", async (t) => {
   const first = page.getByRole("link", { name: /我到了/ });
   await first.waitFor();
   await page.context().setOffline(true);
-  await page.getByRole("button", { name: "整帖标为已读" }).click();
+  await page.getByRole("button", { name: "标为已读", exact: true }).click();
   await page.getByRole("alert").filter({ hasText: /网络/ }).waitFor();
   await publish(env, writer, { ...opening("船来了"), post });
   await page.context().setOffline(false);
@@ -170,4 +170,36 @@ test("retrying a failed read action leaves newer replies unread", async (t) => {
   await next.waitFor();
   assert.equal(await first.count(), 0);
   assert.equal(await page.getByRole("alert").count(), 0);
+});
+
+// #107 navigation states. A current destination remains an actionable link.
+test("the current activity link responds to a pointer entering and leaving", async (t) => {
+  const { env, page, messages } = await visit(t);
+  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  await page.goto(`${env.ORIGIN}/activity`);
+  const current = page.getByRole("link", { name: "动态", exact: true });
+  await current.waitFor();
+  const background = () => colorsAt(current, 1, 8, -10);
+  const idle = await background();
+  await current.hover();
+  assert.notDeepEqual(await background(), idle);
+  await page.mouse.move(0, 0);
+  assert.deepEqual(await background(), idle);
+});
+
+// #107. The lock notice and its reason identify the Post destination.
+test("a lock notice names its destination and opens the affected Post", async (t) => {
+  const setup = await visit(t);
+  const { page, env, messages } = setup;
+  const steward = await bootstrap(env, messages);
+  const author = await colleague(setup, steward);
+  const { post } = await publish(env, author, { ...opening("集合名单"), title: "周末外拍" });
+  await lock(env, steward, { id: post, locked: true, reason: "报名已经截止。" });
+  await session(page, env.ORIGIN, author);
+  await page.goto(`${env.ORIGIN}/activity`);
+  await page.getByText("没有未读内容。").waitFor();
+  const notice = page.getByRole("link", { name: /报名已经截止.*查看帖子/ });
+  assert.equal(await notice.count(), 1);
+  await notice.click();
+  await page.getByRole("heading", { name: "周末外拍" }).waitFor();
 });

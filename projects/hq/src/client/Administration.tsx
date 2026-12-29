@@ -227,7 +227,7 @@ export default function Administration({ self }: { self: string }) {
           成员通讯录
         </a>
       </div>
-      <nav className="row" aria-label="组织管理">
+      <nav className="row destinations" aria-label="组织管理">
         <a href="/admin" aria-current={!members && !orphans ? "page" : undefined}>
           邀请成员
         </a>
@@ -279,7 +279,9 @@ function Members({ self }: { self: string }) {
       />
       <ErrorText message={list.error} retry={list.reload} />
       <ErrorText message={directory.error} retry={directory.reload} />
-      {(!list.data || !directory.data) && !list.error && !directory.error && <Loading />}
+      {(!list.data || !directory.data) && !list.error && !directory.error && (
+        <Loading layout="people" />
+      )}
       {results?.length === 0 && <p className="empty">没有找到成员，请换个姓名或清空搜索。</p>}
       {results &&
         (directory.data || directory.error) &&

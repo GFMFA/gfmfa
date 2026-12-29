@@ -96,6 +96,7 @@ strong.subject {
   padding-block: 10px;
 }
 .post-activity .row {
+  align-items: baseline;
   gap: 16px;
 }
 .post-activity .signal {
@@ -104,7 +105,8 @@ strong.subject {
   gap: 10px;
   line-height: 1.75;
   color: var(--secondary);
-  max-width: 70ch;
+  font-size: 15px;
+  text-wrap: pretty;
 }
 .signal strong {
   color: var(--text);
@@ -126,7 +128,19 @@ strong.subject {
   font-size: 13px;
   padding-inline: 4px;
   margin-inline-end: -4px;
-  color: var(--secondary);
+}
+.notice {
+  color: var(--text);
+  text-decoration: none;
+  padding-block: 14px;
+  gap: 16px;
+}
+.notice small {
+  display: block;
+  margin-top: 4px;
+}
+.notice .link {
+  font-size: 13px;
 }
 .feed h3 {
   padding-bottom: 12px;
@@ -134,6 +148,10 @@ strong.subject {
 @container (max-width: 560px) {
   .feed {
     gap: 16px;
+  }
+  .post-activity .signal {
+    font-size: 14px;
+    gap: 8px;
   }
 }
 

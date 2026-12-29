@@ -15,6 +15,7 @@
   padding-top: env(safe-area-inset-top);
 }
 .top .frame {
+  --location-edge: -6px;
   padding: 5px 20px;
   border-inline-color: var(--line);
   min-height: 53px;
@@ -31,18 +32,17 @@
   text-decoration: none;
   min-width: 0;
 }
-.top :where(.frame) > a {
+.destinations > a {
   align-self: stretch;
 }
-.top :where(.frame) > a[aria-current] {
-  position: relative;
+.destinations > a[aria-current] {
   color: var(--selected);
   font-weight: 600;
 }
-.top :where(.frame) > a[aria-current]::after {
+.destinations > a[aria-current]::after {
   content: "";
   position: absolute;
-  inset: auto 0 -6px;
+  inset: auto 0 var(--location-edge, 0);
   height: 2px;
   background: var(--link);
 }
@@ -54,10 +54,17 @@
   flex: none;
   max-width: min(26vw, 20em);
 }
+.destinations > .personal::before {
+  content: none;
+}
 .personal .cap {
   padding: 3px 9px;
   font-size: 13px;
   font-weight: 500;
+}
+.personal:is(:active, [data-touch]) .cap {
+  background: var(--selection);
+  border-color: var(--accent);
 }
 .brand strong,
 .personal span,
@@ -134,6 +141,7 @@
   }
 }
 .rail a {
+  --hover-fill: transparent;
   padding: 0 8px;
   border: 1px solid transparent;
   border-radius: 2px;
@@ -198,6 +206,9 @@
 }
 summary {
   cursor: pointer;
+  margin-inline: -6px;
+  padding-inline: 6px;
+  border-radius: 3px;
   color: var(--link);
   font-size: 13px;
 }
@@ -205,7 +216,13 @@ details[open] > summary {
   margin-bottom: 10px;
 }
 @media (hover: hover) and (pointer: fine) {
-  .top :where(.frame) > a:where(:not([aria-current])):hover,
+  .personal:hover .cap {
+    background: var(--selection);
+    color: var(--selected);
+  }
+  .rail a[aria-current]:hover {
+    border-color: var(--accent);
+  }
   .link:enabled:hover {
     text-decoration: underline;
   }
@@ -243,11 +260,13 @@ details[open] > summary {
   }
   .shell {
     padding: 0;
-    min-height: 100dvh;
-    background: var(--sheet);
     padding-bottom: env(safe-area-inset-bottom);
   }
+  .workspace {
+    padding-block: 16px;
+  }
   .top .frame {
+    --destination-edge: clamp(-5px, 14px - 5vw, -2px);
     padding: 5px 16px;
     gap: clamp(6px, 10vw - 26px, 14px);
     font-size: 13px;
@@ -289,9 +308,8 @@ details[open] > summary {
     min-height: 44px;
   }
   .sheet {
-    border: 0;
+    border-inline: 0;
     border-radius: 0;
-    box-shadow: none;
     padding: 14px 16px 24px;
   }
 }

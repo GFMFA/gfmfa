@@ -29,7 +29,7 @@ export default function Directory({ orgAdmin }: { orgAdmin: boolean }) {
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
-      {!list.data && !list.error && <Loading />}
+      {!list.data && !list.error && <Loading layout="people" />}
       <ErrorText message={list.error} retry={list.reload} />
       {found?.length === 0 && <p className="empty">没有找到成员，请换个名字或清空搜索。</p>}
       <div>

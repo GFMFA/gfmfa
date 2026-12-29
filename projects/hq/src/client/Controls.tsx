@@ -1,4 +1,13 @@
-import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { useTask } from "./api.ts";
 
@@ -13,15 +22,35 @@ export function Unavailable() {
   );
 }
 
-export function Loading({ post = false, label }: { post?: boolean; label?: string }) {
-  const [visible, show] = useState(false);
+// Loading a page's code and reading its content share one wait.
+export const PageOpenedAt = createContext<number | null>(null);
+
+// Later work (such as opening a composer) starts its own wait.
+export function FirstLoad({ opened, children }: { opened: number | null; children: ReactNode }) {
+  const [since, clear] = useState(opened);
+  useEffect(() => clear(null), []);
+  return <PageOpenedAt.Provider value={since}>{children}</PageOpenedAt.Provider>;
+}
+
+export type LoadingLayout =
+  "rows" | "post" | "people" | "activity" | "files" | "settings" | "editor";
+
+export function Loading({ layout = "rows", label }: { layout?: LoadingLayout; label?: string }) {
+  const opened = useContext(PageOpenedAt);
+  const [delay] = useState(() => (opened === null ? 180 : 180 - (performance.now() - opened)));
+  const [visible, show] = useState(delay <= 0);
   useEffect(() => {
-    const timer = window.setTimeout(() => show(true), 180);
+    if (delay <= 0) return;
+    const timer = window.setTimeout(() => show(true), Math.ceil(delay));
     return () => window.clearTimeout(timer);
-  }, []);
-  if (!visible) return null;
+  }, [delay]);
+  const post = layout === "post";
   return (
-    <div role="status" aria-label={label ?? (post ? "正在加载帖子" : "正在加载列表")}>
+    <div
+      role="status"
+      aria-label={label ?? (post ? "正在加载帖子" : "正在加载列表")}
+      style={{ visibility: visible ? undefined : "hidden" }}
+    >
       {post ? (
         <div className="skeleton detail" aria-hidden="true">
           <div className="row">
@@ -39,24 +68,24 @@ export function Loading({ post = false, label }: { post?: boolean; label?: strin
           <p />
           <p />
         </div>
+      ) : layout === "editor" || layout === "settings" ? (
+        <div className="skeleton stack" data-layout={layout} aria-hidden="true">
+          <p />
+          <b />
+          {layout === "settings" && <i />}
+          <b />
+          <i className="end" />
+        </div>
       ) : (
-        <div className="skeleton rows" aria-hidden="true">
-          <div>
-            <p />
-            <i />
-          </div>
-          <div>
-            <p />
-            <i />
-          </div>
-          <div>
-            <p />
-            <i />
-          </div>
-          <div>
-            <p />
-            <i />
-          </div>
+        <div className="skeleton rows" data-layout={layout} aria-hidden="true">
+          {layout === "activity" && <b />}
+          {[1, 2, 3, 4].map((line) => (
+            <div key={line}>
+              <p />
+              <i />
+              {layout === "activity" && <b />}
+            </div>
+          ))}
         </div>
       )}
     </div>

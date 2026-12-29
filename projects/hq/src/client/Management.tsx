@@ -313,7 +313,11 @@ function OverviewPanel({ space, me, update }: Props) {
     if (room) reflect(room);
   }, [room]);
   if (!room)
-    return detail.error ? <ErrorText message={detail.error} retry={detail.reload} /> : <Loading />;
+    return detail.error ? (
+      <ErrorText message={detail.error} retry={detail.reload} />
+    ) : (
+      <Loading layout="settings" />
+    );
   const id = room.id;
   const reload = detail.reload;
   return (

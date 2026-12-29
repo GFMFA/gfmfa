@@ -491,3 +491,27 @@ test("Back across Space tabs restores the original list order", async (t) => {
   await page.getByRole("link", { name: /共听会/ }).waitFor();
   assert.match(await order.innerText(), /最新发布/);
 });
+
+// #107. A complete tap cannot show the state while the finger is still down.
+// https://chromedevtools.github.io/devtools-protocol/tot/Input/#method-dispatchTouchEvent
+test("a cancelled touch releases the Space tab without changing the selection", async (t) => {
+  const { env, page, messages } = await visit(t, true);
+  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  await page.goto(env.ORIGIN);
+  const drive = page.getByRole("button", { name: "网盘", exact: true });
+  const box = await drive.boundingBox();
+  assert.ok(box);
+  const idle = await colorsAt(drive, 6);
+  const browser = await page.context().newCDPSession(page);
+  await browser.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+  });
+  assert.notDeepEqual(await colorsAt(drive, 6), idle);
+  await browser.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+  assert.deepEqual(await colorsAt(drive, 6), idle);
+  assert.equal(
+    await page.getByRole("button", { name: "帖子", exact: true, pressed: true }).count(),
+    1,
+  );
+});

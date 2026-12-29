@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { Page } from "playwright";
 import { publish } from "../../src/posts.ts";
 import { opening } from "../post-data.ts";
 import { bootstrap } from "../site.ts";
@@ -62,8 +63,11 @@ test("a cold Post waits 180 ms for a skeleton and replaces it with the authorize
   try {
     await page.clock.runFor(179);
     assert.equal(await placeholder.count(), 0);
+    const sheet = page.getByRole("main");
+    const before = await sheet.boundingBox();
     await page.clock.runFor(1);
     assert.equal(await placeholder.count(), 1);
+    assert.deepEqual(await sheet.boundingBox(), before);
     await capture(page, "reading-placeholder");
   } finally {
     deliver.resolve();
@@ -202,4 +206,112 @@ test("a failed Table filter keeps its input without reporting an empty result", 
   }
   await page.getByText("1 条回复", { exact: true }).waitFor();
   await page.getByRole("table").getByText("早市").waitFor();
+});
+
+// Delay only the requested delivery. Every response comes from the real application.
+async function hold(page: Page, resource: "scripts" | "readPost" | "drive") {
+  const gate = Promise.withResolvers<void>();
+  const scripts = resource === "scripts";
+  await page.route(scripts ? "**/*" : `**/api/${resource}`, async (route) => {
+    if (!scripts || route.request().resourceType() === "script") await gate.promise;
+    await route.fallback();
+  });
+  return gate.resolve;
+}
+
+// #107. Hold the real application scripts, leaving the HTML and CSS available.
+test("a slow application start gives feedback before offering a reload", async (t) => {
+  const { env, page } = await visit(t, true);
+  const releaseScripts = await hold(page, "scripts");
+  const waiting = page.getByRole("status", { name: "正在打开页面" });
+  try {
+    await page.goto(env.ORIGIN, { waitUntil: "commit" });
+    await waiting.waitFor({ timeout: 1800 });
+    assert.equal(await page.getByRole("link", { name: "重新加载" }).count(), 0);
+    await capture(page, "opening-screen");
+  } finally {
+    releaseScripts();
+  }
+  await page.getByRole("textbox", { name: "邮箱" }).waitFor();
+  assert.equal(await waiting.count(), 0);
+});
+
+// #107. One click starts one wait, even if page code and records arrive separately.
+test("the Drive placeholder stays visible until the first listing arrives", async (t) => {
+  const { page, env, messages } = await visit(t);
+  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 10000);
+  await page.goto(env.ORIGIN);
+  await page.getByText(/还没有帖子/).waitFor();
+  const releaseScripts = await hold(page, "scripts");
+  const releaseListing = await hold(page, "drive");
+  const pending = page.getByRole("status", { name: /正在加载/ });
+  try {
+    const started = page.waitForRequest(
+      (request) => request.resourceType() === "script" || request.url().endsWith("/api/drive"),
+    );
+    const requested = page.waitForRequest("**/api/drive");
+    await page.getByRole("button", { name: "网盘", exact: true }).click();
+    await started;
+    await page.clock.runFor(180);
+    assert.equal(await pending.count(), 1);
+    releaseScripts();
+    await requested;
+    assert.equal(await pending.count(), 1);
+  } finally {
+    releaseScripts();
+    releaseListing();
+    await page.clock.resume();
+  }
+  await page.getByRole("button", { name: "上传文件" }).waitFor();
+  assert.equal(await pending.count(), 0);
+});
+
+// #107. Once startup is visible, the first read must not return to a blank page.
+test("a slow startup hands off to the pending Post without a second blank interval", async (t) => {
+  const { page, env, messages } = await visit(t);
+  const author = await bootstrap(env, messages);
+  const { post } = await publish(env, author, opening("渡口拍摄清单"));
+  await session(page, env.ORIGIN, author);
+  const releaseScripts = await hold(page, "scripts");
+  const releasePost = await hold(page, "readPost");
+  try {
+    await page.goto(`${env.ORIGIN}/?post=${post}`, { waitUntil: "commit" });
+    await page.getByRole("status", { name: "正在打开页面" }).waitFor({ timeout: 1800 });
+    const reading = page.waitForRequest("**/api/readPost");
+    releaseScripts();
+    await reading;
+    assert.equal(await page.getByRole("status", { name: "正在加载帖子" }).count(), 1);
+  } finally {
+    releaseScripts();
+    releasePost();
+  }
+  await page.getByRole("article").getByText("渡口拍摄清单").waitFor();
+});
+
+// #107. Two columns of photo tiles take more space than a phone's compact file rows.
+test("the pending Drive follows a phone user's switch between list and grid", async (t) => {
+  const { page, env, messages } = await visit(t, true);
+  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const release = await hold(page, "drive");
+  await page.goto(env.ORIGIN);
+  const pending = page.getByRole("status", { name: "正在加载列表" });
+  try {
+    await page.getByRole("button", { name: "网盘", exact: true }).tap();
+    await page.getByRole("button", { name: "列表", exact: true }).waitFor();
+    await pending.waitFor();
+    const list = await pending.boundingBox();
+    await page.getByRole("button", { name: "网格", exact: true }).tap();
+    const grid = await pending.boundingBox();
+    assert.ok(grid && list && grid.height > list.height);
+    await capture(page, "pending-drive-grid");
+    await page.getByRole("button", { name: "列表", exact: true }).tap();
+    assert.equal((await pending.boundingBox())?.height, list.height);
+  } finally {
+    release();
+  }
+  await page.getByRole("button", { name: "上传文件" }).waitFor();
+  assert.equal(await pending.count(), 0);
 });

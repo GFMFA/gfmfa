@@ -343,7 +343,8 @@ export default function Reader({ space, id, me }: { space: Summary; id: string; 
   const [reply, setReply] = useState<Entry | true | null>(null);
   const [sent, confirmSent] = useState<{ entry: string; after: number }>();
   if (update === null || (!data && error === "此内容不可用")) return <Unavailable />;
-  if (!data) return error ? <ErrorText message={error} retry={reload} /> : <Loading post />;
+  if (!data)
+    return error ? <ErrorText message={error} retry={reload} /> : <Loading layout="post" />;
   if (data.post.space !== space.id) return <Unavailable />;
   const { post, opening, replies } = data;
   const editable = !space.archived && !post.locked;
