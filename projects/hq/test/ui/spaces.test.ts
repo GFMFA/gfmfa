@@ -6,7 +6,7 @@ import { createSpace, leave } from "../../src/spaces.ts";
 import { opening } from "../post-data.ts";
 import { google, png, stored } from "../provider.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { capture, session, visit } from "./browser.ts";
+import { capture, colorsAt, session, visit } from "./browser.ts";
 
 // #104. The Space picker stays in the top bar. The next page is full-width.
 test("a phone can create a private Space and switch between it and Commons", async (t) => {
@@ -200,21 +200,9 @@ test("rail tint follows the pointer, clears on leave and retains a visible keybo
   const rail = page.getByRole("navigation", { name: "常用空间" });
   const next = rail.getByRole("link", { name: "同事" });
   const all = rail.getByRole("link", { name: "全部空间" });
-  async function color() {
-    const image = await next.screenshot({ animations: "disabled" });
-    return page.evaluate(
-      async (raw) => {
-        const bitmap = await createImageBitmap(
-          new Blob([new Uint8Array(raw)], { type: "image/png" }),
-        );
-        const ctx = new OffscreenCanvas(1, 1).getContext("2d");
-        if (!ctx) throw new Error("Canvas unavailable");
-        ctx.drawImage(bitmap, bitmap.width - 12, Math.floor(bitmap.height / 2), 1, 1, 0, 0, 1, 1);
-        return Array.from(ctx.getImageData(0, 0, 1, 1).data.slice(0, 3));
-      },
-      [...image],
-    );
-  }
+  const box = await next.boundingBox();
+  assert.ok(box);
+  const color = async () => (await colorsAt(next, box.width - 12))[0];
   await all.hover();
   await next.hover();
   const active = await color();
@@ -227,11 +215,14 @@ test("rail tint follows the pointer, clears on leave and retains a visible keybo
   await page.emulateMedia({ reducedMotion: "reduce" });
   await next.focus();
   await page.keyboard.press("Tab");
-  assert.ok(
-    await all.evaluate(
-      (el) => el === document.activeElement && getComputedStyle(el).outlineStyle === "solid",
-    ),
-  );
+  assert.ok(await all.evaluate((el) => el === document.activeElement));
+  // #107: 2 px of clear space between the target and the 2 px cobalt focus ring.
+  assert.deepEqual(await colorsAt(all, -4, 4), [
+    [25, 71, 181],
+    [25, 71, 181],
+    [255, 255, 255],
+    [255, 255, 255],
+  ]);
   await capture(page, "rail-focus");
 });
 
