@@ -45,7 +45,11 @@ export function DriveUploads({ space, parent, reload }: Props) {
     reload();
   };
 
-  async function upload(step: Step, file: File, mode: "begin" | "prepare" | "continue") {
+  async function upload(
+    step: Step,
+    file: File,
+    mode: "begin" | "prepare" | "continue" | "register",
+  ) {
     let current = { ...step, error: "" };
     update(current);
     try {
@@ -62,9 +66,10 @@ export function DriveUploads({ space, parent, reload }: Props) {
       const progress =
         mode === "continue" && step.progress
           ? step.progress
-          : await call(mode === "begin" ? "begin" : "resume", request);
+          : await call(mode === "begin" || mode === "register" ? "begin" : "resume", request);
       current = { ...current, file, request, offset: progress.offset, progress };
       update(current);
+      if (mode === "register" && !progress.complete) return current;
       if (mode === "prepare" && !progress.complete) return;
       await relay(file, progress, (offset) => update({ ...current, offset }));
       done(step.id);
@@ -86,7 +91,15 @@ export function DriveUploads({ space, parent, reload }: Props) {
       offset: 0,
     }));
     set((rows) => [...rows, ...queue]);
-    for (const step of queue) await upload(step, step.file, "begin");
+    // A page can disappear as soon as the first File starts sending bytes.
+    const waiting = [];
+    for (const step of queue) {
+      const registered = await upload(step, step.file, "register");
+      if (registered) waiting.push(registered);
+    }
+    for (const step of waiting) {
+      if (step.file) await upload(step, step.file, "continue");
+    }
     working("");
   }
 

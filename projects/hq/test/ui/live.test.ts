@@ -502,3 +502,27 @@ test("a former Space Manager loses the usage display without losing the overview
   await page.getByRole("heading", { name: "空间概况" }).waitFor();
   assert.equal(await page.getByRole("button", { name: "编辑空间" }).count(), 0);
 });
+
+// #107: a running confirmation cannot silently change its action after a refresh.
+test("a remote lock dismisses the previous lock confirmation without offering Trash", async (t) => {
+  const setup = await visit(t);
+  const { env, messages, page } = setup;
+  const lead = await bootstrap(env, messages);
+  const room = await createSpace(env, lead, { name: "校样" });
+  const peer = await colleague(setup, lead);
+  await manager(env, lead, { ...room, member: (await home(env, peer)).me.id, appoint: true });
+  const post = await publish(env, lead, opening("锁定后保留正文", room.id));
+  await session(page, env.ORIGIN, lead);
+  await page.clock.install();
+  await page.goto(`${env.ORIGIN}/s/${room.id}?post=${post.post}`);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("帖子操作").click();
+  await button("锁定帖子").click();
+  await button("确认锁定").waitFor();
+  await lock(env, peer, { id: post.post, locked: true });
+  await page.clock.fastForward(30000);
+  await page.getByText(/帖子已锁定，暂时不能回复或编辑/).waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  await button("帖子操作").click();
+  await button("解锁帖子").waitFor();
+});

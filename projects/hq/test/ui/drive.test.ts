@@ -319,3 +319,41 @@ test("closing one upload batch names its files and leaves the next batch intact"
   await page.getByLabel("重新选择第二批.png").waitFor();
   assert.doesNotMatch(await page.locator("body").innerText(), /清单.txt|展签.png/);
 });
+
+// #107: closing a tab during the first transfer must not lose a waiting File.
+// https://playwright.dev/docs/api/class-route
+test("leaving during the first transfer retains the whole waiting batch", async (t) => {
+  const { page, env, messages } = await visit(t);
+  const owner = await bootstrap(env, messages);
+  google(t);
+  await session(page, env.ORIGIN, owner);
+  const drive = `${env.ORIGIN}/?tab=drive`;
+  await page.goto(drive);
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route(
+    "**/upload/*",
+    async (route) => {
+      held.resolve();
+      await release.promise;
+      await route.abort("aborted");
+    },
+    { times: 1 },
+  );
+  const file = { name: "先发.txt", mimeType: "text/plain", buffer: Buffer.from("first") };
+  const other = { ...file, name: "排队.txt", buffer: Buffer.from("second") };
+  await page.getByLabel("上传文件", { exact: true }).setInputFiles([file, other]);
+  await held.promise;
+  try {
+    await page.goto("about:blank");
+  } finally {
+    release.resolve();
+  }
+  await page.goto(drive);
+  await page.getByLabel("重新选择先发.txt").waitFor();
+  assert.equal(await page.getByLabel("重新选择排队.txt").count(), 1);
+  await page.getByLabel("重新选择排队.txt").setInputFiles(other);
+  await page.getByRole("button", { name: "继续上传" }).click();
+  await page.getByRole("button", { name: "预览排队.txt" }).waitFor();
+  await page.getByLabel("重新选择先发.txt").waitFor();
+});

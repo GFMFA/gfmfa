@@ -30,12 +30,22 @@ function available({ entry, space, me, reading, govern }: Omit<Props, "reload">)
   const change = post.locked ? "解锁帖子" : "锁定帖子";
   return { post, opening, author, whole, owns, target, label, remove, change };
 }
-export function Actions({ entry, space, me, reading, edit, reload, govern }: Props) {
-  const [action, choose] = useState("");
+type Options = NonNullable<ReturnType<typeof available>>;
+type Removal = "trash" | "erase";
+
+export function Actions(props: Props) {
+  const actions = available(props);
+  if (!actions) return null;
+  const { post, target } = actions;
+  // Never reuse a confirmation after its subject or the action's meaning changes.
+  const key = [target.id, props.entry.version, !!post.locked, props.space.steward].join(":");
+  return <Menu key={key} {...props} actions={actions} />;
+}
+
+function Menu({ entry, space, edit, reload, govern, actions }: Props & { actions: Options }) {
+  const [action, choose] = useState<"lock" | Removal>();
   const [reason, setReason] = useState("");
   const task = useTask();
-  const actions = available({ entry, space, me, reading, govern });
-  if (!actions) return null;
   const { post, opening, author, owns, remove, change } = actions;
   const pin = () =>
     task.run(async () => {
@@ -43,10 +53,10 @@ export function Actions({ entry, space, me, reading, edit, reload, govern }: Pro
       reload();
     });
   function close() {
-    choose("");
+    choose(undefined);
     setReason("");
   }
-  function option(name: string, apply = () => choose(name)) {
+  function option(name: string, apply: () => void) {
     return (
       <button
         type="button"
@@ -67,13 +77,15 @@ export function Actions({ entry, space, me, reading, edit, reload, govern }: Pro
         className="more"
       >
         {govern && option(post.pinned ? "取消置顶" : "置顶", pin)}
-        {govern && option(change)}
+        {govern && option(change, () => choose("lock"))}
         {edit && author && !post.locked && option("编辑", edit)}
-        {(govern || owns) && (!post.locked || space.steward) && option(remove)}
-        {(govern || owns) && option("立即永久删除")}
+        {(govern || owns) &&
+          (!post.locked || space.steward) &&
+          option(remove, () => choose("trash"))}
+        {(govern || owns) && option("立即永久删除", () => choose("erase"))}
       </Popover>
       <ErrorText message={task.error} retry={pin} />
-      {action === change ? (
+      {action === "lock" ? (
         <Confirm
           title={change}
           confirm={post.locked ? "确认解锁" : "确认锁定"}
@@ -109,18 +121,18 @@ function Remove({
   close,
   reload,
 }: {
-  action: string;
+  action: Removal;
   entry: Entry;
-  actions: NonNullable<ReturnType<typeof available>>;
+  actions: Options;
   close: () => void;
   reload: () => void;
 }) {
   const [reason, setReason] = useState("");
-  const permanent = action === "立即永久删除";
+  const permanent = action === "erase";
   const { author, whole, target, opening, label, remove } = actions;
   return (
     <Confirm
-      title={action}
+      title={permanent ? "立即永久删除" : remove}
       confirm={permanent ? "确认永久删除" : remove === "撤回主帖内容" ? "确认撤回" : "确认移入"}
       close={close}
       accept={async () => {
