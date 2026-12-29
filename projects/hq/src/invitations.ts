@@ -1,15 +1,22 @@
 import type { Env } from "../cloudflare.config.ts";
-import { actor, retryTime } from "./admission.ts";
+import { actor, invitationState, retryTime } from "./admission.ts";
 import { requireThat, transact } from "./database.ts";
 import { opaque } from "./secrets.ts";
 
 export async function invite(
   env: Env,
   token: string,
-  options: { note?: string; email?: string; uses?: number; hours?: number } = {},
+  options: {
+    operation?: string;
+    note?: string;
+    email?: string;
+    uses?: number;
+    hours?: number;
+  } = {},
 ) {
   const email = options.email?.trim().toLowerCase() || undefined;
-  const { uses = 1, hours = 24 } = options;
+  const { uses = 1, hours = 24, operation = opaque() } = options;
+  const note = options.note?.trim() ?? "";
   requireThat(
     Number.isInteger(uses) &&
       uses >= 1 &&
@@ -23,6 +30,24 @@ export async function invite(
   const result = await transact(env, async (tx) => {
     const me = await actor(tx, token);
     requireThat(me.admin);
+    const [prior] = await tx.list(
+      "invitation",
+      "json_extract(data,'$.issuer')=? AND json_extract(data,'$.operation')=?",
+      me.id,
+      operation,
+    );
+    if (prior) {
+      requireThat(
+        prior.note === note &&
+          prior.email === email &&
+          prior.hours === hours &&
+          prior.uses === uses &&
+          invitationState(prior, tx.now) === "valid",
+        "这次邀请已签发，请刷新查看已有邀请。",
+        409,
+      );
+      return { id: prior.id, link: `${env.ORIGIN}/join/${prior.id}` };
+    }
     const id = opaque();
     const auditId = opaque();
     tx.audit(me.id, "invite", auditId);
@@ -34,7 +59,9 @@ export async function invite(
       issuer: me.id,
       failures: 0,
       due: email ? tx.now : null,
-      note: options.note?.trim() ?? "",
+      note,
+      operation,
+      hours,
       expires: tx.now + hours * 3600000,
       redeemed: [],
     });
@@ -62,13 +89,7 @@ export async function invitations(env: Env, token: string) {
     const rows = await tx.list("invitation", "1 ORDER BY since DESC");
     return rows.map((row) => ({
       ...row,
-      state: row.revoked
-        ? "revoked"
-        : row.redeemed.length >= row.uses
-          ? "exhausted"
-          : row.expires <= tx.now
-            ? "expired"
-            : "valid",
+      state: invitationState(row, tx.now),
     }));
   });
 }
@@ -84,7 +105,7 @@ async function deliverInvitation(env: Env, id: string, time: number) {
   const pending = await transact(env, async (tx) => {
     const item = await tx.get("invitation", id);
     if (!item || item.due === null || item.due > time) return;
-    if (item.revoked || item.redeemed.length >= item.uses || item.expires <= time || !item.email) {
+    if (invitationState(item, time) !== "valid" || !item.email) {
       tx.put("invitation", { ...item, due: null });
       return;
     }

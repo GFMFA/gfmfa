@@ -207,6 +207,7 @@ const actions = {
   signOut: action(z.strictObject({ all: z.boolean() }), signOut),
   invite: action(
     z.strictObject({
+      operation: z.uuid(),
       email: email.optional(),
       uses: z.int().optional(),
       hours: z.int().optional(),

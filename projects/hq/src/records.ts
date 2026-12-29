@@ -28,6 +28,8 @@ export interface Space {
 }
 
 export interface Invitation {
+  operation: string;
+  hours: number;
   id: string;
   issuer: string;
   auditId: string;

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { join, requestCode, verifyCode } from "../../src/admission.ts";
 import { invite } from "../../src/invitations.ts";
 import { publish } from "../../src/posts.ts";
 import { opening } from "../post-data.ts";
+import { app } from "../provider.ts";
 import { bootstrap, codeFor } from "../site.ts";
 import { capture, session, visit } from "./browser.ts";
 
@@ -116,4 +118,52 @@ test("ordinary repeat visits reuse unchanged JavaScript while rendering fresh co
     reused.reduce((n, row) => n + row.bytes, 0),
     0,
   );
+});
+
+// #107 and https://playwright.dev/docs/api/class-route#route-abort
+test("retrying a missing invitation response leaves just one usable link", async (t) => {
+  const { env, messages, page } = await visit(t);
+  const issuer = await bootstrap(env, messages);
+  await session(page, env.ORIGIN, issuer);
+  await page.goto(env.ORIGIN);
+  await page.getByRole("link", { name: "成员", exact: true }).click();
+  await page.getByRole("link", { name: "组织管理" }).click();
+  await page.getByLabel(/指定邮箱/).fill("visitor@example.org");
+  await page.route(
+    "**/api/invite",
+    async (route) => {
+      const response = await app(env, issuer).post("invite", route.request().postDataJSON());
+      assert.ok(response.ok);
+      await route.abort("connectionreset");
+    },
+    { times: 1 },
+  );
+  const issue = page.getByRole("button", { name: "生成邀请链接" });
+  await issue.click();
+  await page.getByText(/网络连接中断/).waitFor();
+  await issue.click();
+  const link = await page.getByLabel("邀请链接", { exact: true }).inputValue();
+  await page.reload();
+  await page.getByText("visitor@example.org", { exact: true }).first().waitFor();
+  const view = page.getByRole("button", { name: "查看链接" });
+  assert.equal(await view.count(), 1);
+  await view.click();
+  assert.equal(await page.getByLabel("邀请链接", { exact: true }).inputValue(), link);
+});
+
+// #107: reaching the time limit later must not change why a spent invitation stopped working.
+test("a spent invitation still explains exhaustion after its time limit", async (t) => {
+  const { env, messages, page } = await visit(t);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const issuer = await bootstrap(env, messages);
+  const { id: invitation, link } = await invite(env, issuer, { hours: 1 });
+  const email = "visitor@example.org";
+  await requestCode(env, { email, invitation });
+  const { proof } = await verifyCode(env, { email, invitation, code: codeFor(messages, email) });
+  assert.ok(proof);
+  await join(env, { proof, realName: "李澄" });
+  t.mock.timers.tick(3600000);
+  await page.goto(link);
+  await page.getByText(/邀请已过期|邀请名额已用完/).waitFor();
+  assert.match(await page.locator("main").innerText(), /邀请名额已用完/);
 });

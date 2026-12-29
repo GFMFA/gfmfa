@@ -5,6 +5,7 @@ import { Confirm, ErrorText } from "./Controls.tsx";
 export function Invitations({ names }: { names: Map<string, string> }) {
   const list = useLoad("invitations", {});
   const task = useTask();
+  const [operation, next] = useState(() => crypto.randomUUID());
   const [pending, setPending] = useState("");
   const [link, setLink] = useState("");
   const [copied, setCopied] = useState(false);
@@ -13,16 +14,19 @@ export function Invitations({ names }: { names: Map<string, string> }) {
       <h3>邀请成员</h3>
       <form
         className="stack short"
+        onChange={() => next(crypto.randomUUID())}
         onSubmit={(event) => {
           event.preventDefault();
           const fields = new FormData(event.currentTarget);
           task.run(async () => {
             const result = await call("invite", {
+              operation,
               email: String(fields.get("email") || "") || undefined,
               hours: Number(fields.get("hours")),
               uses: Number(fields.get("uses")),
               note: String(fields.get("note") ?? ""),
             });
+            next(crypto.randomUUID());
             setCopied(false);
             setLink(result.link);
             list.reload();

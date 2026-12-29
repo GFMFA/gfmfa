@@ -1,9 +1,16 @@
 import type { Env } from "../cloudflare.config.ts";
 import { type Change, requireThat, transact } from "./database.ts";
+import type { Invitation } from "./records.ts";
 import { canRead, newSpace, summary } from "./scope.ts";
 import { digest, opaque, same } from "./secrets.ts";
 
 const minute = 60_000;
+
+export function invitationState(item: Invitation, now: number) {
+  if (item.revoked) return "revoked";
+  if (item.redeemed.length >= item.uses) return "exhausted";
+  return item.expires <= now ? "expired" : "valid";
+}
 
 async function recipient(tx: Change, env: Env, email: string, invitation?: string) {
   const [member] = await tx.list("member", "json_extract(data,'$.email')=?", email);
@@ -11,10 +18,8 @@ async function recipient(tx: Change, env: Env, email: string, invitation?: strin
   if (invitation) {
     const item = await tx.get("invitation", invitation);
     return item &&
-      !item.revoked &&
-      (!item.email || item.email === email) &&
-      item.expires > tx.now &&
-      item.redeemed.length < item.uses
+      invitationState(item, tx.now) === "valid" &&
+      (!item.email || item.email === email)
       ? "invitation"
       : null;
   }

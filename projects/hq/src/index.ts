@@ -1,5 +1,5 @@
 import type { Env } from "../cloudflare.config.ts";
-import { home, sendDue } from "./admission.ts";
+import { home, invitationState, sendDue } from "./admission.ts";
 import { collect } from "./collection.ts";
 import { Refusal, transact } from "./database.ts";
 import { endpoint } from "./http.ts";
@@ -22,22 +22,6 @@ export interface Start {
   home?: Awaited<ReturnType<typeof home>>;
 }
 
-async function invitationState(env: Env, id: string): Promise<Start["invitation"]> {
-  const item = await transact(env, (tx) => tx.get("invitation", id));
-  return {
-    id,
-    state: !item
-      ? "unavailable"
-      : item.revoked
-        ? "revoked"
-        : item.expires <= Date.now()
-          ? "expired"
-          : item.redeemed.length >= item.uses
-            ? "exhausted"
-            : "valid",
-  };
-}
-
 async function page(request: Request, env: Env, id?: string) {
   const token = cookie(request);
   const start: Start = { name: id ? "HQ" : [env.ORG_SHORT_NAME, "HQ"].filter(Boolean).join(" ") };
@@ -50,7 +34,10 @@ async function page(request: Request, env: Env, id?: string) {
   }
   if (id) {
     if (start.home) return Response.redirect(`${env.ORIGIN}/`, 303);
-    start.invitation = await invitationState(env, id);
+    start.invitation = await transact(env, async (tx) => {
+      const item = await tx.get("invitation", id);
+      return { id, state: item ? invitationState(item, tx.now) : ("unavailable" as const) };
+    });
   }
   const file = await env.ASSETS.fetch(`${env.ORIGIN}/index.html`);
   if (!file.ok) throw new Error("Missing HQ shell");
