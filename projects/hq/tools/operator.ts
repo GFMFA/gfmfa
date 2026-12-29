@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { audit } from "../src/operations/audit.ts";
 import { snapshots } from "../src/operations/backup.ts";
+import { pause } from "../src/operations/control.ts";
 import type { Query } from "../src/operations/query.ts";
 
 export type { Query };
@@ -27,12 +28,7 @@ export async function suspend(query: Query, subject: string) {
   if (subject !== "transfer" && subject !== "restore" && !z.uuid().safeParse(subject).success) {
     throw new Error("Specify transfer, restore or the affected Member identifier.");
   }
-  const rows = await query(
-    "UPDATE gate SET closed=1,incident=?,epoch=epoch+1,proof=NULL WHERE id=1 AND closed=0 RETURNING epoch",
-    [subject],
-  );
-  if (!rows.length) throw new Error("Already paused. Inspect the pending incident.");
-  return rows[0];
+  return pause(query, { incident: subject });
 }
 export async function consoleAction(
   query: Query,

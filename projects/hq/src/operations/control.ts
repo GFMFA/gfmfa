@@ -3,15 +3,16 @@ import { transact } from "../database.ts";
 import { inspectLedger, reconcile } from "../ledger.ts";
 import { deactivateBy } from "../members.ts";
 import { OperatorError } from "./error.ts";
+import { query, type Readable } from "./query.ts";
 
-export async function pause(env: Env, { incident }: { incident: string }) {
-  const result = await env.DB.prepare(
-    "UPDATE gate SET closed=1,incident=?,epoch=epoch+1,proof=NULL WHERE id=1 AND closed=0",
-  )
-    .bind(incident)
-    .run();
-  if (result.meta.changes !== 1)
-    throw new OperatorError("Already paused. Inspect the pending incident.");
+export async function pause(source: Readable, { incident }: { incident: string }) {
+  const [row] = await query<{ epoch: number }>(
+    source,
+    "UPDATE gate SET closed=1,incident=?,epoch=epoch+1,proof=NULL WHERE id=1 AND closed=0 RETURNING epoch",
+    [incident],
+  );
+  if (!row) throw new OperatorError("Already paused. Inspect the pending incident.");
+  return row;
 }
 
 export async function closed(env: Env) {
