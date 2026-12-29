@@ -31,9 +31,15 @@ function collectPreviewState(draft: ReturnType<typeof useDraft>) {
   return { labels, assets };
 }
 
-function ReplyRelation({ replyTo }: { replyTo: Entry }) {
+function ReplyRelation({ id, fallback }: { id: string; fallback?: Entry }) {
   const reading = useContext(ReadContext);
-  const target = reading?.targets[replyTo.id] ?? replyTo;
+  const target = reading?.targets[id] ?? fallback;
+  if (!target)
+    return (
+      <div className="relation">
+        <span className="reply-target-preview">回复 此内容不可用</span>
+      </div>
+    );
   const author = reading?.bylines[target.author];
   const label = author ? `${historicalName(author.name, author.active)} · ` : "";
   return (
@@ -92,6 +98,7 @@ export function DraftPreview({
   const authorName = member ? member.displayName || member.realName : "";
   const isOpening = !post || edit?.seq === 1;
   const sequence = edit ? `#${edit.seq}` : !post ? "#1" : "预览";
+  const replyTarget = replyTo?.id ?? edit?.replyTo;
   return (
     <Dialog title="预览" dismissOnOutside close={close}>
       <div className="draft-reading">
@@ -116,7 +123,7 @@ export function DraftPreview({
               </div>
             </header>
           )}
-          {replyTo && <ReplyRelation replyTo={replyTo} />}
+          {replyTarget && <ReplyRelation id={replyTarget} fallback={replyTo} />}
           <DraftLabels.Provider value={labels}>
             <Blocks
               blocks={blocks}

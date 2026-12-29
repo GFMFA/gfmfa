@@ -343,8 +343,8 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
             <a href={href()}>网盘首页</a>
             {fresh?.path.map((p) => (
               <span key={p.id}>
-                {" "}
-                / <a href={href(p.id)}>{p.name}</a>
+                <span aria-hidden="true">/</span>
+                <a href={href(p.id)}>{p.name}</a>
               </span>
             ))}
           </nav>

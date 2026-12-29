@@ -391,14 +391,19 @@
   min-width: min(100%, 240px);
   max-width: 100%;
 }
+:is(.reading article, .draft-entry) .photos:has(> :only-child) > .object-card > .object-footer {
+  width: 0;
+  min-width: 100%;
+}
 :is(.reading article, .draft-entry) .photos:has(> :only-child) .picture {
   aspect-ratio: auto;
-  min-height: 120px;
+  min-height: 0;
 }
 :is(.reading article, .draft-entry)
   .photos:has(> :only-child)
   .picture:has(> .thumb-placeholder, > .muted, > small, > img[data-pending="1"]) {
   aspect-ratio: 4 / 3;
+  min-height: 120px;
   width: min(100%, 420px);
 }
 :is(.reading article, .draft-entry)

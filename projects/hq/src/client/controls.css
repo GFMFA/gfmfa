@@ -181,6 +181,9 @@ dialog h2 {
   .switch > i {
     inset-block: 6px;
   }
+  .switch.glide-x {
+    --glide-inset-y: 6px;
+  }
   .switch button {
     padding-inline: 11px;
     font-size: 13.5px;
@@ -193,6 +196,7 @@ dialog h2 {
     position: relative;
     isolation: isolate;
     --press-fill: transparent;
+    --hover-fill: transparent;
   }
   .order > button::before {
     content: "";
@@ -205,7 +209,7 @@ dialog h2 {
   .order > button:is(:active, [data-touch])::before {
     background: var(--selection);
   }
-  :where(
+  :is(
     dialog button.end:has(+ .primary),
     .draft-preview-close,
     .action-set button,
@@ -222,8 +226,9 @@ dialog h2 {
     border-color: transparent;
     background: transparent;
     --press-fill: transparent;
+    --hover-fill: transparent;
   }
-  :where(
+  :is(
     dialog button.end:has(+ .primary),
     .draft-preview-close,
     .action-set button,
@@ -239,7 +244,18 @@ dialog h2 {
     border: 1px solid var(--edge);
     pointer-events: none;
   }
-  :where(
+  :is(
+    dialog button.end:has(+ .primary),
+    .draft-preview-close,
+    .action-set button,
+    .space-actions button,
+    .sign-outs button,
+    .organization button.destructive
+  ):disabled {
+    border-color: transparent;
+    background: transparent;
+  }
+  :is(
     dialog button.end:has(+ .primary),
     .draft-preview-close,
     .action-set button,
@@ -249,7 +265,7 @@ dialog h2 {
   ):disabled::before {
     background: var(--subtle);
   }
-  :where(
+  :is(
     dialog button.end:has(+ .primary),
     .draft-preview-close,
     .action-set button,
@@ -258,6 +274,33 @@ dialog h2 {
     .organization button.destructive
   ):enabled:is(:active, [data-touch])::before {
     background: var(--selection);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .order > button:enabled:not(:active, [data-touch]):hover::before {
+      background: var(--cap);
+    }
+    :is(
+      dialog button.end:has(+ .primary),
+      .draft-preview-close,
+      .action-set button,
+      .space-actions button,
+      .sign-outs button,
+      .organization button.destructive
+    ):enabled:hover {
+      border-color: transparent;
+      background: transparent;
+    }
+    :is(
+      dialog button.end:has(+ .primary),
+      .draft-preview-close,
+      .action-set button,
+      .space-actions button,
+      .sign-outs button,
+      .organization button.destructive
+    ):enabled:not(:active, [data-touch]):hover::before {
+      background: var(--cap);
+      border-color: var(--muted);
+    }
   }
 }
 

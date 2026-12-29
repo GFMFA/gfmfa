@@ -621,6 +621,13 @@ legend {
   }
 }
 @media (max-width: 767px), (pointer: coarse) {
+  .empty {
+    padding-block: 8px;
+    gap: 4px 6px;
+  }
+  .empty:has(a.link, button.link) {
+    padding-block: 4px;
+  }
   .location {
     padding-block: 8px;
   }
@@ -628,14 +635,14 @@ legend {
     gap: 4px 6px;
   }
   .location .crumbs > span {
-    gap: 6px;
+    gap: 8px;
   }
   .location .crumbs a {
     min-height: 44px;
     min-width: 44px;
   }
   .location .crumbs > a:first-child {
-    padding-inline: 8px 4px;
-    margin-inline: -8px -8px;
+    padding-inline: 8px;
+    margin-inline: -8px -4px;
   }
 }

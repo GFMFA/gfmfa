@@ -106,6 +106,9 @@ function Thumbnail({ asset, fallback }: ThumbnailProps) {
   if (broken || failed) return fallback ?? <span className="muted">暂无预览</span>;
   return origin ? (
     <img
+      ref={(el) => {
+        if (el?.complete && el.naturalWidth > 0 && !loaded) setLoaded(true);
+      }}
       alt={asset.name}
       decoding="async"
       fetchPriority="high"

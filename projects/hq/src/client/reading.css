@@ -147,6 +147,9 @@
   :is(.reading, .draft-reading) .reply > .meta {
     position: relative;
   }
+  :is(.reading, .draft-reading) .reply > .meta .byline:is(:active, [data-touch]) {
+    scale: none;
+  }
   :is(.reading, .draft-reading) .reply > .meta .byline .portrait {
     position: absolute;
     left: -42px;
