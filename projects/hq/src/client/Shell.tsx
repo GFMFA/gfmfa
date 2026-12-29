@@ -184,7 +184,7 @@ export default function Shell({
           <Attention />
           <a href="/members">成员</a>
           <a href="/me" className="cap" aria-label={`个人，${personal}`}>
-            {personal}
+            <span>{personal}</span>
           </a>
         </div>
       </header>

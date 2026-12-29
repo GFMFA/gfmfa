@@ -35,8 +35,11 @@
   color: var(--text);
   font-size: 14px;
 }
+.top a.cap {
+  max-width: min(26vw, 20em);
+}
 .brand strong,
-.top .cap,
+.top a.cap span,
 .context {
   white-space: nowrap;
   overflow: hidden;
@@ -229,9 +232,6 @@ dialog h2 {
   .top a:not(.brand) {
     flex: none;
   }
-  .top .cap {
-    max-width: 6em;
-  }
   .sheet {
     border: 0;
     border-radius: 0;
@@ -350,9 +350,6 @@ legend {
   }
   .top .brand strong {
     font-size: 13px;
-  }
-  .top .cap {
-    max-width: 5em;
   }
   .popover nav a {
     min-height: 44px;

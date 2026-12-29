@@ -148,3 +148,26 @@ test("a profile photo reaches an earlier byline and the Member card", async (t) 
   await dialog.getByText("展陈设计").waitFor();
   assert.doesNotMatch(await dialog.innerText(), /@example/);
 });
+
+// #103 and #107: a five-character name fits the 375 px header without clipping its last glyph.
+test("the 375 px header shows a short display name without cutting off a character", async (t) => {
+  const setup = await visit(t, true);
+  const { env, page, messages } = setup;
+  const issuer = await bootstrap(env, messages);
+  const name = "小林在布展";
+  const member = await colleague(setup, issuer, "lin@example.org", name);
+  await publish(env, issuer, opening("未读帖子"));
+  await session(page, env.ORIGIN, member);
+  await page.goto(env.ORIGIN);
+  const personal = page.getByRole("link", { name: "个人，" + name });
+  await page.getByRole("link", { name: /动态，1 条未读/ }).waitFor();
+  const fit = await personal.evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const text = range.getBoundingClientRect();
+    const edge = el.getBoundingClientRect();
+    return text.right <= edge.right && text.left >= edge.left && edge.right <= innerWidth;
+  });
+  await capture(page, "mobile-identity");
+  assert.ok(fit);
+});
