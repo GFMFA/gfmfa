@@ -1,34 +1,33 @@
-dialog:has(.viewer) {
+dialog:has(.viewer.pdf) {
   width: min(870px, calc(100% - 32px));
   max-height: calc(100dvh - 24px);
   padding: 14px;
 }
-dialog:has(.viewer) h2 {
+dialog:has(.viewer.pdf, .lightbox) h2 {
   position: absolute;
   width: 1px;
   height: 1px;
   overflow: hidden;
   clip-path: inset(50%);
 }
-.viewer .original {
-  object-fit: contain;
+.viewer iframe {
   display: block;
   width: 100%;
   height: min(68dvh, 630px);
   border: 1px solid var(--line);
   background: var(--chip);
 }
-.viewer-tools {
+.viewer .viewer-tools {
   margin-top: 12px;
   font-size: 13px;
-  gap: 8px 16px;
+  gap: 8px 14px;
   color: var(--secondary);
   justify-content: flex-end;
 }
 .viewer-info {
   display: flex;
   flex: 1;
-  gap: 12px;
+  gap: 8px;
   align-items: center;
   min-width: 0;
 }
@@ -64,32 +63,109 @@ dialog:has(.viewer) h2 {
   .viewer-tools a:hover {
     text-decoration: underline;
   }
+  .viewer-tools .cap:enabled:hover {
+    background-color: var(--cap);
+  }
 }
-.viewer-arrows {
+.viewer-tools .viewer-arrows {
   gap: 4px;
 }
 .viewer-arrows button:disabled {
   background: var(--subtle);
   color: var(--muted);
 }
+
+/* Only the photo and its controls catch pointer events. The surrounding
+   space belongs to the backdrop, including either side of a portrait. */
+dialog:has(.viewer.lightbox) {
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  padding: max(8px, env(safe-area-inset-top), 2dvh) max(8px, env(safe-area-inset-right))
+    max(8px, env(safe-area-inset-bottom), 2dvh) max(8px, env(safe-area-inset-left));
+  border: 0;
+  box-shadow: none;
+  background: none;
+  pointer-events: none;
+}
+dialog:has(.viewer.lightbox)::backdrop {
+  background: rgb(9 12 18 / 0.88);
+  pointer-events: none;
+}
+.lightbox {
+  height: 100%;
+  display: grid;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+  gap: clamp(8px, 2dvh, 18px);
+  place-items: center;
+}
+.lightbox > * {
+  grid-area: 1 / 1;
+  pointer-events: auto;
+}
+.lightbox img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  min-width: 0;
+  min-height: 0;
+  object-fit: contain;
+  border-radius: 2px;
+}
+.image-loading {
+  width: min(100%, 560px);
+  aspect-ratio: 4 / 3;
+  max-height: 100%;
+  display: grid;
+  place-items: center;
+  background: rgb(245 248 255 / 0.07);
+  border-radius: 3px;
+  color: #d6deeb;
+  font-size: 13px;
+  animation: enter 140ms 180ms backwards;
+}
+.image-loading + img {
+  visibility: hidden;
+}
+.lightbox .viewer-tools {
+  --secondary: #dde4f0;
+  --muted: #a6b2c3;
+  --link: #98bcff;
+  --edge: rgb(220 232 255 / 0.15);
+  --subtle: #10141a;
+  --selection: rgb(124 168 255 / 0.16);
+  --cap: rgb(255 255 255 / 0.08);
+  grid-area: 2 / 1;
+  margin: 0;
+  width: min(100%, 720px);
+  min-height: 56px;
+  padding: 6px 8px 6px 14px;
+  background: #171b22;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px var(--edge);
+}
 @media (max-width: 767px), (pointer: coarse) {
-  dialog:has(.viewer) {
+  dialog:has(.viewer.pdf) {
     padding: 8px;
     width: min(870px, 100vw - 16px);
     max-width: none;
   }
-  .viewer .original {
+  .viewer iframe {
     height: min(68dvh, 100dvh - 156px);
   }
-  .viewer-tools {
+  .viewer .viewer-tools {
     margin-top: 8px;
-    gap: 6px 10px;
+    gap: 2px 6px;
     padding-inline: 2px;
   }
+  .lightbox .viewer-tools {
+    padding: 4px 8px 6px;
+  }
   .viewer-info {
-    flex-basis: 100%;
     height: 44px;
-    align-items: baseline;
+    padding-inline-start: 4px;
   }
   .viewer-arrows {
     margin-right: auto;
@@ -99,27 +175,17 @@ dialog:has(.viewer) h2 {
     padding-inline: 0;
   }
 }
-@media (max-width: 767px) and (orientation: portrait) {
-  /* Grow the frame up from stable controls as photo proportions change. */
-  dialog:has(.viewer img.original) {
-    --dock: max(12px, env(safe-area-inset-bottom), min(19dvh, (100dvh - 100vw - 122px) / 2));
-    inset: auto 0 var(--dock);
-    margin-block: 0;
-  }
-  .viewer img.original {
-    height: auto;
-    max-height: calc(100dvh - var(--dock) - 140px);
+@media (max-width: 570px) {
+  .viewer:not(.download-only) .viewer-info {
+    flex-basis: 100%;
   }
 }
 @media (max-width: 365px) {
-  .viewer-tools {
-    gap: 6px;
-  }
-  .viewer-info {
+  .viewer:not(.download-only) .viewer-info {
     order: -2;
     flex-basis: calc(100% - 50px);
   }
-  .viewer-close {
+  .viewer:not(.download-only) .viewer-close {
     order: -1;
   }
 }

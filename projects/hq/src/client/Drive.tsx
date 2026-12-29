@@ -10,7 +10,7 @@ import { fileSize } from "./file-size.ts";
 import { NewPostDialog } from "./PostList.tsx";
 import type { Summary } from "./scope.ts";
 import { restoreScroll } from "./session.ts";
-import { Thumb, Viewer } from "./Viewer.tsx";
+import { driveFile, Thumb, Viewer } from "./Viewer.tsx";
 import "./drive.css";
 
 const layouts = { list: "列表", grid: "网格" };
@@ -264,11 +264,7 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
   const [add, create] = useState(false);
   const [shared, share] = useState<DriveItem>();
   const [selected, view] = useState("");
-  const files = (list.data?.items ?? []).flatMap((item) =>
-    item.handle && item.mime
-      ? [{ id: item.handle, name: item.name, bytes: item.bytes ?? 0, mime: item.mime }]
-      : [],
-  );
+  const files = (list.data?.items ?? []).flatMap((item) => driveFile(item) ?? []);
   const byHandle = new Map(files.map((file) => [file.id, file]));
   const chosen = byHandle.get(selected);
   useLayoutEffect(() => {

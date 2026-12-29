@@ -1,7 +1,10 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Asset } from "../handles.ts";
+import type { DriveItem } from "../records.ts";
 import { call } from "./api.ts";
 import { Dialog, ErrorText } from "./Controls.tsx";
+import { fileSize } from "./file-size.ts";
+import { spacePath } from "./scope.ts";
 import "./viewer.css";
 
 let session: Promise<string> | undefined;
@@ -118,7 +121,40 @@ function Thumbnail({ asset, fallback }: ThumbnailProps) {
   );
 }
 
+export function driveFile(item: DriveItem): Asset | undefined {
+  if (item.handle && item.mime)
+    return { id: item.handle, mime: item.mime, bytes: item.bytes ?? 0, name: item.name };
+}
+
+export function driveHref(item: DriveItem) {
+  return `${spacePath(item.space)}?tab=drive&${item.kind === "folder" ? "folder=" : "item="}${item.id}`;
+}
+export function DriveLink({ item }: { item: DriveItem }) {
+  return (
+    <a
+      className="drive-link"
+      href={driveHref(item)}
+      aria-label={`在网盘中打开${item.name}`}
+      title="在网盘中打开"
+    >
+      网盘
+      <svg
+        width="12"
+        height="12"
+        aria-hidden="true"
+        viewBox="0 0 12 12"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+      >
+        <path d="m4 2 4 4-4 4" />
+      </svg>
+    </a>
+  );
+}
+
 export interface Picture extends Asset {
+  drive?: DriveItem;
   key?: string;
   caption?: string;
   jump?: () => void;
@@ -169,13 +205,30 @@ function Pdf({ url, asset }: { url: string; asset: Asset }) {
   );
 }
 
-function Full({ url, asset }: { url: string; asset: Picture }) {
-  const [error, set] = useState(false);
-  if (asset.mime === "application/pdf") return <Pdf url={url} asset={asset} />;
+function Full({ url, asset }: { url?: string; asset: Picture }) {
+  const [state, set] = useState<"loading" | "ready" | "failed">("loading");
+  if (asset.mime === "application/pdf") return url ? <Pdf url={url} asset={asset} /> : null;
   if (!asset.mime.startsWith("image/")) return <p>此格式暂不支持预览，请下载原件查看。</p>;
-  if (error)
-    return <ErrorText message="无法显示图片，请重试或下载原件。" retry={() => set(false)} />;
-  return <img className="original" alt={asset.name} src={url} onError={() => set(true)} />;
+  if (state === "failed")
+    return <ErrorText message="无法显示图片，请重试或下载原件。" retry={() => set("loading")} />;
+  return (
+    <>
+      {state === "loading" && (
+        <span className="image-loading" role="status" aria-label="正在加载图片">
+          正在加载图片…
+        </span>
+      )}
+      {url && (
+        <img
+          className="original"
+          alt={asset.name}
+          src={url}
+          onLoad={() => set("ready")}
+          onError={() => set("failed")}
+        />
+      )}
+    </>
+  );
 }
 
 export function Viewer({
@@ -189,27 +242,68 @@ export function Viewer({
   move: (file: Picture) => void;
   close: () => void;
 }) {
-  const { origin, failed, repeat } = useMedia();
   const index = files.findIndex((a) => (a.key ?? a.id) === selected);
   const current = files[index];
+  if (!current) return null;
+  return (
+    <Dialog
+      dismissOnOutside
+      title={
+        current.mime.startsWith("image/")
+          ? "图片预览"
+          : current.mime === "application/pdf"
+            ? "文件预览"
+            : current.name
+      }
+      close={close}
+    >
+      <Preview current={current} sequence={{ files, index, move }} close={close} />
+    </Dialog>
+  );
+}
+
+export type Sequence = { files: Picture[]; index: number; move: (file: Picture) => void };
+
+export function Preview({
+  current,
+  sequence,
+  close,
+}: {
+  current: Picture;
+  sequence?: Sequence;
+  close: () => void;
+}) {
+  const { origin, failed, repeat } = useMedia();
+  const dismiss = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    // Resolving a Reference replaces the temporary close button inside the open dialog.
+    if (document.activeElement === document.body) dismiss.current?.focus({ preventScroll: true });
+  }, []);
+  const { files = [], index = 0, move } = sequence ?? {};
   const last = files.length - 1;
   useEffect(() => {
-    function step(e: KeyboardEvent) {
+    if (!move || last < 1) return;
+    const step = (e: KeyboardEvent) => {
       if (e.key === "ArrowRight" && index < last) move(files[index + 1]);
       if (e.key === "ArrowLeft" && index > 0) move(files[index - 1]);
-    }
+    };
     window.addEventListener("keydown", step);
     return () => window.removeEventListener("keydown", step);
   }, [files, index, last, move]);
-  if (!current) return null;
   const url = `${origin}/m/${current.id}`;
+  const image = current.mime.startsWith("image/");
+  const downloadOnly = !image && current.mime !== "application/pdf";
   return (
-    <Dialog title={current.mime.startsWith("image/") ? "图片预览" : "文件预览"} close={close}>
-      <div className="viewer">
-        {origin && <Full asset={current} url={url} key={url} />}
-        <ErrorText message={failed ? "无法连接媒体服务，请重试。" : ""} retry={repeat} />
-        <div className="viewer-tools row wrap">
-          <div className="viewer-info">
+    <div
+      className={image ? "viewer lightbox" : downloadOnly ? "viewer download-only" : "viewer pdf"}
+    >
+      {!failed && <Full asset={current} url={origin ? url : undefined} key={current.id} />}
+      <ErrorText message={failed ? "无法连接媒体服务，请重试。" : ""} retry={repeat} />
+      <div className="viewer-tools row wrap">
+        <div className="viewer-info">
+          {downloadOnly ? (
+            <small>{fileSize(current.bytes)}</small>
+          ) : (
             <div className="viewer-label" key={current.key ?? current.id}>
               {current.caption ? (
                 <>
@@ -220,76 +314,77 @@ export function Viewer({
                 current.name
               )}
             </div>
-            {files.length > 1 && (
-              <span className="time">
-                {index + 1} / {files.length}
-              </span>
-            )}
-          </div>
+          )}
+          {current.drive && <DriveLink item={current.drive} />}
           {files.length > 1 && (
-            <div className="viewer-arrows row">
-              <button
-                className="cap"
-                type="button"
-                aria-label="上一张"
-                disabled={index === 0}
-                onClick={() => move(files[index - 1])}
-              >
-                <svg
-                  aria-hidden="true"
-                  width="18"
-                  height="18"
-                  viewBox="0 0 18 18"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                >
-                  <path d="M12 3 6 9l6 6" />
-                </svg>
-              </button>
-              <button
-                className="cap"
-                type="button"
-                aria-label="下一张"
-                disabled={index === last}
-                onClick={() => move(files[index + 1])}
-              >
-                <svg
-                  aria-hidden="true"
-                  width="18"
-                  height="18"
-                  viewBox="0 0 18 18"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                >
-                  <path d="m6 3 6 6-6 6" />
-                </svg>
-              </button>
-            </div>
+            <span className="time">
+              {index + 1} / {files.length}
+            </span>
           )}
-          {origin && (
-            <a href={`${url}?download=1`} download={current.name}>
-              下载原件
-            </a>
-          )}
-          {current.jump && (
-            <button
-              type="button"
-              className="link"
-              onClick={() => {
-                close();
-                current.jump?.();
-              }}
-            >
-              回到 #{current.seq} 讨论
-            </button>
-          )}
-          <button type="button" className="cap viewer-close" onClick={close}>
-            关闭
-          </button>
         </div>
+        {move && files.length > 1 && (
+          <div className="viewer-arrows row">
+            <button
+              className="cap"
+              type="button"
+              aria-label="上一张"
+              disabled={index === 0}
+              onClick={() => move(files[index - 1])}
+            >
+              <svg
+                aria-hidden="true"
+                width="18"
+                height="18"
+                viewBox="0 0 18 18"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+              >
+                <path d="M12 3 6 9l6 6" />
+              </svg>
+            </button>
+            <button
+              className="cap"
+              type="button"
+              aria-label="下一张"
+              disabled={index === last}
+              onClick={() => move(files[index + 1])}
+            >
+              <svg
+                aria-hidden="true"
+                width="18"
+                height="18"
+                viewBox="0 0 18 18"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+              >
+                <path d="m6 3 6 6-6 6" />
+              </svg>
+            </button>
+          </div>
+        )}
+        {origin && (
+          <a href={`${url}?download=1`} download={current.name}>
+            下载原件
+          </a>
+        )}
+        {current.jump && (
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              close();
+              current.jump?.();
+            }}
+          >
+            回到 #{current.seq} 讨论
+          </button>
+        )}
+        <button ref={dismiss} type="button" className="cap viewer-close" onClick={close}>
+          关闭
+        </button>
       </div>
-    </Dialog>
+    </div>
   );
 }

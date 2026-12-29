@@ -62,7 +62,7 @@ function Card({ member, close }: { member: string; close: () => void }) {
   const people = useLoad("directory", { member });
   const person = people.data?.[0];
   return (
-    <Dialog title="成员资料" close={close}>
+    <Dialog dismissOnOutside title="成员资料" close={close}>
       <div className="stack">
         <ErrorText message={people.error} retry={people.reload} />
         {!people.data && !people.error && (

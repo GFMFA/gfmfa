@@ -1,23 +1,123 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
 import type { Calls } from "../http.ts";
 import { type Photo, pictures, reference, sources } from "../projections.ts";
 import type { DriveItem, Entry } from "../records.ts";
+import { useLoad } from "./api.ts";
+import { Dialog, ErrorText, Loading } from "./Controls.tsx";
 import { Glyph } from "./Folders.tsx";
 import { Byline } from "./Profiles.tsx";
-import { spacePath } from "./scope.ts";
 import { stamp } from "./stamp.ts";
-import { Thumb, Viewer } from "./Viewer.tsx";
+import {
+  DriveLink,
+  driveFile,
+  driveHref,
+  Preview,
+  type Sequence,
+  Thumb,
+  Viewer,
+} from "./Viewer.tsx";
 import "./views.css";
+
+function FolderContents({ item }: { item: DriveItem }) {
+  const { data, error, reload } = useLoad("drive", { space: item.space, parent: item.id });
+  return (
+    <>
+      {!data && !error && <Loading />}
+      <ErrorText message={error} retry={reload} />
+      {data &&
+        (data.items.length ? (
+          <ul className="folder-contents">
+            {data.items.map((child) => (
+              <li key={child.id} className="row">
+                <Glyph folder={child.kind === "folder"} />
+                {child.name}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p>文件夹为空。</p>
+        ))}
+    </>
+  );
+}
+
+function Inspect({
+  sequence,
+  item,
+  close,
+  unavailable,
+}: {
+  item: DriveItem;
+  close: () => void;
+  unavailable: () => void;
+  sequence?: Sequence;
+}) {
+  const { data, error, reload } = useLoad("links", { ids: [item.id] });
+  const current = data?.[item.id];
+  // A preview can see a rename or revocation before the Post's next foreground check.
+  const changed = !!data && current?.version !== item.version;
+  useEffect(() => {
+    if (changed) window.dispatchEvent(new Event("hq-refresh"));
+  }, [changed]);
+  useEffect(() => {
+    if (data && !current) unavailable();
+  }, [current, data, unavailable]);
+  if (data && !current) return null;
+  const file = current && driveFile(current);
+  return (
+    <Dialog dismissOnOutside title={current?.name ?? "网盘预览"} close={close}>
+      {file ? (
+        <Preview
+          current={{ ...sequence?.files[sequence.index], ...file, drive: current }}
+          sequence={sequence}
+          close={close}
+        />
+      ) : (
+        <div className="stack">
+          {!data && !error && <Loading label="正在读取网盘" />}
+          <ErrorText message={error} retry={reload} />
+          {current && <FolderContents item={current} />}
+          <div className="row">
+            {current && <a href={driveHref(current)}>在网盘中打开</a>}
+            <button type="button" className="end" onClick={close}>
+              关闭
+            </button>
+          </div>
+        </div>
+      )}
+    </Dialog>
+  );
+}
 
 export function Chip({ item }: { item?: DriveItem }) {
   if (!item) return <span className="muted">此内容不可用</span>;
+  return <DriveReference item={item} key={item.id} />;
+}
+
+function DriveReference({ item }: { item: DriveItem }) {
+  const [preview, setPreview] = useState<"open" | "missing">();
+  if (preview === "missing") return <span className="muted">此内容不可用</span>;
   const folder = item.kind === "folder";
-  const href = `${spacePath(item.space)}?tab=drive&${folder ? "folder=" : "item="}${item.id}`;
   return (
-    <a className="chip row" href={href}>
-      <Glyph folder={folder} />
-      {item.name}
-    </a>
+    <span className="drive-reference">
+      <button
+        type="button"
+        aria-label={`预览${item.name}`}
+        aria-haspopup="dialog"
+        onClick={() => setPreview("open")}
+      >
+        <Glyph folder={folder} />
+        {item.name}
+      </button>
+      <DriveLink item={item} />
+      {preview === "open" && (
+        <Inspect
+          item={item}
+          close={() => setPreview(undefined)}
+          unavailable={() => setPreview("missing")}
+        />
+      )}
+    </span>
   );
 }
 
@@ -79,16 +179,31 @@ export default function Visuals({ reading, table, jump, filter, progress, search
   const { assets, links, bylines } = reading;
   // A pending view change can still carry the previous discussion's group anchors.
   const replies = reading.replies.filter((row) => !row.unavailable);
-  const groups = replies.map((row) => ({
-    row,
-    photos: pictures(row.blocks, assets, links).map((photo) => ({
-      ...photo,
-      key: `${row.id}:${photo.key}`,
-      seq: row.seq,
-      jump: () => jump(row.id),
-    })),
-  }));
+  const groups = replies.map((row) => {
+    const remaining = new Map(
+      row.blocks.filter(reference).map((b) => [b.id, links[b.data.target]]),
+    );
+    const photos = pictures(row.blocks, assets, links).map((photo) => {
+      const item = remaining.get(photo.key);
+      remaining.delete(photo.key);
+      return {
+        ...photo,
+        key: `${row.id}:${photo.key}`,
+        seq: row.seq,
+        jump: () => jump(row.id),
+        drive: item,
+      };
+    });
+    return { row, photos, remaining };
+  });
   const files = groups.flatMap(({ photos }) => photos);
+  const index = files.findIndex((file) => file.key === selected);
+  const current = files[index];
+  useLayoutEffect(() => {
+    if (selected && !current) view("");
+  }, [selected, current]);
+  const close = () => view("");
+  const move: Sequence["move"] = (file) => view(file.key ?? file.id);
   const frame = (photo: Photo) => (
     <Frame key={photo.key} asset={photo} open={() => view(photo.key)} />
   );
@@ -127,7 +242,7 @@ export default function Visuals({ reading, table, jump, filter, progress, search
               </tr>
             </thead>
             <tbody>
-              {groups.map(({ row, photos }) => {
+              {groups.map(({ row, photos, remaining }) => {
                 const other = sources(row.blocks);
                 for (const photo of photos) if (photo.sourceId) other.delete(photo.sourceId);
                 return (
@@ -137,11 +252,14 @@ export default function Visuals({ reading, table, jump, filter, progress, search
                       <div>{row.summary}</div>
                       <div className="table-photos row wrap">
                         {photos.map((photo) =>
-                          photo.source ? (
+                          photo.source || photo.drive ? (
                             <figure className="row" key={photo.key}>
                               {frame(photo)}
                               <figcaption>
-                                <Host source={photo.source} picture={photo.name} />
+                                {photo.source && (
+                                  <Host source={photo.source} picture={photo.name} />
+                                )}
+                                {photo.drive && <DriveLink item={photo.drive} />}
                               </figcaption>
                             </figure>
                           ) : (
@@ -153,8 +271,8 @@ export default function Visuals({ reading, table, jump, filter, progress, search
                         ))}
                       </div>
                       <div className="row wrap">
-                        {row.blocks.filter(reference).map((b) => (
-                          <Chip item={links[b.data.target]} key={b.id} />
+                        {[...remaining].map(([id, item]) => (
+                          <Chip item={item} key={id} />
                         ))}
                       </div>
                     </td>
@@ -186,6 +304,7 @@ export default function Visuals({ reading, table, jump, filter, progress, search
                   <figcaption>
                     <div className="row meta">
                       <Byline id={row.author} author={bylines[row.author]} />
+                      {photo.drive && <DriveLink item={photo.drive} />}
                       <button className="link end" type="button" onClick={photo.jump}>
                         回到 #{photo.seq}
                       </button>
@@ -207,14 +326,17 @@ export default function Visuals({ reading, table, jump, filter, progress, search
           )}
         </section>
       )}
-      {selected && files.some((file) => file.key === selected) && (
-        <Viewer
-          move={(file) => view(file.key ?? file.id)}
-          selected={selected}
-          files={files}
-          close={() => view("")}
-        />
-      )}
+      {current &&
+        (current.drive ? (
+          <Inspect
+            item={current.drive}
+            close={close}
+            unavailable={close}
+            sequence={{ files, index, move }}
+          />
+        ) : (
+          <Viewer files={files} selected={selected} move={move} close={close} />
+        ))}
     </>
   );
 }

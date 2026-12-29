@@ -35,6 +35,12 @@ button.irreversible:enabled {
     padding: clamp(16px, 5.33vw, 20px);
   }
 }
+:root:has(dialog:modal) {
+  overflow: hidden;
+}
+:root:has(dialog:modal[data-gutter]) {
+  scrollbar-gutter: stable;
+}
 dialog::backdrop {
   background: light-dark(rgb(17 22 34 / 0.32), rgb(5 7 11 / 0.62));
   backdrop-filter: blur(2px);

@@ -94,6 +94,90 @@
   text-decoration: none;
   max-width: 100%;
 }
+.drive-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 3px;
+  padding-inline: 6px;
+  min-height: 30px;
+  color: var(--link);
+  font-size: 13px;
+  text-decoration: none;
+  border-radius: 2px;
+  transition: background-color 120ms ease;
+}
+.drive-reference {
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--edge);
+  background: var(--chip);
+  border-radius: 3px;
+  color: var(--text);
+}
+.drive-reference > button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  border: 0;
+  border-radius: 2px 0 0 2px;
+  font-size: 14px;
+  line-height: 1.55;
+  padding: 5px 10px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.drive-reference .glyph {
+  color: var(--muted);
+  flex: none;
+}
+.drive-reference .drive-link {
+  border-inline-start: 1px solid var(--line);
+  border-radius: 0 2px 2px 0;
+  padding-inline: 9px 7px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .drive-link:hover {
+    background: var(--selection);
+  }
+}
+@container (max-width: 560px) {
+  .drive-reference {
+    width: 100%;
+  }
+  .drive-reference > button {
+    flex: 1;
+  }
+  .drive-reference .drive-link {
+    padding-inline: 13px 10px;
+  }
+}
+.folder-contents {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: min(46dvh, 340px);
+  overflow: auto;
+  border-block: 1px solid var(--rule);
+}
+.folder-contents > li {
+  padding: 9px 0;
+}
+.folder-contents > li + li {
+  border-top: 1px solid var(--rule);
+}
+.folder-contents .glyph {
+  color: var(--muted);
+  flex: none;
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .drive-link {
+    min-height: 44px;
+  }
+}
 .filter-line {
   border-bottom: 1px solid var(--rule);
   padding-block: 14px;

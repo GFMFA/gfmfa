@@ -55,7 +55,7 @@
 .drive-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(180px, 100%), 1fr));
-  gap: 12px 16px;
+  gap: 16px;
 }
 .drive-item {
   display: flex;
@@ -108,12 +108,17 @@
   font-size: 13px;
   flex: none;
 }
-.drive-grid .drive-folder {
-  min-height: 50px;
+.drive-grid .drive-item {
   background: var(--chip);
-  border: 1px solid var(--rule);
+  border: 1px solid var(--line);
   border-radius: 3px;
   gap: 0;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+.drive-grid .drive-folder {
+  min-height: 50px;
 }
 .drive-grid .drive-folder .drive-name {
   display: flex;
@@ -129,7 +134,6 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-self: start;
-  gap: 0;
 }
 .drive-grid .drive-folder + .drive-file {
   grid-column-start: 1;
@@ -145,8 +149,7 @@
 }
 .drive-grid .drive-file .drive-name > .row {
   min-height: 44px;
-  padding-right: 38px;
-  padding-block: 6px;
+  padding: 6px 42px 6px 9px;
   line-height: 1.5;
   text-wrap: pretty;
 }
@@ -160,9 +163,9 @@
   aspect-ratio: 4 / 3;
   width: 100%;
   overflow: hidden;
-  border-radius: 3px;
-  background: var(--chip);
-  border: 1px solid var(--rule);
+  border-radius: 2px 2px 0 0;
+  background: var(--sheet);
+  border-bottom: 1px solid var(--rule);
   color: var(--muted);
 }
 .tile img {
@@ -179,9 +182,9 @@
   .drive-grid button.drive-name:enabled:hover {
     background: transparent;
   }
-  .drive-name:hover .tile,
-  .drive-grid .drive-folder:has(.drive-name:hover) {
+  .drive-grid .drive-item:has(.drive-name:hover) {
     border-color: var(--selected-border);
+    background: var(--selection);
   }
   .crumbs a:hover {
     text-decoration: underline;
@@ -217,7 +220,7 @@
   }
   .drive-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px 12px;
+    gap: 12px;
     font-size: 13px;
   }
   .drive-grid .drive-item {

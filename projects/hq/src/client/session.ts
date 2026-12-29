@@ -146,8 +146,9 @@ export function useSession(
   }, [initial, spaces, identity]);
 }
 
-export function saveScroll() {
-  history.replaceState({ ...history.state, readingY: scrollY }, "");
+export function saveScroll(link?: HTMLAnchorElement) {
+  const readingLink = link && { href: link.href, top: link.getBoundingClientRect().top };
+  history.replaceState({ ...history.state, readingY: scrollY, readingLink }, "");
 }
 
 // The browser may attempt restoration before a lazy page has any rows.
@@ -155,7 +156,24 @@ export function restoreScroll() {
   const y = history.state?.readingY;
   if (!Number.isFinite(y)) return false;
   window.scrollTo({ top: y, behavior: "instant" });
-  const { readingY: _y, ...state } = history.state;
+  const { readingY: _y, readingLink, ...state } = history.state;
+  if (readingLink) {
+    // The same File can appear in more than one reply. Never focus a different
+    // destination when an entry disappears or its position in the list changes.
+    let target: HTMLElement | undefined;
+    let distance = Infinity;
+    for (const link of document.links) {
+      if (link.href !== readingLink.href) continue;
+      const { top, bottom } = link.getBoundingClientRect();
+      if (bottom <= 0 || top >= innerHeight) continue;
+      const delta = Math.abs(top - readingLink.top);
+      if (delta < distance) {
+        distance = delta;
+        target = link;
+      }
+    }
+    target?.focus({ preventScroll: true });
+  }
   history.replaceState(state, "");
   return true;
 }

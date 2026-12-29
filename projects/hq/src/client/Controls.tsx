@@ -117,10 +117,12 @@ export function ErrorText({ message, retry }: { message?: string; retry?: () => 
 
 export function Dialog({
   title,
+  dismissOnOutside,
   children,
   close,
 }: {
   title: string;
+  dismissOnOutside?: boolean;
   children: ReactNode;
   close: () => void;
 }) {
@@ -128,12 +130,16 @@ export function Dialog({
   const id = useId();
   useLayoutEffect(() => {
     const dialog = ref.current;
-    dialog?.showModal();
-    return () => dialog?.close();
+    if (!dialog) return;
+    // Preserve an existing scrollbar's space without adding a strip to short pages.
+    if (innerWidth > document.documentElement.clientWidth) dialog.dataset.gutter = "";
+    dialog.showModal();
+    return () => dialog.close();
   }, []);
   return createPortal(
     <dialog
       className="panel"
+      closedby={dismissOnOutside ? "any" : "closerequest"}
       aria-labelledby={id}
       ref={ref}
       onCancel={(event) => {

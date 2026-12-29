@@ -18,7 +18,7 @@ document.addEventListener(
     const link = event.target instanceof Element ? event.target.closest("a") : null;
     if (!link || link.origin !== location.origin || link.target || event.metaKey || event.ctrlKey)
       return;
-    saveScroll();
+    saveScroll(event.detail === 0 ? link : undefined);
   },
   true,
 );

@@ -64,7 +64,7 @@ export function Versions({
   const { data, error, reload } = useLoad("history", { id: entry.id });
   const [version, select] = useState(entry.version - 1);
   return (
-    <Dialog title="编辑记录" close={close}>
+    <Dialog dismissOnOutside title="编辑记录" close={close}>
       <div className="stack">
         <ErrorText message={error} retry={reload} />
         {data && (
