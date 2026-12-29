@@ -459,8 +459,16 @@ button.primary:enabled:is(:active, [data-touch]) {
   pointer-events: none;
 }
 @media (prefers-reduced-motion: no-preference) {
+  ::view-transition-group(root),
+  ::view-transition-old(root),
+  ::view-transition-new(root),
   ::view-transition-group(hq-top),
-  ::view-transition-group(hq-rail) {
+  ::view-transition-old(hq-top),
+  ::view-transition-new(hq-top),
+  ::view-transition-group(hq-rail),
+  ::view-transition-old(hq-rail),
+  ::view-transition-new(hq-rail),
+  ::view-transition-group(hq-sheet) {
     animation-duration: 0ms;
   }
   ::view-transition-old(hq-sheet),
