@@ -1,5 +1,12 @@
 import type { Env } from "../cloudflare.config.ts";
-import { actorStmt, parseRows, readBatch, requireActor, requireThat } from "./database.ts";
+import {
+  actorStmt,
+  parseRows,
+  readBatch,
+  requireActor,
+  requireThat,
+  tagRevision,
+} from "./database.ts";
 import { matches } from "./recognition.ts";
 import type { Member } from "./records.ts";
 import { memberTx } from "./scope.ts";
@@ -24,7 +31,7 @@ export async function directory(
   token: string,
   { member, query = "" }: { member?: string; query?: string } = {},
 ) {
-  const { results } = await readBatch(env, (db, now) => [
+  const { results, revision } = await readBatch(env, (db, now) => [
     actorStmt(db, token, now),
     member
       ? db
@@ -34,7 +41,10 @@ export async function directory(
   ]);
   requireActor(results[0] as D1Result<{ data: string }>);
   const members = parseRows<Member>(results[1] as D1Result<{ data: string }>);
-  return (await people(members)).filter((m) => matches(m, query));
+  return tagRevision(
+    (await people(members)).filter((m) => matches(m, query)),
+    revision,
+  );
 }
 
 export async function editProfile(

@@ -3,12 +3,11 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react"
 import type { Prose } from "../content.ts";
 import { reference } from "../projections.ts";
 import type { Entry } from "../records.ts";
-import { Arrange } from "./Arrange.tsx";
 import { useAttachments } from "./Attachments.tsx";
 import { call, HttpError, useLoad, useTask } from "./api.ts";
 import { ReadContext } from "./Blocks.tsx";
 import { Confirm, ErrorText } from "./Controls.tsx";
-import { DraftPreview } from "./DraftPreview.tsx";
+import { Arrange, DraftPreview } from "./DraftViews.tsx";
 import { type Destination, text, useDraft } from "./draft.ts";
 import { blankParagraph, createEditor } from "./editor.ts";
 import { DraftTargets, Insert } from "./Insert.tsx";

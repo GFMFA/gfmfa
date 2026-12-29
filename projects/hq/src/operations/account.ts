@@ -4,8 +4,7 @@ import { type Change, transact } from "../database.ts";
 import { reconcile } from "../ledger.ts";
 import { endSessions, resetIdentity, resetSpaces, revokeIssued } from "../members.ts";
 import { opaque, same } from "../secrets.ts";
-import { gate, healthyLedger, seal } from "./control.ts";
-import { OperatorError } from "./error.ts";
+import { gate, healthyLedger, OperatorError, seal } from "./control.ts";
 
 type Request = { operator: string; member: string; email: string; verified: boolean };
 
@@ -13,7 +12,7 @@ async function eligible(tx: Change, input: Request) {
   const { operator, member, verified, email } = input;
   if (!verified || !operator || !email)
     throw new OperatorError("Verify the account holder over an independent trusted route first.");
-  const orgAdmins = await tx.list("member", "active=1 AND json_extract(data,'$.orgAdmin')");
+  const orgAdmins = await tx.list("member", "active=1 AND org_admin");
   if (orgAdmins.length !== 1 || orgAdmins[0].id !== member)
     throw new OperatorError("Use normal Org Admin recovery with an active peer.");
   if ((await tx.list("member", "email=?", email)).length)

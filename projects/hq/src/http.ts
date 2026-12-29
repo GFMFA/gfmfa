@@ -3,7 +3,7 @@ import type { Env } from "../cloudflare.config.ts";
 import { acknowledge, activity, unread, unreadWithRevision } from "./activity.ts";
 import { home, join, requestCode, verifyCode } from "./admission.ts";
 import { copy, copyPlan } from "./copy.ts";
-import { Refusal, requireThat } from "./database.ts";
+import { getRevision, Refusal, requireThat } from "./database.ts";
 import { directory, editProfile, roster } from "./directory.ts";
 import { drive, folder, links, organize } from "./drive.ts";
 import { changeEmail, finishRecovery, startChange, startRecovery } from "./email.ts";
@@ -308,15 +308,15 @@ async function attachScopeHeaders(
   headers: Headers,
 ) {
   let latest = scope;
-  const resultThrough =
-    result &&
-    typeof result === "object" &&
-    "through" in result &&
-    typeof result.through === "number"
-      ? result.through
-      : 0;
-  if (latest && resultThrough > latest.revision) {
-    latest = (await home(env, token).catch(() => undefined)) ?? latest;
+  const resultRev = getRevision(result);
+  if (latest && resultRev > latest.revision) {
+    try {
+      latest = await home(env, token);
+    } catch (error) {
+      if (error instanceof Refusal && (error.status === 401 || error.status === 503)) throw error;
+      // Fail closed: omit X-HQ-Scope so the client triggers a fresh home() check.
+      latest = undefined;
+    }
   }
   if (latest) {
     headers.set("X-HQ-Unread", String(latest.unread));
@@ -383,7 +383,13 @@ export async function endpoint(
     const checkScope = !!clientScope && !!token && NAV_READS.has(name);
     const [result, scope] = await Promise.all([
       op.run(env, token, input.data as never),
-      checkScope ? home(env, token).catch(() => undefined) : undefined,
+      checkScope
+        ? home(env, token).catch((error) => {
+            if (error instanceof Refusal && (error.status === 401 || error.status === 503))
+              throw error;
+            return undefined;
+          })
+        : undefined,
     ]);
     await attachScopeHeaders(env, token, name, clientScope, result, scope, headers);
     return finalizeResponse(name, result, headers);

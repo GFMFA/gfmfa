@@ -5,14 +5,13 @@ import { call, useLoad, useTask } from "./api.ts";
 import { Confirm, Dialog, ErrorText, Loading, MoreIcon, Popover, Switch } from "./Controls.tsx";
 import { Copy } from "./Copy.tsx";
 import { DriveUploads } from "./DriveUploads.tsx";
-import { Folders, Glyph } from "./Folders.tsx";
-import { Inspect } from "./Inspect.tsx";
+import { driveFile, Folders, Glyph, Thumb } from "./media.tsx";
+import { Inspect } from "./Page.tsx";
 import { NewPostDialog } from "./PostList.tsx";
 import { navigate, useLocation } from "./router.ts";
 import { restoreScroll } from "./session.ts";
 import type { Summary } from "./ui.tsx";
 import { fileSize, glideHandlers } from "./ui.tsx";
-import { driveFile, Thumb } from "./Viewer.tsx";
 import "./drive.css";
 
 const layouts = { list: "列表", grid: "网格" };

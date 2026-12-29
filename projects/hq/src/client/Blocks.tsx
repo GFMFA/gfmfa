@@ -6,10 +6,10 @@ import { attachment, pack, pictures, prose, reference, sourceParagraphs } from "
 import type { DriveItem, Entry } from "../records.ts";
 import { Popover } from "./Controls.tsx";
 import { Copy } from "./Copy.tsx";
-import { Glyph } from "./Folders.tsx";
+import { Glyph } from "./media.tsx";
+import { Viewer } from "./Page.tsx";
 import { historicalName } from "./Profiles.tsx";
 import { fileSize, type Summary } from "./ui.tsx";
-import { Viewer } from "./Viewer.tsx";
 import { Chip, Frame, Host } from "./Visuals.tsx";
 
 export const DraftLabels = createContext<Map<string, string> | null>(null);

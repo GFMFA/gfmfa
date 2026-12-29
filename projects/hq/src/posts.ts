@@ -8,19 +8,22 @@ import {
   readConsistent,
   requireActor,
   requireThat,
+  tagRevision,
 } from "./database.ts";
 import { resolveItems } from "./drive.ts";
 import { type Asset, assets, claimAttachments } from "./handles.ts";
 import { checksum } from "./ledger.ts";
 import { type Query, readPage } from "./page.ts";
-import { attachment as isAttachment, reference as isReference } from "./projections.ts";
+import { reference as isReference } from "./projections.ts";
 import type { DriveItem, Entry, Handle, Member, Post, Reaction, Space } from "./records.ts";
 import { access, canRead, memberTx, spaceTx, writable } from "./scope.ts";
 import { opaque } from "./secrets.ts";
 import {
   attribution,
+  computeEntryMeta,
   identify,
   labelReferencesBatch,
+  parseEntryMeta,
   type ReplyCardRow,
   replyCardsSql,
   staticSummary,
@@ -85,7 +88,11 @@ async function storeEntry(tx: Change, entry: Entry, plain: string) {
     "每条内容上限为 1 MB，请精简文字或拆分回复。",
     413,
   );
-  tx.put("entry", { ...entry, lead: firstLine(entry.blocks) });
+  tx.put("entry", {
+    ...entry,
+    lead: firstLine(entry.blocks),
+    meta: computeEntryMeta(entry.blocks),
+  });
 }
 
 export async function publish(env: Env, token: string, input: Submission) {
@@ -147,14 +154,14 @@ export async function publish(env: Env, token: string, input: Submission) {
 // Follow the opening's current blocks, never handles retained for edit history.
 function pickFirstPhoto(
   entryId: string | null,
+  rawMeta: string | null,
   rawBlocks: string | null,
   handlesById: Map<string, Handle>,
 ): Asset | undefined {
-  if (!entryId || !rawBlocks) return undefined;
-  const blocks = JSON.parse(rawBlocks) as Block[];
-  for (const block of blocks) {
-    if (!isAttachment(block)) continue;
-    const h = handlesById.get(block.data.handle);
+  if (!entryId || (!rawMeta && !rawBlocks)) return undefined;
+  const { attachments } = parseEntryMeta(rawMeta, rawBlocks, false);
+  for (const id of attachments) {
+    const h = handlesById.get(id);
     if (h && h.kind === "attachment" && h.owner === entryId && h.mime.startsWith("image/")) {
       return { id: h.id, name: h.name, mime: h.mime, bytes: h.bytes };
     }
@@ -172,13 +179,15 @@ export async function posts(
       r.actor(token),
       r.listStmt("space"),
       r.sql(
-        `SELECT p.id, json_extract(p.data,'$.created') AS created,
+        `SELECT p.id, p.created_at AS created,
          json_extract(p.data,'$.locked') AS locked, p.pinned AS pinned,
          p.published AS published,
-         coalesce(json_extract(e.data,'$.title'),'') AS title,
+         coalesce(e.title,'') AS title,
          coalesce(${staticSummary},'此内容不可用') AS summary,
          e.id AS entry,
-         CASE WHEN instr(e.data,'"attachment"')>0 THEN json_extract(e.data,'$.blocks') END AS attBlocks,
+         json_extract(e.data,'$.meta') AS meta,
+         CASE WHEN json_extract(e.data,'$.meta') IS NULL AND instr(e.data,'"attachment"')>0
+           THEN json_extract(e.data,'$.blocks') END AS attBlocks,
          ${attribution}
          FROM current p
          LEFT JOIN current e ON e.kind='entry' AND e.post=p.id AND e.seq_num=1 AND e.trashed=0
@@ -187,7 +196,7 @@ export async function posts(
         space,
       ),
       r.sql(
-        `SELECT post, count(*) AS n, max(published) AS activity, max(json_extract(data,'$.created')) AS latest
+        `SELECT post, count(*) AS n, max(published) AS activity, max(created_at) AS latest
          FROM current WHERE kind='entry' AND space=? AND trashed=0 AND seq_num>1
          GROUP BY post`,
         space,
@@ -212,6 +221,7 @@ export async function posts(
       title: string;
       summary: string;
       entry: string | null;
+      meta: string | null;
       attBlocks: string | null;
       author: string | null;
       authorActive: number | null;
@@ -228,7 +238,7 @@ export async function posts(
 
     await labelReferencesBatch(r, me, visibleSpaces, rawPosts, true);
 
-    return rawPosts
+    const list = rawPosts
       .map((row) => {
         const rep = replyMap.get(row.id);
         return {
@@ -243,7 +253,7 @@ export async function posts(
           authorAvatar: row.authorAvatar,
           replies: rep?.n ?? 0,
           lastReply: rep?.latest ?? null,
-          photo: pickFirstPhoto(row.entry, row.attBlocks, handlesById),
+          photo: pickFirstPhoto(row.entry, row.meta, row.attBlocks, handlesById),
           _sortActivity: order === "activity" ? (rep?.activity ?? row.published) : row.published,
         };
       })
@@ -254,6 +264,7 @@ export async function posts(
         return b._sortActivity - a._sortActivity;
       })
       .map(({ _sortActivity: _, ...item }) => item);
+    return tagRevision(list, r.revision);
   });
 }
 
@@ -272,7 +283,7 @@ export async function readPost(env: Env, token: string, query: Query) {
       r.getStmt("post", query.id),
       r.listStmt("space"),
       r.sql(
-        `SELECT id, seq_num AS seq, json_extract(data,'$.replyTo') AS replyTo,
+        `SELECT id, seq_num AS seq, reply_to AS replyTo,
          (kind='anchor' OR trashed=1) AS unavailable FROM current
          WHERE kind IN ('entry','anchor') AND post=? ORDER BY seq_num`,
         query.id,
@@ -293,10 +304,19 @@ export async function readPost(env: Env, token: string, query: Query) {
           query.id,
         ),
       );
-    } else if (needsNarrow) {
-      cardsIdx = wave1Stmts.length;
-      const q = replyCardsSql(query.id);
-      wave1Stmts.push(r.sql(q.sql, ...q.args));
+    } else {
+      prefetchIdx = wave1Stmts.length;
+      wave1Stmts.push(
+        r.sql(
+          "SELECT data FROM current WHERE kind='entry' AND post=? AND seq_num=1 AND trashed=0",
+          query.id,
+        ),
+      );
+      if (needsNarrow) {
+        cardsIdx = wave1Stmts.length;
+        const q = replyCardsSql(query.id);
+        wave1Stmts.push(r.sql(q.sql, ...q.args));
+      }
     }
 
     const wave1 = await r.batch(wave1Stmts);
@@ -579,10 +599,12 @@ export async function myPosts(env: Env, token: string) {
       r.actor(token),
       r.listStmt("space"),
       r.sql(
-        `SELECT p.id, json_extract(p.data,'$.created') AS created,
-         p.space AS space, json_extract(e.data,'$.title') AS title,
+        `SELECT p.id, p.created_at AS created,
+         p.space AS space, e.title AS title,
          ${staticSummary} AS summary, e.id AS entry,
-         CASE WHEN instr(e.data,'"attachment"')>0 THEN json_extract(e.data,'$.blocks') END AS attBlocks
+         json_extract(e.data,'$.meta') AS meta,
+         CASE WHEN json_extract(e.data,'$.meta') IS NULL AND instr(e.data,'"attachment"')>0
+           THEN json_extract(e.data,'$.blocks') END AS attBlocks
          FROM current s
          JOIN current m ON m.kind='member' AND m.id=s.member_ref
          JOIN current e ON e.kind='entry' AND e.author=m.id AND e.seq_num=1 AND e.trashed=0
@@ -604,11 +626,14 @@ export async function myPosts(env: Env, token: string) {
         title: string;
         summary: string;
         entry: string;
+        meta: string | null;
         attBlocks: string | null;
       }[]
     ).filter((row) => visibleSet.has(row.space));
 
-    const attEntryIds = rows.filter((row) => row.attBlocks).map((row) => row.entry);
+    const attEntryIds = rows
+      .filter((row) => row.attBlocks || row.meta?.includes('"attachments"'))
+      .map((row) => row.entry);
     const handlesById = new Map<string, Handle>();
     if (attEntryIds.length) {
       const [hRes] = await r.batch([
@@ -621,9 +646,10 @@ export async function myPosts(env: Env, token: string) {
         handlesById.set(h.id, h);
     }
     await labelReferencesBatch(r, me, [...visibleSet], rows, true);
-    return rows.map(({ entry, attBlocks, ...row }) => ({
+    const list = rows.map(({ entry, meta, attBlocks, ...row }) => ({
       ...row,
-      photo: pickFirstPhoto(entry, attBlocks, handlesById),
+      photo: pickFirstPhoto(entry, meta, attBlocks, handlesById),
     }));
+    return tagRevision(list, r.revision);
   });
 }

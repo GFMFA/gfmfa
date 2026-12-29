@@ -1,6 +1,8 @@
 import type { Env } from "../cloudflare.config.ts";
-import { OperatorError } from "./operations/error.ts";
 import { opaque } from "./secrets.ts";
+
+// Only messages prepared for the operator may appear on durable receipts.
+export class OperatorError extends Error {}
 
 export type Effect =
   | { kind: "erase-items"; subject: string; space: string; targets: string[] }

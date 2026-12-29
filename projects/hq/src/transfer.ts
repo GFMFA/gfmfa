@@ -274,7 +274,7 @@ async function outstanding(tx: Change, token: string, space: string) {
   await access(tx, me, space);
   return tx.list(
     "transfer",
-    `space=? AND member_ref=? AND json_extract(data,'$.handle') IS NULL AND sub_kind='file'`,
+    `space=? AND member_ref=? AND handle_ref IS NULL AND sub_kind='file'`,
     space,
     me.id,
   );

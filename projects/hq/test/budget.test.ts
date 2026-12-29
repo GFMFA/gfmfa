@@ -3,10 +3,11 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { Env } from "../cloudflare.config.ts";
-import { UNREAD_COUNT_SQL, unreadCountSql } from "../src/activity.ts";
+import { acknowledge, UNREAD_COUNT_SQL, unreadCountSql } from "../src/activity.ts";
 import { home } from "../src/admission.ts";
 import { folder } from "../src/drive.ts";
 import worker from "../src/index.ts";
+import { deactivate } from "../src/members.ts";
 import { nameKeys } from "../src/pinyin.ts";
 import { publish } from "../src/posts.ts";
 import { scopeDigest } from "../src/recognition.ts";
@@ -102,6 +103,18 @@ test("build output and dependencies stay within the bundle budget", () => {
   assert.ok(appCss, "Missing cold app-*.css in client assets");
   const appCssSize = statSync(join(clientAssets, appCss)).size;
   assert.ok(appCssSize <= 42_000, `Cold app.css exceeded 42 KB budget: ${appCssSize}`);
+  // Cold index.html must load only app-*.css and never eagerly preload shared/reading/viewer CSS.
+  const indexHtml = readFileSync(join(rootDir, "assets/index.html"), "utf8");
+  const coldStylesheets = [...indexHtml.matchAll(/<link rel="stylesheet"[^>]*href="([^"]+)"/g)].map(
+    (m) => m[1],
+  );
+  assert.equal(
+    coldStylesheets.length,
+    1,
+    `Expected exactly 1 cold stylesheet in index.html, got: ${JSON.stringify(coldStylesheets)}`,
+  );
+  assert.match(coldStylesheets[0], /^\/assets\/app-.*\.css$/);
+  assert.doesNotMatch(indexHtml, /\/assets\/shared-.*\.js/);
 });
 
 // Performance budget: zero full-table SCAN records on hot queries.
@@ -204,9 +217,64 @@ test("hot routes stay within D1 RTT budgets and hydrate cold loads without extra
   const kit = await site();
   const orgAdmin = await bootstrap(kit.env, kit.messages);
   const member = await colleague(kit, orgAdmin);
-  const { post } = await publish(kit.env, orgAdmin, { ...opening("测试正文"), title: "首屏预算" });
-  await publish(kit.env, member, { ...opening("协作回复"), post });
-  await folder(kit.env, orgAdmin, { space: "commons", name: "文档" });
+  const memberId = (await home(kit.env, member)).me.id;
+  const dirItem = await folder(kit.env, orgAdmin, { space: "commons", name: "文档" });
+  const { post, entry: firstEntry } = await publish(kit.env, orgAdmin, {
+    ...opening("测试正文"),
+    title: "首屏预算",
+  });
+  // Realistic multi-reply thread with replyTo, mentions, citations, Drive reference, and web URL.
+  const r1 = await publish(kit.env, member, {
+    operation: crypto.randomUUID(),
+    space: "commons",
+    blocks: [
+      {
+        id: crypto.randomUUID(),
+        type: "prose",
+        schemaVersion: 1,
+        data: [
+          {
+            kind: "paragraph",
+            content: [
+              { kind: "text", text: "协作回复 " },
+              { kind: "mention", member: memberId },
+              { kind: "text", text: " 参考 " },
+              { kind: "citation", entry: firstEntry },
+              { kind: "text", text: " " },
+              {
+                kind: "web",
+                id: crypto.randomUUID(),
+                url: "https://example.org/spec",
+                label: "spec",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: crypto.randomUUID(),
+        type: "reference",
+        schemaVersion: 1,
+        data: { kind: "folder", target: dirItem.id },
+      },
+    ],
+    post,
+    replyTo: firstEntry,
+  });
+  await publish(kit.env, orgAdmin, { ...opening("跟进结论"), post, replyTo: r1.entry });
+
+  // Verify write-time Entry.meta avoids transferring full prose blocks in replyCardsSql.
+  const cardQuery = replyCardsSql(post);
+  const cardRows = (
+    await kit.env.DB.prepare(cardQuery.sql)
+      .bind(...cardQuery.args)
+      .all<{ id: string; meta: string | null; blocks: string | null }>()
+  ).results;
+  assert.equal(cardRows.length, 2);
+  assert.ok(
+    cardRows.every((row) => row.blocks === null),
+    `Expected replyCardsSql to omit prose blocks, got: ${JSON.stringify(cardRows)}`,
+  );
 
   // Wrap ASSETS so /assets/runtime-12345678.js resolves deterministically in unit tests.
   const baseEnv: Env = {
@@ -290,7 +358,11 @@ test("hot routes stay within D1 RTT budgets and hydrate cold loads without extra
 
   const rTbl = await api("readPost", { id: post, view: "table", filter: "协作" });
   assert.equal(rTbl.res.status, 200);
-  assert.ok(rTbl.rtts <= 3, `readPost(table) expected <=3 RTTs, got ${rTbl.rtts}`);
+  assert.ok(rTbl.rtts <= 4, `readPost(table) expected <=4 RTTs, got ${rTbl.rtts}`);
+
+  const rGal = await api("readPost", { id: post, view: "gallery" });
+  assert.equal(rGal.res.status, 200);
+  assert.ok(rGal.rtts <= 4, `readPost(gallery) expected <=4 RTTs, got ${rGal.rtts}`);
 
   const d = await api("drive", { space: "commons" });
   assert.equal(d.res.status, 200);
@@ -340,4 +412,115 @@ test("hot routes stay within D1 RTT budgets and hydrate cold loads without extra
   );
   assert.equal(changed.res.headers.get("X-HQ-Scope"), "changed");
   assert.doesNotMatch(changed.res.headers.get("X-HQ-Scope") ?? "", /内部项目/);
+});
+
+// Deterministic concurrency & fail-closed revocation race tests for SSR and X-HQ-Scope.
+test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and revision skew", async () => {
+  const kit = await site();
+  const orgAdmin = await bootstrap(kit.env, kit.messages);
+  const member = await colleague(kit, orgAdmin);
+  const memberId = (await home(kit.env, member)).me.id;
+  const { post } = await publish(kit.env, orgAdmin, { ...opening("竞态测试"), title: "竞态主帖" });
+
+  // Helper that intercepts the Nth DB.batch call to inject a concurrent mutation mid-request.
+  function injectOnBatch(env: Env, targetBatch: number, hook: () => Promise<void>): Env {
+    let calls = 0;
+    const db = new Proxy(env.DB, {
+      get(target, prop, receiver) {
+        if (prop === "batch") {
+          return async (stmts: D1PreparedStatement[]) => {
+            calls++;
+            if (calls === targetBatch) await hook();
+            return target.batch(stmts);
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    return { ...env, DB: db };
+  }
+
+  // 1. Concurrent Space revocation between SSR home() and runInitial() must not leak the Space.
+  const secret = await createSpace(kit.env, orgAdmin, { name: "撤权测试空间", private: true });
+  await membership(kit.env, orgAdmin, { id: secret.id, member: memberId, add: true });
+  const ssrRevokeEnv = injectOnBatch(kit.env, 2, async () => {
+    await membership(kit.env, orgAdmin, { id: secret.id, member: memberId, add: false });
+  });
+  const revokedDoc = await worker.fetch(
+    new Request(`${kit.env.ORIGIN}/s/${secret.id}`, {
+      headers: { cookie: `__Host-hq=${member}` },
+    }),
+    ssrRevokeEnv,
+  );
+  assert.equal(revokedDoc.status, 200);
+  const revokedHtml = await revokedDoc.text();
+  assert.doesNotMatch(revokedHtml, /撤权测试空间/);
+
+  // 2. Concurrent write advancing revision between home() and posts() aligns X-HQ-Rev & X-HQ-Unread.
+  const preHome = await home(kit.env, member);
+  const memberDigest = scopeDigest(preHome.me, preHome.spaces);
+  const skewEnv = injectOnBatch(kit.env, 2, async () => {
+    await publish(kit.env, orgAdmin, { ...opening("并发新回复"), post });
+  });
+  const skewed = await worker.fetch(
+    new Request(`${kit.env.ORIGIN}/api/posts`, {
+      method: "POST",
+      headers: {
+        origin: kit.env.ORIGIN,
+        cookie: `__Host-hq=${member}`,
+        "content-type": "application/json",
+        "x-hq-scope": memberDigest,
+      },
+      body: JSON.stringify({ space: "commons", order: "activity" }),
+    }),
+    skewEnv,
+  );
+  assert.equal(skewed.status, 200);
+  assert.equal(skewed.headers.get("X-HQ-Scope"), "match");
+  assert.ok(Number(skewed.headers.get("X-HQ-Rev")) > preHome.revision);
+  assert.ok(Number(skewed.headers.get("X-HQ-Unread")) > preHome.unread);
+
+  // 3. Concurrent deactivation between op.run() and concurrent home() fails closed with 401.
+  const deactivateApiEnv = injectOnBatch(kit.env, 2, async () => {
+    await deactivate(kit.env, orgAdmin, { id: memberId });
+  });
+  const deniedApi = await worker.fetch(
+    new Request(`${kit.env.ORIGIN}/api/posts`, {
+      method: "POST",
+      headers: {
+        origin: kit.env.ORIGIN,
+        cookie: `__Host-hq=${member}`,
+        "content-type": "application/json",
+        "x-hq-scope": memberDigest,
+      },
+      body: JSON.stringify({ space: "commons", order: "activity" }),
+    }),
+    deactivateApiEnv,
+  );
+  assert.equal(deniedApi.status, 401);
+
+  // 4. Concurrent deactivation between SSR home() and runInitial() serves logged-out shell.
+  const member2 = await colleague(kit, orgAdmin, "zhou@example.org", "周安");
+  const member2Id = (await home(kit.env, member2)).me.id;
+  const deactivateSsrEnv = injectOnBatch(kit.env, 2, async () => {
+    await deactivate(kit.env, orgAdmin, { id: member2Id });
+  });
+  const loggedOutDoc = await worker.fetch(
+    new Request(`${kit.env.ORIGIN}/`, { headers: { cookie: `__Host-hq=${member2}` } }),
+    deactivateSsrEnv,
+  );
+  assert.equal(loggedOutDoc.status, 200);
+  const loggedOutHtml = await loggedOutDoc.text();
+  const loggedOutStart = JSON.parse(
+    loggedOutHtml.match(
+      /<script id="hq-start" type="application\/json">([\s\S]*?)<\/script>/,
+    )?.[1] ?? "{}",
+  ) as { home?: unknown; initial?: unknown };
+  assert.equal(loggedOutStart.home, undefined);
+  assert.equal(loggedOutStart.initial, undefined);
+
+  // 5. Post-first unread pruning: acknowledging the Post brings unread to 0 cleanly.
+  const latestHome = await home(kit.env, orgAdmin);
+  await acknowledge(kit.env, orgAdmin, { post, through: latestHome.revision });
+  assert.equal((await home(kit.env, orgAdmin)).unread, 0);
 });

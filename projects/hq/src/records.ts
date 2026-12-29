@@ -69,8 +69,15 @@ export interface Post {
   created: number;
 }
 
+export interface EntryMeta {
+  attachments?: string[];
+  links?: string[];
+  urls?: string[];
+}
+
 export interface Entry {
   lead?: Lead;
+  meta?: EntryMeta;
   quietThrough?: number;
   trashed?: boolean;
   unavailable?: boolean;

@@ -2,11 +2,10 @@ import { type ReactNode, useLayoutEffect, useState } from "react";
 import type { Calls } from "../http.ts";
 import { type Photo, pictures, reference, sources } from "../projections.ts";
 import type { DriveItem, Entry } from "../records.ts";
-import { Glyph } from "./Folders.tsx";
-import { Inspect } from "./Inspect.tsx";
+import { DriveLink, Glyph, type Sequence, Thumb } from "./media.tsx";
+import { Inspect, Viewer } from "./Page.tsx";
 import { Byline } from "./Profiles.tsx";
 import { stamp } from "./ui.tsx";
-import { DriveLink, type Sequence, Thumb, Viewer } from "./Viewer.tsx";
 import "./views.css";
 
 export function Chip({ item }: { item?: DriveItem }) {

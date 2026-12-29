@@ -11,9 +11,8 @@ import { invitations, invite } from "../src/invitations.ts";
 import { inspectLedger } from "../src/ledger.ts";
 import { deactivate, reactivate, setOrgAdmin } from "../src/members.ts";
 import { completeOperatorRecovery, startOperatorRecovery } from "../src/operations/account.ts";
-import { audit } from "../src/operations/audit.ts";
 import { snapshot, snapshots } from "../src/operations/backup.ts";
-import { pause, reopen } from "../src/operations/control.ts";
+import { audit, pause, reopen } from "../src/operations/control.ts";
 import { checkpoint, restoreSnapshot } from "../src/operations/recovery.ts";
 import { lock, publish } from "../src/posts.ts";
 import {

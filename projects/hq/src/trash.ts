@@ -195,7 +195,7 @@ export async function bin(env: Env, token: string, { space }: { space: string })
     const { results } = await tx
       .sql(
         `SELECT e.id, e.post, e.seq_num AS seq,
-    json_extract(e.data,'$.title') AS title,${staticSummary} AS summary, e.trashed AS hidden
+    e.title AS title,${staticSummary} AS summary, e.trashed AS hidden
     FROM current e WHERE e.kind='entry' AND (e.id IN (SELECT value FROM json_each(?)) OR
       (e.seq_num=1 AND e.post IN (SELECT value FROM json_each(?))
       AND e.trashed=0))`,
@@ -292,7 +292,7 @@ export async function scrub(tx: Change, plan: Erasure) {
   const targets = JSON.stringify(plan.targets);
   const anchors = await tx
     .sql(
-      `SELECT id, seq_num AS seq, json_extract(data,'$.replyTo') AS replyTo
+      `SELECT id, seq_num AS seq, reply_to AS replyTo
   FROM current WHERE kind='entry' AND id IN (SELECT value FROM json_each(?))`,
       targets,
     )
@@ -338,7 +338,7 @@ export async function erase(env: Env, token: string, input: Permanent) {
     if (whole && !manages) {
       const moderated = await tx
         .sql(
-          "SELECT 1 FROM current WHERE kind='trash' AND post=? AND json_extract(data,'$.steward') AND expires>? LIMIT 1",
+          "SELECT 1 FROM current WHERE kind='trash' AND post=? AND steward_flag AND expires>? LIMIT 1",
           post.id,
           tx.now,
         )
@@ -438,7 +438,7 @@ async function treeAuthority(tx: Change, me: Member, root: DriveItem) {
   if (!governs) {
     const priority = await tx.list(
       "recycled",
-      "id IN (SELECT value FROM json_each(?)) AND json_extract(data,'$.steward')",
+      "id IN (SELECT value FROM json_each(?)) AND steward_flag",
       JSON.stringify(tree.map((item) => item.id)),
     );
     requireThat(

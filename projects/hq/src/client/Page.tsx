@@ -68,7 +68,32 @@ export function Page<Props extends object>({
   );
 }
 
-const writing = onDemand(() => import("./Composer.tsx"), "editor", "编辑器");
-export function Composer(props: Parameters<typeof import("./Composer.tsx").default>[0]) {
-  return <Page source={writing} params={props} />;
+// Keep Viewer.tsx + viewer.css out of cold/reading bundles until a Member opens a preview.
+type ViewerModule = typeof import("./Viewer.tsx");
+let viewerMod: ViewerModule | undefined;
+
+function useViewerModule() {
+  const [mod, setMod] = useState<ViewerModule | undefined>(() => viewerMod);
+  useEffect(() => {
+    if (viewerMod) return;
+    let live = true;
+    import("./Viewer.tsx").then((m) => {
+      viewerMod = m;
+      if (live) setMod(m);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return mod;
+}
+
+export function Viewer(props: Parameters<ViewerModule["Viewer"]>[0]) {
+  const mod = useViewerModule();
+  return mod ? <mod.Viewer {...props} /> : null;
+}
+
+export function Inspect(props: Parameters<ViewerModule["Inspect"]>[0]) {
+  const mod = useViewerModule();
+  return mod ? <mod.Inspect {...props} /> : null;
 }

@@ -25,6 +25,21 @@ export type Kind = keyof Records;
 export type Value = string | number | null;
 type DB = Env["DB"];
 
+const READ_REV = Symbol("readRev");
+
+export function tagRevision<T extends object>(value: T, revision: number): T {
+  Object.defineProperty(value, READ_REV, { value: revision, enumerable: false });
+  return value;
+}
+
+export function getRevision(value: unknown): number {
+  if (!value || typeof value !== "object") return 0;
+  const sym = (value as Record<symbol, unknown>)[READ_REV];
+  if (typeof sym === "number") return sym;
+  if ("through" in value && typeof value.through === "number") return value.through;
+  return 0;
+}
+
 export interface GateRow {
   epoch: number;
   closed: number;

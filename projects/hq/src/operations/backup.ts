@@ -3,8 +3,7 @@ import { transact } from "../database.ts";
 import { checksum, type Head, inspectLedger } from "../ledger.ts";
 import type { Records } from "../records.ts";
 import { opaque } from "../secrets.ts";
-import { OperatorError } from "./error.ts";
-import { query, type Readable } from "./query.ts";
+import { OperatorError, query, type Readable } from "./control.ts";
 
 export type Group = "identity" | "binary" | "audit" | "content";
 export interface Part {

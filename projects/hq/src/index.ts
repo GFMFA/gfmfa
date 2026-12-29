@@ -3,7 +3,7 @@ import type { Env } from "../cloudflare.config.ts";
 import { activity } from "./activity.ts";
 import { home, invitationState, sendDue } from "./admission.ts";
 import { collect } from "./collection.ts";
-import { Refusal, transact } from "./database.ts";
+import { getRevision, Refusal, transact } from "./database.ts";
 import { directory } from "./directory.ts";
 import { drive } from "./drive.ts";
 import { endpoint } from "./http.ts";
@@ -110,7 +110,9 @@ async function runInitial(env: Env, token: string, url: URL) {
     }
     return { name: plan.name, key: JSON.stringify(plan.input), data };
   } catch (error) {
-    if (error instanceof Refusal && [401, 403, 404].includes(error.status)) return undefined;
+    // Propagate 401/503 fail-closed; signal 403/404 so home() re-verifies Space access.
+    if (error instanceof Refusal && (error.status === 403 || error.status === 404))
+      return { denied: true as const };
     throw error;
   }
 }
@@ -141,18 +143,13 @@ async function hydrateSession(request: Request, env: Env, start: Start, id?: str
       home(env, token, { descriptions: url.pathname === "/spaces" }),
       !id && request.method === "GET" ? runInitial(env, token, url) : undefined,
     ]);
-    const initialThrough =
-      initial?.data &&
-      typeof initial.data === "object" &&
-      "through" in initial.data &&
-      typeof initial.data.through === "number"
-        ? initial.data.through
-        : 0;
+    const denied = !!initial && "denied" in initial;
+    const initialRev = initial && !denied ? getRevision(initial.data) : 0;
     start.home =
-      initialThrough > loadedHome.revision
+      denied || initialRev > loadedHome.revision
         ? await home(env, token, { descriptions: url.pathname === "/spaces" })
         : loadedHome;
-    if (initial) start.initial = initial;
+    if (initial && !denied) start.initial = initial;
   } catch (error) {
     if (error instanceof Refusal && error.status === 503) return unavailable(request.method);
     if (!(error instanceof Refusal && error.status === 401)) throw error;

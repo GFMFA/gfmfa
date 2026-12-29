@@ -14,7 +14,7 @@ export default defineConfig({
               groups: [
                 {
                   name: "runtime",
-                  test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]|preload-helper|[\\/](api|session|recognition)\.ts$|[\\/](ui|media)\.tsx$/,
+                  test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]|preload-helper|[\\/](api|session|recognition|router|upload)\.ts$|[\\/](ui|media|Controls|Profiles|Page|PostList)\.tsx$/,
                   priority: 10,
                 },
                 {

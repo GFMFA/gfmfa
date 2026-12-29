@@ -31,7 +31,7 @@ async function available(tx: Change, name: string, restricted: boolean, except =
   if (restricted) return;
   const taken = await tx.list(
     "space",
-    "id!=? AND json_extract(data,'$.archived') IS NULL AND NOT json_extract(data,'$.private') AND item_name=?",
+    "id!=? AND archived IS NULL AND NOT is_private AND item_name=?",
     except,
     name,
   );

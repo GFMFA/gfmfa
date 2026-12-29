@@ -11,8 +11,7 @@ import {
   type Snapshot,
   verifyCounts,
 } from "./backup.ts";
-import { closed, gate, healthyLedger, pause, seal } from "./control.ts";
-import { OperatorError } from "./error.ts";
+import { closed, gate, healthyLedger, OperatorError, pause, seal } from "./control.ts";
 import { replay } from "./replay.ts";
 
 interface Boundary {
@@ -114,7 +113,7 @@ async function verifyIdentity(env: Env) {
     env,
     async (tx) => {
       const commons = await tx.get("space", "commons");
-      const orgAdmins = await tx.list("member", "json_extract(data,'$.orgAdmin') AND active=1");
+      const orgAdmins = await tx.list("member", "org_admin AND active=1");
       if (!commons?.commons || !orgAdmins.length)
         throw new OperatorError(
           "Missing bootstrap seal or active Org Admin. Recover the original evidence.",

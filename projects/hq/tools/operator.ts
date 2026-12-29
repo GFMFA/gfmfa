@@ -1,8 +1,6 @@
 import { z } from "zod";
-import { audit } from "../src/operations/audit.ts";
 import { snapshots } from "../src/operations/backup.ts";
-import { pause } from "../src/operations/control.ts";
-import type { Query } from "../src/operations/query.ts";
+import { audit, pause, type Query } from "../src/operations/control.ts";
 
 export type { Query };
 

@@ -4,11 +4,16 @@ import type { DriveItem } from "../records.ts";
 import { useLoad } from "./api.ts";
 import { Dialog, ErrorText, Loading } from "./Controls.tsx";
 import { Thumb } from "./media.tsx";
-import { Composer } from "./Page.tsx";
+import { onDemand, Page } from "./Page.tsx";
 import { Avatar, historicalName } from "./Profiles.tsx";
 import { navigate } from "./router.ts";
 import { useReturnScroll } from "./session.ts";
 import { glideHandlers, type Summary, spacePath, stamp } from "./ui.tsx";
+
+const writing = onDemand(() => import("./Composer.tsx"), "editor", "编辑器");
+export function Composer(props: Parameters<typeof import("./Composer.tsx").default>[0]) {
+  return <Page source={writing} params={props} />;
+}
 
 export function NewPostDialog({
   space,

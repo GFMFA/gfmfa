@@ -14,7 +14,7 @@ const free = `NOT EXISTS (
  SELECT 1 FROM current h WHERE h.kind='handle' AND h.physical=current.id
 ) AND NOT EXISTS (
  SELECT 1 FROM current l WHERE l.kind='transfer' AND l.physical=current.id
- AND json_extract(l.data,'$.handle') IS NULL AND l.expires>?
+ AND l.handle_ref IS NULL AND l.expires>?
 )`;
 
 async function acquire(env: Env, time: number) {

@@ -9,6 +9,7 @@ import {
   readConsistent,
   requireActor,
   requireThat,
+  tagRevision,
 } from "./database.ts";
 import type { DriveItem, Member, Post, Space } from "./records.ts";
 import { access, canRead, memberTx, spaceTx, summary, writable } from "./scope.ts";
@@ -143,7 +144,7 @@ const CHILDREN_SQL = `SELECT data FROM current WHERE kind='item'
 export async function drive(env: Env, token: string, input: Path & { item?: string }) {
   const itemId = input.item;
   if (!itemId) {
-    const { results } = await readBatch(env, (db, now) => [
+    const { results, revision } = await readBatch(env, (db, now) => [
       actorStmt(db, token, now),
       db.prepare("SELECT data FROM current WHERE kind='space' AND id=?").bind(input.space),
       ...(input.parent ? [db.prepare(ANCESTORS_SQL).bind(input.parent)] : []),
@@ -156,7 +157,7 @@ export async function drive(env: Env, token: string, input: Path & { item?: stri
       ? buildPath(results[2].results as { data: string }[], input.space, input.parent)
       : [];
     const items = parseRows<DriveItem>(results[input.parent ? 3 : 2] as D1Result<{ data: string }>);
-    return { path, items };
+    return tagRevision({ path, items }, revision);
   }
   return readConsistent(env, async (r) => {
     const [actorRes, spaceRes, itemRes] = await r.batch([
@@ -181,7 +182,7 @@ export async function drive(env: Env, token: string, input: Path & { item?: stri
       ? buildPath(wave2[0].results as { data: string }[], input.space, parent)
       : [];
     const items = parseRows<DriveItem>(wave2[parent ? 1 : 0] as D1Result<{ data: string }>);
-    return { path, items };
+    return tagRevision({ path, items }, r.revision);
   });
 }
 

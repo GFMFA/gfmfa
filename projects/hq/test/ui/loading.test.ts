@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Page } from "playwright";
+import worker from "../../src/index.ts";
 import { publish } from "../../src/posts.ts";
 import { createSpace } from "../../src/spaces.ts";
 import { opening } from "../post-data.ts";
-import { bootstrap } from "../site.ts";
+import { bootstrap, colleague } from "../site.ts";
 import { capture, session, visit } from "./browser.ts";
 
 // #107: a failed attempt to open a cold composer must not strand the Member.
@@ -346,4 +347,86 @@ test("the pending Drive follows a phone user's switch between list and grid", as
   }
   await page.getByRole("button", { name: "上传文件" }).waitFor();
   assert.equal(await pending.count(), 0);
+});
+
+// Reloading a filtered Table view must discard unused default SSR hydration and never replay it.
+test("reloading a filtered Table view discards default SSR hydration", async (t) => {
+  const { page, env, messages } = await visit(t);
+  const owner = await bootstrap(env, messages);
+  const { post } = await publish(env, owner, { ...opening("过滤基线"), title: "表格重载" });
+  await publish(env, owner, { ...opening("包含暗号苹果"), post });
+  await publish(env, owner, { ...opening("另一条香蕉"), post });
+  await session(page, env.ORIGIN, owner);
+  await page.goto(`${env.ORIGIN}/?post=${post}&view=table`);
+  const filterBox = page.getByRole("searchbox", { name: "筛选本帖回复" });
+  await filterBox.waitFor();
+  await filterBox.fill("苹果");
+  await page.getByText("1 条回复", { exact: true }).waitFor();
+  await page.getByText("包含暗号苹果").waitFor();
+  assert.equal(await page.getByText("另一条香蕉").count(), 0);
+
+  // Publish a third reply before reload, then reload with the persisted Table filter.
+  await publish(env, owner, { ...opening("新增柑橘"), post });
+  await page.reload();
+  await page.getByText("1 条回复", { exact: true }).waitFor();
+  await page.getByText("包含暗号苹果").waitFor();
+  assert.equal(await page.getByText("另一条香蕉").count(), 0);
+
+  // Clearing the filter must fetch live rows (including 新增柑橘), not replay stale SSR hydration.
+  await page.getByRole("searchbox", { name: "筛选本帖回复" }).fill("");
+  await page.getByText("新增柑橘").waitFor();
+});
+
+// An out-of-order older X-HQ-Rev response must never regress the unread badge after acknowledge.
+test("a delayed response with an older X-HQ-Rev cannot regress the unread badge", async (t) => {
+  const { page, env, messages } = await visit(t);
+  const owner = await bootstrap(env, messages);
+  const member = await colleague({ env, messages }, owner);
+  await publish(env, member, { ...opening("未读测试"), title: "徽章单调性" });
+  await session(page, env.ORIGIN, owner);
+  await page.goto(env.ORIGIN);
+  const attention = page.getByRole("link", { name: /动态/ });
+  await attention.waitFor();
+  assert.match((await attention.getAttribute("aria-label")) ?? "", /1 条未读/);
+
+  // Intercept a background /api/posts call, capture its real worker response (rev R, unread=1),
+  // hold delivery until after opening & acknowledging the Post (rev R+1, unread=0),
+  // then release the older response and confirm the badge stays at 0.
+  const holdPosts = Promise.withResolvers<void>();
+  let held = false;
+  await page.route("**/api/posts", async (route) => {
+    if (held) return route.continue();
+    held = true;
+    const req = route.request();
+    const res = await worker.fetch(
+      new Request(req.url(), {
+        method: req.method(),
+        headers: {
+          ...req.headers(),
+          cookie: `__Host-hq=${owner}`,
+          origin: env.ORIGIN,
+        },
+        body: req.postData() ?? undefined,
+      }),
+      env,
+    );
+    const body = Buffer.from(await res.arrayBuffer());
+    const headers = Object.fromEntries(res.headers.entries());
+    await holdPosts.promise;
+    await route.fulfill({ status: res.status, headers, body });
+  });
+
+  // Trigger a /api/posts call via sort toggle while unread=1, then open the Post to acknowledge it.
+  await page.getByRole("button", { name: "帖子排列" }).click();
+  await page.getByRole("button", { name: "最新发布" }).click();
+  await page.getByRole("link", { name: /徽章单调性/ }).click();
+  await page.getByRole("heading", { name: "徽章单调性" }).waitFor();
+  await page.waitForFunction(
+    () => document.querySelector("a.attention")?.getAttribute("aria-label") === "动态",
+  );
+
+  // Release the stale /api/posts response carrying X-HQ-Unread: 1 and an older X-HQ-Rev.
+  holdPosts.resolve();
+  await page.waitForTimeout(150);
+  assert.equal(await attention.getAttribute("aria-label"), "动态");
 });

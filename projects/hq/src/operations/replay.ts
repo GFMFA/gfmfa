@@ -4,7 +4,7 @@ import { type Effect, erasesContent } from "../ledger.ts";
 import { resetIdentity } from "../members.ts";
 import { scrubSpace } from "../scope.ts";
 import { scrub, scrubItems } from "../trash.ts";
-import { OperatorError } from "./error.ts";
+import { OperatorError } from "./control.ts";
 
 async function clearScopes(tx: Change, id: string) {
   for (const space of await tx.list("space")) {

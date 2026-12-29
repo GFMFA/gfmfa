@@ -1,9 +1,32 @@
 import type { Env } from "../../cloudflare.config.ts";
 import { transact } from "../database.ts";
-import { inspectLedger, reconcile } from "../ledger.ts";
+import { inspectLedger, OperatorError, reconcile } from "../ledger.ts";
 import { deactivateBy } from "../members.ts";
-import { OperatorError } from "./error.ts";
-import { query, type Readable } from "./query.ts";
+import type { Audit } from "../records.ts";
+
+export { OperatorError };
+
+export type Query = (sql: string, params: string[]) => Promise<Record<string, unknown>[]>;
+export type Readable = Pick<Env, "DB"> | Query;
+
+export async function query<T>(source: Readable, sql: string, params: string[]) {
+  if (typeof source === "function") return (await source(sql, params)) as T[];
+  return (
+    await source.DB.prepare(sql)
+      .bind(...params)
+      .all<T>()
+  ).results;
+}
+
+export async function audit(source: Readable, after = 0) {
+  const rows = await query<{ data: string }>(
+    source,
+    `SELECT data FROM records WHERE until IS NULL AND kind='audit' AND since>?
+ ORDER BY since,rowid`,
+    [String(after)],
+  );
+  return rows.map((row) => JSON.parse(row.data) as Audit);
+}
 
 export async function pause(source: Readable, { incident }: { incident: string }) {
   const [row] = await query<{ epoch: number }>(

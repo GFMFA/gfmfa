@@ -57,45 +57,44 @@ const descriptions = {
   "correct-name": "组织管理员修改了你的真实姓名，前往个人资料查看。",
 };
 
-// Shared CTE for unread count and inbox details. Uses CROSS JOIN +
-// entries_by_space_pub & attention_recipient indexes for zero table scans.
+// Shared CTE for unread count and inbox details. Prunes read/quiet Posts via
+// posts_by_space_activity before seeking unread Entries via entries_by_post_pub.
 const INBOX_CTE = `WITH me AS (
-  SELECT m.id, CAST(json_extract(m.data,'$.activation') AS INTEGER) AS act
+  SELECT m.id, m.activation_rev AS act
   FROM current s JOIN current m ON m.kind='member' AND m.id=s.member_ref
   WHERE s.kind='session' AND s.id=?1 AND s.expires>?2 AND m.active=1
 ),
 vis AS (
   SELECT sp.id,
-    max(me.act, coalesce(json_extract(sp.data,'$.quietThrough'),0),
+    max(me.act, sp.quiet_through,
         coalesce(json_extract(sp.data,'$.joined."' || me.id || '"'),0)) AS direct_floor,
     CASE
-      WHEN json_extract(sp.data,'$.commons') OR json_extract(sp.data,'$.private') THEN
-        max(me.act, coalesce(json_extract(sp.data,'$.quietThrough'),0),
+      WHEN json_extract(sp.data,'$.commons') OR sp.is_private THEN
+        max(me.act, sp.quiet_through,
             coalesce(json_extract(sp.data,'$.joined."' || me.id || '"'),0))
       WHEN json_extract(sp.data,'$.follows."' || me.id || '"') IS NOT NULL THEN
         max(json_extract(sp.data,'$.follows."' || me.id || '"'),
-            me.act, coalesce(json_extract(sp.data,'$.quietThrough'),0),
+            me.act, sp.quiet_through,
             coalesce(json_extract(sp.data,'$.joined."' || me.id || '"'),0))
       ELSE NULL
     END AS ambient_floor
   FROM me JOIN current sp ON sp.kind='space'
-  WHERE json_extract(sp.data,'$.archived') IS NULL
-    AND (NOT json_extract(sp.data,'$.private')
+  WHERE sp.archived IS NULL
+    AND (NOT sp.is_private
          OR json_extract(sp.data,'$.joined."' || me.id || '"') IS NOT NULL)
 ),
 hits(entry_id) AS (
   SELECT e.id
-  FROM vis CROSS JOIN current e
-  JOIN current p ON p.kind='post' AND p.id=e.post
+  FROM vis
+  CROSS JOIN current p
   CROSS JOIN me
   LEFT JOIN current r ON r.kind='read' AND r.id=me.id || ':' || p.id
+  JOIN current e ON e.kind='entry' AND e.post=p.id AND e.trashed=0
+    AND e.published>max(p.quiet_through, coalesce(r.through_rev,0), vis.ambient_floor)
   WHERE vis.ambient_floor IS NOT NULL
-    AND e.kind='entry' AND e.space=vis.id AND e.published>vis.ambient_floor
-    AND e.author<>me.id AND e.trashed=0 AND p.trashed=0
-    AND e.published>max(coalesce(json_extract(p.data,'$.quietThrough'),0),
-                        coalesce(json_extract(e.data,'$.quietThrough'),0),
-                        coalesce(json_extract(r.data,'$.through'),0),
-                        vis.ambient_floor)
+    AND p.kind='post' AND p.space=vis.id AND p.trashed=0 AND p.activity>vis.ambient_floor
+    AND p.activity>max(p.quiet_through, coalesce(r.through_rev,0), vis.ambient_floor)
+    AND e.author<>me.id AND e.published>e.quiet_through
   UNION
   SELECT a.entry_ref AS entry_id
   FROM me JOIN current a ON a.kind='alert' AND a.recipient=me.id AND a.since>me.act
@@ -104,10 +103,7 @@ hits(entry_id) AS (
   JOIN current p ON p.kind='post' AND p.id=e.post
   LEFT JOIN current r ON r.kind='read' AND r.id=me.id || ':' || p.id
   WHERE e.author<>me.id AND e.trashed=0 AND p.trashed=0
-    AND a.since>max(coalesce(json_extract(p.data,'$.quietThrough'),0),
-                    coalesce(json_extract(e.data,'$.quietThrough'),0),
-                    coalesce(json_extract(r.data,'$.through'),0),
-                    vis.direct_floor)
+    AND a.since>max(p.quiet_through, e.quiet_through, coalesce(r.through_rev,0), vis.direct_floor)
 )`;
 
 export const UNREAD_COUNT_SQL = `${INBOX_CTE} SELECT count(*) AS n FROM hits`;
@@ -122,14 +118,14 @@ function inboxDetailsStmt(db: Env["DB"], token: string, now: number) {
       `${INBOX_CTE}
       SELECT e.id AS entry, p.id AS post, e.space AS space, e.seq_num AS seq,
         e.author AS writer,
-        json_extract(e.data,'$.created') AS at, e.published AS published,
-        coalesce(nullif(json_extract(e.data,'$.title'),''),${staticSummary}) AS summary,
+        e.created_at AS at, e.published AS published,
+        coalesce(nullif(e.title,''),${staticSummary}) AS summary,
         a.since AS revision, json_extract(a.data,'$.at') AS signalled,
-        CASE WHEN vis.ambient_floor IS NOT NULL AND e.published>max(coalesce(json_extract(p.data,'$.quietThrough'),0),
-          coalesce(json_extract(e.data,'$.quietThrough'),0),coalesce(json_extract(r.data,'$.through'),0),vis.ambient_floor)
+        CASE WHEN vis.ambient_floor IS NOT NULL AND e.published>max(p.quiet_through,
+          e.quiet_through,coalesce(r.through_rev,0),vis.ambient_floor)
           THEN 1 ELSE 0 END AS ambient,
-        CASE WHEN a.since>max(coalesce(json_extract(p.data,'$.quietThrough'),0),
-          coalesce(json_extract(e.data,'$.quietThrough'),0),coalesce(json_extract(r.data,'$.through'),0),vis.direct_floor)
+        CASE WHEN a.since>max(p.quiet_through,
+          e.quiet_through,coalesce(r.through_rev,0),vis.direct_floor)
           THEN 1 ELSE 0 END AS direct,
         ${attribution}
       FROM hits
@@ -197,7 +193,7 @@ async function loadActivitySupplement(
     wave2Stmts.push(
       r.sql(
         `SELECT id AS entry, post,
-         coalesce(nullif(json_extract(data,'$.title'),''),${staticSummary}) AS summary
+         coalesce(nullif(title,''),${staticSummary}) AS summary
          FROM current e WHERE kind='entry' AND seq_num=1
          AND post IN (SELECT value FROM json_each(?))
          AND trashed=0`,
@@ -253,7 +249,7 @@ export async function activity(env: Env, token: string) {
       r.sql(
         `SELECT n.data FROM current s
          JOIN current m ON m.kind='member' AND m.id=s.member_ref
-         JOIN current n ON n.kind='notice' AND n.recipient=m.id AND n.since>=CAST(json_extract(m.data,'$.activation') AS INTEGER)
+         JOIN current n ON n.kind='notice' AND n.recipient=m.id AND n.since>=m.activation_rev
          WHERE s.kind='session' AND s.id=? AND s.expires>? AND m.active=1
          ORDER BY n.since DESC`,
         token,

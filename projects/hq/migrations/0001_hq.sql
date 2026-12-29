@@ -34,6 +34,18 @@ CREATE TABLE records (
   sub_kind TEXT GENERATED ALWAYS AS (json_extract(data,'$.kind')) VIRTUAL,
   item_name TEXT GENERATED ALWAYS AS (json_extract(data,'$.name')) VIRTUAL,
   target_ref TEXT GENERATED ALWAYS AS (json_extract(data,'$.target')) VIRTUAL,
+  activity INTEGER GENERATED ALWAYS AS (json_extract(data,'$.activity')) VIRTUAL,
+  archived INTEGER GENERATED ALWAYS AS (json_extract(data,'$.archived')) VIRTUAL,
+  is_private INTEGER GENERATED ALWAYS AS (json_extract(data,'$.private')) VIRTUAL,
+  quiet_through INTEGER GENERATED ALWAYS AS (coalesce(json_extract(data,'$.quietThrough'),0)) VIRTUAL,
+  through_rev INTEGER GENERATED ALWAYS AS (coalesce(json_extract(data,'$.through'),0)) VIRTUAL,
+  created_at INTEGER GENERATED ALWAYS AS (json_extract(data,'$.created')) VIRTUAL,
+  title TEXT GENERATED ALWAYS AS (json_extract(data,'$.title')) VIRTUAL,
+  reply_to TEXT GENERATED ALWAYS AS (json_extract(data,'$.replyTo')) VIRTUAL,
+  org_admin INTEGER GENERATED ALWAYS AS (json_extract(data,'$.orgAdmin')) VIRTUAL,
+  steward_flag INTEGER GENERATED ALWAYS AS (json_extract(data,'$.steward')) VIRTUAL,
+  activation_rev INTEGER GENERATED ALWAYS AS (CAST(json_extract(data,'$.activation') AS INTEGER)) VIRTUAL,
+  handle_ref TEXT GENERATED ALWAYS AS (json_extract(data,'$.handle')) VIRTUAL,
   PRIMARY KEY (kind, id, since)
 );
 
@@ -47,8 +59,9 @@ CREATE VIEW current AS SELECT * FROM records WHERE until IS NULL;
 CREATE UNIQUE INDEX entry_number ON records(post, seq_num)
 WHERE kind='entry' AND until IS NULL;
 CREATE INDEX posts_by_space ON records(kind, space, trashed, pinned, published) WHERE until IS NULL;
+CREATE INDEX posts_by_space_activity ON records(kind, space, trashed, activity) WHERE until IS NULL;
 CREATE INDEX entries_by_post ON records(kind, post, seq_num) WHERE until IS NULL;
-CREATE INDEX entries_by_space_pub ON records(kind, space, published) WHERE until IS NULL;
+CREATE INDEX entries_by_post_pub ON records(kind, post, trashed, published) WHERE until IS NULL;
 CREATE INDEX entries_by_space_seq ON records(kind, space, trashed, seq_num) WHERE until IS NULL;
 CREATE INDEX attention_recipient ON records(kind, recipient, since) WHERE until IS NULL;
 CREATE INDEX reactions_by_post ON records(kind, post) WHERE until IS NULL;

@@ -2,7 +2,7 @@ import { useContext, useState } from "react";
 import type { Asset } from "../handles.ts";
 import { call, useLoad, useTask } from "./api.ts";
 import { Dialog, ErrorText } from "./Controls.tsx";
-import { Folders } from "./Folders.tsx";
+import { Folders } from "./media.tsx";
 import { type Summary, spacePath, VisibleSpaces } from "./ui.tsx";
 
 function Preview({

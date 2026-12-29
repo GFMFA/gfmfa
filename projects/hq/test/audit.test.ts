@@ -6,8 +6,7 @@ import worker from "../src/index.ts";
 import { invite, revoke } from "../src/invitations.ts";
 import { inspectLedger } from "../src/ledger.ts";
 import { setOrgAdmin } from "../src/members.ts";
-import { audit } from "../src/operations/audit.ts";
-import { pause } from "../src/operations/control.ts";
+import { audit, pause } from "../src/operations/control.ts";
 import { checkpoint } from "../src/operations/recovery.ts";
 import { pin, publish } from "../src/posts.ts";
 import {
