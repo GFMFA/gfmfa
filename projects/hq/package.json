@@ -1,0 +1,42 @@
+{
+  "name": "@gfmfa/hq",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "ops": "node tools/hq.ts",
+    "build": "cf build",
+    "typecheck": "tsc -p tsconfig.json",
+    "browser": "pnpm run build && node --test --test-concurrency=2 --test-timeout=90000 \"test/ui/*.test.ts\"",
+    "test": "node --test --test-concurrency=3 --test-timeout=60000 \"test/*.test.ts\""
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.0",
+    "@cloudflare/workers-types": "^5.20261223.1",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "cf": "^1.3.0",
+    "miniflare": "^5.20261217.1",
+    "playwright": "^1.66.1",
+    "selfsigned": "^5.5.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.0.0"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.5.1",
+    "marked": "^18.4.4",
+    "pdfjs-dist": "^6.5.438",
+    "pinyin-pro": "^3.29.5",
+    "prosemirror-commands": "^1.7.3",
+    "prosemirror-history": "^1.5.3",
+    "prosemirror-inputrules": "^1.7.0",
+    "prosemirror-keymap": "^1.2.3",
+    "prosemirror-model": "^1.26.0",
+    "prosemirror-state": "^1.4.4",
+    "prosemirror-view": "^1.46.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
+  }
+}

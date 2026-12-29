@@ -1,0 +1,152 @@
+.photos {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 14px;
+}
+.picture {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  padding: 0;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  position: relative;
+  background: var(--chip);
+  border: 1px solid light-dark(rgb(22 34 56 / 0.11), rgb(220 232 255 / 0.1));
+  border-radius: 2px;
+}
+.picture img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.photos figcaption {
+  font-size: 13px;
+  padding-top: 6px;
+  color: var(--secondary);
+}
+.photos .meta {
+  gap: 6px;
+}
+.host {
+  text-decoration: none;
+  font-size: 13px;
+}
+.chip {
+  font-size: 13px;
+  background: var(--chip);
+  border: 1px solid var(--edge);
+  color: var(--text);
+  padding: 4px 10px;
+  gap: 6px;
+  border-radius: 2px;
+  min-height: 30px;
+  text-decoration: none;
+  max-width: 100%;
+}
+.filter {
+  width: min(220px, 65%);
+  font-size: 13px;
+}
+.table-view {
+  font-size: 13px;
+}
+.view-row {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr) max-content;
+  gap: 6px;
+  border-bottom: 1px solid var(--rule);
+  align-items: start;
+}
+.view-row > div,
+.view-row > strong {
+  padding: 9px 6px;
+  min-width: 0;
+}
+.view-row .meta {
+  gap: 6px;
+}
+.view-row .picture {
+  width: 54px;
+  min-height: 38px;
+}
+.view-row > button {
+  margin-top: 4px;
+}
+.file-row button,
+.photos .row,
+.photos .row button {
+  font-size: 13px;
+}
+.view-row .row:not(:empty):nth-child(2),
+.view-row .row:not(:empty) + .row:not(:empty) {
+  margin-top: 6px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .host:hover,
+  .chip:hover {
+    text-decoration: underline;
+  }
+  .picture:enabled:hover {
+    border-color: var(--link);
+  }
+}
+@container (max-width: 580px) {
+  .view-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0;
+    padding-block: 8px;
+  }
+  .view-row > div {
+    padding: 4px 0;
+  }
+  .view-row > div:not(.meta) {
+    grid-area: 2 / 1 / auto / -1;
+  }
+  .view-row.muted {
+    display: none;
+  }
+  .photos .meta {
+    gap: 4px;
+  }
+  .photos figcaption > .row {
+    gap: 2px 4px;
+  }
+  .photos .meta + .host {
+    order: 1;
+  }
+  .photos .sequence,
+  .photos .time {
+    display: none;
+  }
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .view-row .picture {
+    min-height: 44px;
+  }
+  .chip,
+  .host {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
+.chips,
+.files {
+  margin-top: 12px;
+}
+.file-row {
+  gap: 8px;
+  padding-block: 4px;
+  font-size: 13px;
+}
+.photos .row .link {
+  padding-inline: 0;
+}
+.photos .grow {
+  flex: auto;
+}

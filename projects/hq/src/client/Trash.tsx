@@ -1,0 +1,90 @@
+import { useState } from "react";
+import type { Calls } from "../http.ts";
+import { call, useLoad, useTask } from "./api.ts";
+import { Confirm, ErrorText, Loading } from "./Controls.tsx";
+import type { Summary } from "./scope.ts";
+
+type Row = Calls["bin"]["output"][number];
+export default function Trash({ space }: { space: Summary }) {
+  const list = useLoad("bin", { space: space.id });
+  const [pending, set] = useState<Pick<Row, "id" | "at">>();
+  const chosen =
+    !space.archived &&
+    list.data?.find((row) => !row.restriction && row.id === pending?.id && row.at === pending.at);
+  const task = useTask();
+  return (
+    <section className="stack">
+      <div className="row">
+        <a href="?tab=manage">管理</a> / <h3>回收站</h3>
+      </div>
+      {space.archived && <p>空间已归档。取消归档后可恢复或永久删除内容。</p>}
+      {!list.data && !list.error && <Loading />}
+      <ErrorText message={list.error || task.error} retry={list.reload} />
+      {list.data?.map((row) => (
+        <div key={row.id} className="list-row row wrap">
+          <div className="grow">
+            <strong>{row.label}</strong>
+            <div>
+              <small>将于 {new Date(row.expires).toLocaleString("zh-CN")} 永久删除</small>
+            </div>
+            {row.restriction && <small>{row.restriction}</small>}
+          </div>
+          {!space.archived && !row.restriction && (
+            <>
+              <button
+                className="link"
+                type="button"
+                disabled={task.busy}
+                onClick={() =>
+                  task.run(async () => {
+                    await call("restore", { id: row.id });
+                    list.reload();
+                  })
+                }
+              >
+                恢复
+              </button>
+              <button type="button" onClick={() => set({ id: row.id, at: row.at })}>
+                永久删除
+              </button>
+            </>
+          )}
+        </div>
+      ))}
+      {list.data?.length === 0 && (
+        <div>
+          <span>回收站为空。</span> <a href="?tab=posts">返回帖子</a>
+        </div>
+      )}
+      {chosen && (
+        <Confirm
+          title="永久删除"
+          confirm="确认永久删除"
+          close={() => set(undefined)}
+          accept={async () => {
+            if (chosen.kind === "file" || chosen.kind === "folder")
+              await call("eraseItem", { id: chosen.id, fromTrash: true, confirm: true });
+            else
+              await call("erase", {
+                id: chosen.id,
+                kind: chosen.kind,
+                fromTrash: true,
+                confirm: true,
+              });
+            list.reload();
+          }}
+        >
+          <strong>{chosen.label}</strong>
+          <p className="error">
+            {chosen.kind === "post"
+              ? "整篇帖子和全部回复（包括已移入回收站的回复）"
+              : chosen.kind === "folder"
+                ? "文件夹及其全部内容（包括已移入回收站的项目）"
+                : "此内容及其历史版本"}
+            将永久删除，无法恢复。独立副本会保留。
+          </p>
+        </Confirm>
+      )}
+    </section>
+  );
+}

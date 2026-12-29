@@ -1,0 +1,64 @@
+dialog:has(.viewer) {
+  width: min(870px, calc(100% - 32px));
+  max-height: calc(100dvh - 24px);
+  padding: 14px;
+}
+dialog:has(.viewer) h2 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.viewer .original {
+  object-fit: contain;
+  display: block;
+  width: 100%;
+  height: min(68dvh, 630px);
+  border: 1px solid var(--line);
+  background: var(--chip);
+}
+.viewer > .row {
+  margin-top: 10px;
+  font-size: 13px;
+  gap: 8px;
+}
+.viewer-info {
+  display: contents;
+}
+.viewer-arrows {
+  gap: 6px;
+}
+@media (max-width: 767px), (pointer: coarse) {
+  dialog:has(.viewer) {
+    padding: 8px;
+    width: calc(100% - 16px);
+  }
+  .viewer-info {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    flex-basis: 100%;
+    height: 40px;
+    overflow: auto;
+  }
+  .viewer > .row {
+    column-gap: 6px;
+    justify-content: space-between;
+  }
+  .viewer-arrows .cap {
+    width: 44px;
+    font-size: 16px;
+  }
+  .viewer-info .time {
+    flex: none;
+  }
+  .viewer .original {
+    height: 56dvh;
+  }
+  .viewer a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}

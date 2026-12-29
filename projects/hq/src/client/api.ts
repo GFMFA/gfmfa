@@ -1,0 +1,90 @@
+import { useCallback, useEffect, useState } from "react";
+import type { Calls } from "../http.ts";
+
+export class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export async function call<K extends keyof Calls>(
+  name: K,
+  input: Calls[K]["input"],
+): Promise<Calls[K]["output"]> {
+  let response: Response;
+  try {
+    response = await fetch(`/api/${name}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+  } catch {
+    throw new Error("网络连接中断，请检查网络后重试。");
+  }
+  if (!response.headers.get("content-type")?.includes("application/json"))
+    throw new Error("服务暂时不可用，请稍后重试。");
+  if (response.status === 401) window.dispatchEvent(new Event("hq-session-ended"));
+  if (!response.ok)
+    throw new HttpError(response.status, (await response.json<{ error: string }>()).error);
+  if (["acknowledge", "follow", "trash", "erase", "archive", "leave"].includes(name))
+    window.dispatchEvent(new Event("hq-attention"));
+  return response.json<Calls[K]["output"]>();
+}
+
+export function useTask() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function run(task: () => Promise<unknown>) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await task();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { busy, error, run };
+}
+
+export function useLoad<K extends keyof Calls>(name: K, input: Calls[K]["input"]) {
+  const encoded = JSON.stringify(input);
+  const [loaded, setData] = useState<{ key: string; data: Calls[K]["output"] }>();
+  // Sort and filter changes keep the authorized reading in place. A different
+  // destination must never offer actions from the previous folder.
+  const data =
+    loaded?.key === encoded || name === "readPost" || name === "posts" ? loaded?.data : undefined;
+  const [error, setError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const reload = useCallback(() => setRefresh((v) => v + 1), []);
+  useEffect(() => {
+    if (!["drive", "directory", "roster", "activity", "bin"].includes(name)) return;
+    window.addEventListener("hq-refresh", reload);
+    return () => window.removeEventListener("hq-refresh", reload);
+  }, [name, reload]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh repeats the same request on a manual retry.
+  useEffect(() => {
+    let current = true;
+    call(name, JSON.parse(encoded)).then(
+      (result) => {
+        if (current) {
+          setData({ key: encoded, data: result });
+          setError("");
+        }
+      },
+      (e) => {
+        if (!current) return;
+        if (e instanceof HttpError && [401, 403, 404].includes(e.status)) setData(undefined);
+        setError(e.message);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [name, encoded, refresh]);
+  return { data, error, reload };
+}

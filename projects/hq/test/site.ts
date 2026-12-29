@@ -1,0 +1,165 @@
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join as path } from "node:path";
+import { after } from "node:test";
+import { Miniflare } from "miniflare";
+import type { Env } from "../cloudflare.config.ts";
+import { join, requestCode, verifyCode } from "../src/admission.ts";
+import { invite } from "../src/invitations.ts";
+
+let database = 0;
+const databases = Object.fromEntries(
+  Array.from({ length: 24 }, (_, i) => [
+    `DB${i}`,
+    { type: "d1" as const, id: crypto.randomUUID() },
+  ]),
+);
+const folder = mkdtempSync(path(tmpdir(), "hq-static-"));
+copyFileSync("index.html", path(folder, "index.html"));
+const buckets = Object.fromEntries(
+  Array.from({ length: 24 }, (_, i) => [
+    `VAULT${i}`,
+    { type: "r2" as const, name: crypto.randomUUID() },
+  ]),
+);
+function localRuntime(directory: string) {
+  return new Miniflare({
+    enableDevRegistry: false,
+    workers: [
+      {
+        config: {
+          name: "local",
+          compatibilityDate: "2026-12-17",
+          manifest: {
+            mainModule: "index.js",
+            modulesRoot: "/",
+            modules: { "index.js": { type: "esm", contents: "export default {}" } },
+          },
+          assets: {
+            directory,
+            htmlHandling: "none",
+            hasUserWorker: true,
+            runWorkerFirst: true,
+          },
+          env: { ...databases, ...buckets, ASSETS: { type: "assets" } },
+        },
+      },
+    ],
+  });
+}
+let runtime: Miniflare | undefined;
+after(async () => {
+  await runtime?.dispose();
+  rmSync(folder, { recursive: true, force: true });
+});
+
+export async function site(assets = folder) {
+  runtime ??= localRuntime(assets);
+  const messages: Parameters<Env["EMAIL"]["send"]>[0][] = [];
+  const service = await runtime.getBindings<
+    Pick<Env, "ASSETS"> & Record<`VAULT${number}`, Env["VAULT"]>
+  >();
+  const env: Env = {
+    ASSETS: service.ASSETS,
+    VAULT: service[`VAULT${database}`],
+    MAINTENANCE: "open",
+    MEDIA_ORIGIN: "https://media.hq.test",
+    ORIGIN: "https://hq.test",
+    DB: await runtime.getD1Database(`DB${database++}`),
+    OWNER: "first@example.org",
+    FROM: "hq@example.org",
+    GOOGLE_REFRESH_TOKEN: "grant-for-test",
+    GOOGLE_CLIENT_ID: "client",
+    GOOGLE_CLIENT_SECRET: "client-secret",
+    DRIVE_ROOT: "root-for-test",
+    MAX_BYTES: "1073741824",
+    KEY: crypto.randomUUID(),
+    ORG_SHORT_NAME: "样例",
+    // https://developers.cloudflare.com/email-service/api/send-emails/workers-api/
+    EMAIL: {
+      async send(mail: EmailMessageBuilder | EmailMessage) {
+        if (!("subject" in mail)) throw new Error("Expected structured mail");
+        messages.push(mail);
+        return { messageId: crypto.randomUUID() };
+      },
+    },
+  };
+  const sql = readFileSync(new URL("../migrations/0001_hq.sql", import.meta.url), "utf8");
+  await env.DB.batch(
+    sql
+      .split(";")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((s) => env.DB.prepare(s)),
+  );
+  return { env, messages };
+}
+
+export function codeFor(messages: Awaited<ReturnType<typeof site>>["messages"], email: string) {
+  const code = messages.findLast((m) => m.to === email)?.text?.match(/\b[0-9]{6}\b/u)?.[0];
+  if (!code) throw new Error("Missing verification code");
+  return code;
+}
+
+export async function bootstrap(env: Env, messages: EmailMessageBuilder[]) {
+  const email = env.OWNER;
+  await requestCode(env, { email });
+  const { proof } = await verifyCode(env, { email, code: codeFor(messages, email) });
+  if (!proof) throw new Error("New installation expected");
+  return (await join(env, { proof, realName: "李文" })).session;
+}
+
+export type Site = Awaited<ReturnType<typeof site>>;
+
+export async function colleague(
+  { env, messages }: Site,
+  admin: string,
+  email = "li@example.org",
+  realName = "李澄",
+) {
+  const { id: invitation } = await invite(env, admin);
+  await requestCode(env, { invitation, email });
+  const { proof } = await verifyCode(env, { invitation, email, code: codeFor(messages, email) });
+  if (!proof) throw new Error("Invitation expected");
+  return (await join(env, { proof, realName })).session;
+}
+
+// https://developers.cloudflare.com/r2/platform/limits/ and the Workers binding:
+// writes can reject under contention. No dependency on specific error text.
+export function noWrites(env: Env): Env {
+  const VAULT = new Proxy(env.VAULT, {
+    get(bucket, key) {
+      if (key === "put")
+        return async () => {
+          throw new Error("Rate limited");
+        };
+      const method = Reflect.get(bucket, key);
+      return typeof method === "function" ? method.bind(bucket) : method;
+    },
+  });
+  return { ...env, VAULT };
+}
+
+export async function login({ env, messages }: Site, email: string) {
+  await requestCode(env, { email });
+  const { session } = await verifyCode(env, { email, code: codeFor(messages, email) });
+  if (!session) throw new Error("Returning Member expected");
+  return session;
+}
+
+// #107 fault injection. Run real storage first. Never interpret SQL or fake rollback.
+export function afterBatch(env: Env, afterCommit: () => void): Env {
+  const DB = new Proxy(env.DB, {
+    get(db, key) {
+      if (key === "batch")
+        return async (statements: D1PreparedStatement[]) => {
+          const outcome = await db.batch(statements);
+          afterCommit();
+          return outcome;
+        };
+      const method = Reflect.get(db, key);
+      return typeof method === "function" ? method.bind(db) : method;
+    },
+  });
+  return { ...env, DB };
+}

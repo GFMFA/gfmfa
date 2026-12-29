@@ -1,0 +1,242 @@
+import { lazy, Suspense, useEffect, useState } from "react";
+import { call, useTask } from "./api.ts";
+import { Dialog, ErrorText, Popover, Switch } from "./Controls.tsx";
+import { NewPost, PostList } from "./PostList.tsx";
+import { type Summary, spacePath } from "./scope.ts";
+
+function Create({ close }: { close: () => void }) {
+  const task = useTask();
+  const [restricted, setRestricted] = useState(false);
+  return (
+    <Dialog title="创建空间" close={close}>
+      <form
+        className="stack"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const data = new FormData(event.currentTarget);
+          task.run(async () => {
+            const space = await call("createSpace", {
+              name: String(data.get("name")),
+              description: String(data.get("description")),
+              private: restricted,
+            });
+            location.assign(spacePath(space.id));
+          });
+        }}
+      >
+        <label>
+          空间名称
+          <input name="name" required maxLength={56} />
+        </label>
+        <label>
+          简介 <small>选填</small>
+          <textarea name="description" maxLength={280} rows={2} />
+        </label>
+        <fieldset>
+          <legend>可见范围</legend>
+          <div className="row">
+            <label className="choice">
+              <input
+                type="radio"
+                name="visibility"
+                checked={!restricted}
+                onChange={() => setRestricted(false)}
+              />
+              全员可见
+            </label>
+            <label className="choice">
+              <input
+                type="radio"
+                name="visibility"
+                checked={restricted}
+                onChange={() => setRestricted(true)}
+              />
+              私密
+            </label>
+          </div>
+          {restricted && (
+            <p className="muted">只有加入空间的成员可以查看。私密空间不能改为全员可见。</p>
+          )}
+        </fieldset>
+        <ErrorText message={task.error} />
+        <div className="row">
+          <button className="end" type="button" onClick={close}>
+            取消
+          </button>
+          <button type="submit" className="primary" disabled={task.busy}>
+            创建
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+type Update = (space: Summary) => void;
+
+export function Follow({ space, update }: { space: Summary; update: Update }) {
+  const task = useTask();
+  if (space.commons || space.private || space.archived) return null;
+  function follow() {
+    task.run(async () => {
+      const following = !space.following;
+      update({ ...space, following });
+      try {
+        await call("follow", { id: space.id, following });
+        update({ ...space, following });
+      } catch (error) {
+        const current = await call("home", {}).catch(() => undefined);
+        const latest = current?.spaces.find((row) => row.id === space.id);
+        update(latest ?? space);
+        if (latest?.following !== following) throw error;
+        window.dispatchEvent(new Event("hq-attention"));
+      } finally {
+        window.dispatchEvent(new Event("hq-space-change"));
+      }
+    });
+  }
+  return (
+    <div className="row wrap">
+      <button
+        type="button"
+        className="link"
+        aria-pressed={space.following}
+        disabled={task.busy}
+        onClick={follow}
+      >
+        {space.following ? "取消关注" : "关注"}
+      </button>
+      <ErrorText message={task.error} retry={follow} />
+    </div>
+  );
+}
+
+export function Spaces({ spaces, update }: { spaces: Summary[]; update: Update }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section className="stack">
+      <div className="row">
+        <h2>全部空间</h2>
+        <button className="primary end" type="button" onClick={() => setOpen(true)}>
+          创建空间
+        </button>
+      </div>
+      {[false, true].map((archive) => {
+        const group = spaces.filter((s) => !!s.archived === archive);
+        return group.length ? (
+          <div key={String(archive)}>
+            {archive && <h3>已归档</h3>}
+            {group.map((space) => (
+              <div className="list-row row" key={space.id}>
+                <a className="grow" href={spacePath(space.id)}>
+                  {space.name}
+                </a>
+                <Follow space={space} update={update} />
+                {space.private && <small>私密</small>}
+              </div>
+            ))}
+          </div>
+        ) : null;
+      })}
+      {open && <Create close={() => setOpen(false)} />}
+    </section>
+  );
+}
+
+const Drive = lazy(() => import("./Drive.tsx"));
+const Management = lazy(() => import("./Management.tsx"));
+const sorts = { activity: "最近活跃", created: "最新发布" };
+const modes = { posts: "帖子", drive: "网盘", manage: "管理" };
+function currentTab() {
+  const value = new URL(location.href).searchParams.get("tab");
+  return value === "manage" || value === "drive" ? value : "posts";
+}
+export function SpacePage({
+  space,
+  update,
+  me,
+  reader: Reader,
+}: {
+  space: Summary;
+  update: Update;
+  me: string;
+  reader?: typeof import("./Reader.tsx").default;
+}) {
+  const [tab, setTab] = useState<keyof typeof modes>(currentTab);
+  const [sort, setSort] = useState<keyof typeof sorts>(() =>
+    new URLSearchParams(location.search).get("sort") === "created" ? "created" : "activity",
+  );
+  function order(key: keyof typeof sorts) {
+    const url = new URL(location.href);
+    if (key === "activity") url.searchParams.delete("sort");
+    else url.searchParams.set("sort", key);
+    history.replaceState(history.state, "", url);
+    setSort(key);
+  }
+  useEffect(() => {
+    const back = () => setTab(currentTab());
+    window.addEventListener("popstate", back);
+    return () => window.removeEventListener("popstate", back);
+  }, []);
+  function select(next: keyof typeof modes) {
+    if (tab === next) return;
+    history.pushState(
+      null,
+      "",
+      spacePath(space.id) +
+        (next === "posts" ? (sort === "activity" ? "" : `?sort=${sort}`) : `?tab=${next}`),
+    );
+    setTab(next);
+  }
+  const post = new URL(location.href).searchParams.get("post");
+  if (post && Reader) return <Reader space={space} id={post} me={me} />;
+  return (
+    <section>
+      <div className="row wrap">
+        <h2>{space.name}</h2>
+        <small>{space.private ? "私密" : "全员可见"}</small>
+        {space.archived && <strong className="cap">已归档</strong>}
+        <Follow space={space} update={update} />
+        {tab === "posts" && !space.archived && <NewPost space={space} me={me} />}
+      </div>
+      <div className="tools row wrap">
+        <Switch name="空间" items={modes} active={tab} select={select} />
+        {tab === "posts" && (
+          <div className="end order">
+            <Popover label="帖子排列" caption={sorts[sort]}>
+              {(Object.keys(sorts) as (keyof typeof sorts)[]).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={key === sort}
+                  onClick={(e) => {
+                    e.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+                    order(key);
+                  }}
+                >
+                  {sorts[key]}
+                </button>
+              ))}
+            </Popover>
+          </div>
+        )}
+      </div>
+      {tab === "posts" && <PostList space={space} order={sort} />}
+      {tab === "drive" && (
+        <Suspense>
+          <Drive space={space} me={me} />
+        </Suspense>
+      )}
+      {tab === "manage" && (
+        <Suspense>
+          <Management
+            key={`${space.steward}:${space.archived}`}
+            space={space}
+            me={me}
+            update={update}
+          />
+        </Suspense>
+      )}
+    </section>
+  );
+}

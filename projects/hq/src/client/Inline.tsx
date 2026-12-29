@@ -1,0 +1,51 @@
+import { createContext, useContext } from "react";
+import type { Inline } from "../content.ts";
+import type { Calls } from "../http.ts";
+import { Popover } from "./Controls.tsx";
+
+export const ReadContext = createContext<
+  (Calls["readPost"]["output"] & { jump: (id: string) => void }) | null
+>(null);
+
+export function Token({ item }: { item: Extract<Inline, { kind: "citation" | "mention" }> }) {
+  const reading = useContext(ReadContext);
+  if (!reading) return "此内容不可用";
+  if (item.kind === "mention") {
+    const member = reading.bylines[item.member];
+    return member ? (
+      <span className="semantic">
+        @{member.name}
+        {!member.active && " 已停用"}
+      </span>
+    ) : (
+      "此内容不可用"
+    );
+  }
+  const entry = reading.targets[item.entry];
+  if (!entry) return "此内容不可用";
+  return (
+    <Popover
+      label={`帖内引用 #${entry.seq}`}
+      preview
+      className="semantic"
+      caption={`#${entry.seq}`}
+    >
+      <span className="preview">
+        <small>
+          {reading.bylines[entry.author].name} · #{entry.seq}
+        </small>
+        {entry.summary}
+        <button
+          type="button"
+          className="link"
+          onClick={(e) => {
+            e.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+            reading.jump(entry.id);
+          }}
+        >
+          跳到 #{entry.seq}
+        </button>
+      </span>
+    </Popover>
+  );
+}

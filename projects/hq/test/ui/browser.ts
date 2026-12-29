@@ -1,0 +1,98 @@
+import { once } from "node:events";
+import { createServer } from "node:https";
+import { join, resolve } from "node:path";
+import type { TestContext } from "node:test";
+import { type Browser, chromium, type Page } from "playwright";
+import { generate } from "selfsigned";
+import worker from "../../src/index.ts";
+import { site } from "../site.ts";
+
+export async function capture(page: Page, name: string) {
+  if (process.env.HQ_SCREENSHOTS)
+    await page.screenshot({ path: join(process.env.HQ_SCREENSHOTS, `${name}.png`) });
+}
+
+export async function visit(t: TestContext, phone = false) {
+  const { env, messages } = await site(resolve(".cloudflare/output/v1/workers/default/assets"));
+  const pair = await generate([{ name: "commonName", value: "app.hq.localhost" }], {
+    keySize: 2048,
+    algorithm: "sha256",
+    extensions: [
+      {
+        name: "subjectAltName",
+        altNames: [
+          { type: 2, value: "app.hq.localhost" },
+          { type: 2, value: "media.hq.localhost" },
+        ],
+      },
+    ],
+  });
+  const server = createServer({ key: pair.private, cert: pair.cert }, async (req, res) => {
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const headers = new Headers();
+      for (const [key, value] of Object.entries(req.headers))
+        if (typeof value === "string") headers.set(key, value);
+      const request = new Request(`https://${req.headers.host}${req.url}`, {
+        method: req.method,
+        headers,
+        body: chunks.length ? new Uint8Array(Buffer.concat(chunks)) : undefined,
+      });
+      const response = await worker.fetch(request, env);
+      response.headers.forEach((v, k) => {
+        if (!["content-encoding", "content-length"].includes(k)) res.setHeader(k, v);
+      });
+      res.statusCode = response.status;
+      res.end(Buffer.from(await response.arrayBuffer()));
+    } catch (error) {
+      console.error(error);
+      res.writeHead(500);
+      res.end();
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  let opened: Browser | undefined;
+  t.after(async () => {
+    try {
+      await opened?.close();
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing test port");
+  env.MEDIA_ORIGIN = `https://media.hq.localhost:${address.port}`;
+  env.ORIGIN = `https://app.hq.localhost:${address.port}`;
+  const browser = await chromium.launch({ args: ["--no-proxy-server"] });
+  opened = browser;
+  const page = await browser.newPage({
+    ignoreHTTPSErrors: true,
+    locale: "zh-CN",
+    colorScheme: phone ? "dark" : "light",
+    isMobile: phone,
+    hasTouch: phone,
+    viewport: phone ? { width: 375, height: 812 } : { width: 1440, height: 940 },
+  });
+  page.setDefaultTimeout(7000);
+  page.on("pageerror", (error) => console.error(error));
+  page.on("console", (message) => {
+    if (message.type() === "error") console.error(message.text());
+  });
+  return { page, env, messages, browser };
+}
+
+export async function session(page: Page, origin: string, token: string) {
+  await page.context().addCookies([
+    {
+      name: "__Host-hq",
+      value: token,
+      url: `${origin}/`,
+      secure: true,
+      httpOnly: true,
+      sameSite: "Lax",
+    },
+  ]);
+}

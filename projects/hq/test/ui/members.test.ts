@@ -1,0 +1,150 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { publish } from "../../src/posts.ts";
+import { opening } from "../post-data.ts";
+import { google, png } from "../provider.ts";
+import { bootstrap, codeFor, colleague } from "../site.ts";
+import { capture, session, visit } from "./browser.ts";
+
+// #98 personal settings, #107 sign-out, #103 theme.
+test("a Member can edit a profile, find it by pinyin and sign out without history exposure", async (t) => {
+  const setup = await visit(t);
+  const { page, env, messages } = setup;
+  const first = await bootstrap(env, messages);
+  await colleague(setup, first);
+  await session(page, env.ORIGIN, first);
+  await page.goto(env.ORIGIN);
+  await page.getByRole("link", { name: /个人/ }).click();
+  await page.getByLabel("显示名").fill("知行");
+  await page.getByLabel("简介").fill("摄影与布展");
+  await page.getByRole("button", { name: "保存资料" }).click();
+  await page.getByText("已保存资料。").waitFor();
+  await page.getByLabel("深色").check();
+  await page.getByRole("link", { name: "成员", exact: true }).click();
+  await page.getByRole("searchbox").fill("zx");
+  await page.getByText("摄影与布展").waitFor();
+  assert.equal(await page.getByText("李澄", { exact: true }).count(), 0);
+  assert.equal(
+    await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme),
+    "dark",
+  );
+  await page.getByText("组织管理员", { exact: true }).waitFor();
+  await capture(page, "members-dark");
+  await page.getByRole("link", { name: /个人/ }).click();
+  await page.getByRole("button", { name: "退出当前登录" }).click();
+  await page.getByRole("heading", { name: "邮箱验证码登录" }).waitFor();
+  await page.goBack();
+  await page.getByRole("heading", { name: "邮箱验证码登录" }).waitFor();
+  assert.doesNotMatch(await page.locator("body").innerText(), /知行|李文|摄影/);
+});
+
+// #103 dark sheet and primary text must render even on a light desktop.
+test("manual dark overrides the OS for the rendered reading sheet", async (t) => {
+  const { page, env, messages } = await visit(t);
+  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  await page.goto(`${env.ORIGIN}/me`);
+  await page.getByLabel("深色").check();
+  await page.getByRole("link", { name: "成员", exact: true }).click();
+  await page.getByRole("heading", { name: "成员通讯录" }).waitFor();
+  const colors = await page.getByRole("main").evaluate((el) => {
+    const style = getComputedStyle(el);
+    return [style.backgroundColor, style.color];
+  });
+  assert.deepEqual(colors, ["rgb(19, 22, 28)", "rgb(236, 239, 245)"]);
+});
+
+// #98 exact verbs, #100 constant orphan warning, #104 safe dialog focus.
+test("administration identifies the Member and explains deactivation before committing", async (t) => {
+  const setup = await visit(t);
+  const { page, env, messages } = setup;
+  const first = await bootstrap(env, messages);
+  await colleague(setup, first);
+  await session(page, env.ORIGIN, first);
+  await page.goto(`${env.ORIGIN}/admin`);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("管理李澄").click();
+  await button("更正真实姓名").click();
+  await page.getByLabel("真实姓名", { exact: true }).fill("李诚");
+  await button("保存姓名").click();
+  await button("管理李诚").waitFor();
+  await button("停用成员").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText(/私密空间.*永久/).waitFor();
+  assert.ok(
+    await dialog
+      .getByRole("button", { name: "取消" })
+      .evaluate((el) => el === document.activeElement),
+  );
+  await page.keyboard.press("Escape");
+  assert.ok(await button("停用成员").evaluate((el) => el === document.activeElement));
+  await button("停用成员").click();
+  await button("确认停用").click();
+  await button("重新启用成员").click();
+  await dialog.getByText(/原邮箱/).waitFor();
+  await page.getByLabel("更换已丢失的邮箱").check();
+  assert.ok(await button("发送重新启用码").isDisabled());
+  await capture(page, "recovery-confirm");
+});
+
+// #100. Two labeled verification fields, distinct from recovery.
+test("personal settings distinguish both inboxes and explain lost email", async (t) => {
+  const { env, messages, page } = await visit(t, true);
+  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  await page.goto(`${env.ORIGIN}/me`);
+  await page.getByRole("button", { name: "更换邮箱", exact: true }).tap();
+  await page.getByText(/联系组织管理员.*原邮箱|原邮箱.*联系组织管理员/).waitFor();
+  await page.getByLabel("新邮箱", { exact: true }).fill("updated@example.org");
+  await page.getByRole("button", { name: "获取验证码" }).tap();
+  const old = page.getByLabel("原邮箱验证码");
+  await old.waitFor();
+  await old.fill(codeFor(messages, env.OWNER));
+  await page.getByLabel("新邮箱验证码").fill(codeFor(messages, "updated@example.org"));
+  await page.getByRole("button", { name: "确认更换" }).tap();
+  await page.getByText("updated@example.org", { exact: true }).waitFor();
+});
+
+// #107. Personal includes the limits of operator access and original storage.
+test("personal explains access and backup and links My Posts to their Space", async (t) => {
+  const { page, env, messages } = await visit(t);
+  const member = await bootstrap(env, messages);
+  await publish(env, member, { ...opening("一楼集合"), title: "出发时间" });
+  await session(page, env.ORIGIN, member);
+  await page.goto(`${env.ORIGIN}/me`);
+  await page.getByText("访问与备份", { exact: true }).click();
+  const text = await page.locator("main").innerText();
+  assert.match(text, /端到端加密/);
+  assert.match(text, /运维人员/);
+  assert.match(text, /Google Drive/);
+  assert.match(text, /原件/);
+  await page.getByRole("link", { name: "我的帖子" }).click();
+  await page.getByRole("link", { name: /出发时间/ }).click();
+  await page.getByText("一楼集合", { exact: true }).waitFor();
+});
+
+// #98. Bylines resolve the current avatar. Opening one shows a profile, not login email.
+test("a profile photo reaches an earlier byline and the Member card", async (t) => {
+  const setup = await visit(t);
+  const { page, env, messages } = setup;
+  const owner = await bootstrap(env, messages);
+  const peer = await colleague(setup, owner);
+  const head = await publish(env, owner, opening("现在集合"));
+  google(t);
+  await session(page, env.ORIGIN, owner);
+  await page.goto(`${env.ORIGIN}/me`);
+  await page
+    .getByLabel("上传头像")
+    .setInputFiles({ name: "样片.png", mimeType: "image/png", buffer: Buffer.from(png) });
+  await page.getByRole("img", { name: "李文的头像" }).waitFor();
+  await page.getByLabel("简介").fill("展陈设计");
+  await page.getByRole("button", { name: "保存资料" }).click();
+  await page.getByText("已保存资料。").waitFor();
+  await session(page, env.ORIGIN, peer);
+  await page.goto(`${env.ORIGIN}/?post=${head.post}`);
+  const photo = page.getByRole("article").getByRole("img", { name: "李文的头像" });
+  await photo.waitFor();
+  await photo.evaluate((el) => (el as HTMLImageElement).decode());
+  await photo.click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("展陈设计").waitFor();
+  assert.doesNotMatch(await dialog.innerText(), /@example/);
+});

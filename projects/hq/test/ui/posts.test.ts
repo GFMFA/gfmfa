@@ -1,0 +1,456 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { lock, pin, publish } from "../../src/posts.ts";
+import { erase } from "../../src/trash.ts";
+import { opening } from "../post-data.ts";
+import { bootstrap, colleague } from "../site.ts";
+import { capture, session, visit } from "./browser.ts";
+
+// #103 and #104: new Post in a dialog, reply in flow with a focused editor.
+test("a Member creates a Post then writes an inline reply and returns to the list", async (t) => {
+  const { page, env, messages } = await visit(t);
+  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  await page.goto(env.ORIGIN);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("发新帖").click();
+  const dialog = page.getByRole("dialog", { name: "发新帖" });
+  const title = "展签排版确认";
+  await dialog.getByLabel("标题").fill(title);
+  const editor = page.getByRole("textbox", { name: "正文", exact: true });
+  await editor.fill("展签放在作品右侧，正文请对齐第一行。");
+  await capture(page, "compose-light");
+  await button("发布帖子").click();
+  await page.getByRole("heading", { name: title }).waitFor();
+  await button("写回复").click();
+  await editor.waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.ok(await editor.evaluate((el) => el === document.activeElement));
+  await page.keyboard.insertText("建议留出两行的位置。");
+  await button("发送回复").click();
+  await page.getByText("#2", { exact: true }).waitFor();
+  await page.reload();
+  await page.getByText("建议留出两行的位置。", { exact: true }).waitFor();
+  await capture(page, "reading-light");
+  await page.getByRole("link", { name: "帖子", exact: true }).click();
+  await page.getByRole("link", { name: new RegExp(title) }).waitFor();
+  await page.getByText(/1 条回复/).waitFor();
+});
+
+// #96 and https://github.github.com/gfm/#tables-extension-.
+// Exercise the editor with real key and clipboard events.
+test("rich editing preserves Markdown shortcuts and a pasted GFM table", async (t) => {
+  const { env, page, messages } = await visit(t);
+  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  await page.goto(env.ORIGIN);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("发新帖").click();
+  const editor = page.getByRole("textbox", { name: "正文", exact: true });
+  await editor.click();
+  await page.keyboard.type("## ");
+  await page.keyboard.insertText("布展清单");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Control+b");
+  await page.keyboard.insertText("请检查");
+  await page.keyboard.press("Control+b");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("- [ ] ");
+  await page.keyboard.insertText("打印标签");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await page
+    .context()
+    .grantPermissions(["clipboard-read", "clipboard-write"], { origin: env.ORIGIN });
+  await page.evaluate(() =>
+    navigator.clipboard.writeText("| 项目 | 份数 |\n| --- | --- |\n| 立牌 | 20 |"),
+  );
+  await page.keyboard.press("Control+v");
+  await editor.getByText("立牌", { exact: true }).waitFor();
+  await button("发布帖子").click();
+  await page.getByRole("heading", { name: "布展清单" }).waitFor();
+  await page
+    .locator("strong")
+    .getByText("请检查", { exact: true })
+    .or(page.locator("strong").filter({ hasText: "请检查" }))
+    .first()
+    .waitFor();
+  await page.getByRole("checkbox", { name: "打印标签" }).waitFor();
+  await page.getByRole("cell", { name: "立牌" }).waitFor();
+  await capture(page, "rich-text");
+});
+
+// #107 drafts are private to the Member and destination.
+test("inline reply drafts survive reload and stay with their Post and Member", async (t) => {
+  const setup = await visit(t);
+  const { env, page, messages } = setup;
+  const first = await bootstrap(env, messages);
+  const second = await colleague(setup, first);
+  const a = await publish(env, first, opening("纸样"));
+  const b = await publish(env, first, opening("用色"));
+  await session(page, env.ORIGIN, first);
+  const reply = page.getByRole("button", { name: "写回复", exact: true });
+  const editor = page.getByRole("textbox", { name: "正文", exact: true });
+  const fresh = async (post: string) => {
+    await page.goto(`${env.ORIGIN}/?post=${post}`);
+    await reply.click();
+    await editor.waitFor();
+  };
+  await fresh(a.post);
+  await editor.fill("这里先保留一版。");
+  await page.reload();
+  await reply.click();
+  assert.match(await editor.innerText(), /先保留/);
+  await fresh(b.post);
+  assert.doesNotMatch(await editor.innerText(), /先保留/);
+  await session(page, env.ORIGIN, second);
+  await fresh(a.post);
+  assert.doesNotMatch(await editor.innerText(), /先保留/);
+});
+
+// #98 and #104. A reply can quote several earlier Entries and mention a Member.
+test("replying to one Entry keeps multiple citations and a mention inline", async (t) => {
+  const setup = await visit(t);
+  const { env, page, messages } = setup;
+  const first = await bootstrap(env, messages);
+  const second = await colleague(setup, first);
+  const post = await publish(env, first, opening("投影方向"));
+  await publish(env, second, { ...opening("向南"), post: post.post });
+  await session(page, env.ORIGIN, first);
+  await page.goto(`${env.ORIGIN}/?post=${post.post}`);
+  await page
+    .getByRole("article")
+    .filter({ hasText: "向南" })
+    .getByRole("button", { name: "回复", exact: true })
+    .click();
+  const editor = page.getByRole("textbox", { name: "正文", exact: true });
+  await editor.waitFor();
+  await page.keyboard.type("@");
+  const picker = page.getByRole("dialog", { name: "提及成员" });
+  await picker.getByRole("searchbox").fill("lc");
+  await picker.getByRole("button", { name: /李澄/ }).click();
+  await page.keyboard.insertText(" 请看 ");
+  await page.keyboard.type("#");
+  await page
+    .getByRole("button", { name: /引用 #1/ })
+    .first()
+    .click();
+  await page.keyboard.insertText(" 和 ");
+  await page.getByRole("button", { name: "快速引用 #2" }).click();
+  await page.getByRole("button", { name: "网页链接" }).click();
+  await page.getByLabel("网址").fill("https://example.org/art");
+  await page.getByRole("button", { name: "插入链接" }).click();
+  await page.getByRole("button", { name: "发送回复" }).click();
+  const third = page.getByRole("article").filter({ hasText: "#3" });
+  await third.getByText("@李澄", { exact: true }).waitFor();
+  await third.getByText(/回复 #2/).waitFor();
+  await third.getByRole("link", { name: "example.org" }).waitFor();
+  const citation = third.getByRole("button", { name: "帖内引用 #1" });
+  await citation.focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "跳到 #1" }).waitFor();
+  await page.keyboard.press("Escape");
+  assert.ok(await citation.evaluate((el) => el === document.activeElement));
+});
+
+// #104 and #107. The active discussion order survives a direct jump.
+test("the order menu groups surviving replies and deep links focus the target", async (t) => {
+  const { env, page, messages } = await visit(t);
+  const author = await bootstrap(env, messages);
+  const head = await publish(env, author, {
+    ...opening("记录展场中的自然光。"),
+    title: "现场光线",
+  });
+  const add = (text: string, replyTo?: string) =>
+    publish(env, author, { ...opening(text), post: head.post, replyTo });
+  const missing = await add("旧回复");
+  await add("独立回复");
+  const end = await add("南窗", missing.entry);
+  await erase(env, author, { kind: "entry", id: missing.entry, confirm: true, fromTrash: false });
+  await session(page, env.ORIGIN, author);
+  await page.goto(`${env.ORIGIN}/?post=${head.post}`);
+  const order = page.getByRole("button", { name: "视图内排列" });
+  await order.focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "按回复关系分组" }).click();
+  const entries = page.getByRole("article");
+  await page.getByText("#2 · 此内容不可用", { exact: true }).waitFor();
+  assert.match(await entries.nth(2).innerText(), /南窗/);
+  assert.match(await entries.nth(2).innerText(), /回复 此内容不可用/);
+  await capture(page, "grouped-light");
+  await page.goto(`${env.ORIGIN}/?post=${head.post}&order=grouped&target=${end.entry}`);
+  await page.locator("article:focus").filter({ hasText: "南窗" }).waitFor();
+  assert.match(await order.innerText(), /按回复关系分组/);
+  await order.click();
+  await page.keyboard.press("Escape");
+  assert.ok(await order.evaluate((el) => document.activeElement === el));
+});
+
+// #107. Navigate a direct signal and clear the remaining Post explicitly.
+test("activity leads to the exact reply and clears only opened or acknowledged Posts", async (t) => {
+  const setup = await visit(t, true);
+  const { env, page, messages } = setup;
+  const admin = await bootstrap(env, messages);
+  const writer = await colleague(setup, admin);
+  const root = await publish(env, admin, { ...opening("进度"), title: "展板" });
+  await publish(env, writer, { ...opening("展板已送到"), post: root.post });
+  await publish(env, writer, opening("周六来取材料"));
+  await session(page, env.ORIGIN, admin);
+  await page.goto(`${env.ORIGIN}/`);
+  const show = () => page.getByRole("link", { name: /动态/ }).click();
+  await show();
+  await page.getByRole("heading", { name: "@ 我和回复" }).waitFor();
+  await capture(page, "mobile-activity");
+  await page
+    .getByRole("link", { name: /展板已送到/ })
+    .first()
+    .click();
+  await page.locator("article:focus").filter({ hasText: "展板已送到" }).waitFor();
+  await show();
+  await page.getByRole("link", { name: /周六来取材料/ }).waitFor();
+  assert.equal(await page.getByRole("link", { name: /展板已送到/ }).count(), 0);
+  await page.getByRole("button", { name: "标为已读" }).click();
+  await page.getByText("没有未读内容。").waitFor();
+  await page.reload();
+  await page.getByText("没有未读内容。").waitFor();
+});
+
+// #96. A reaction has an identifiable author. A stale client can learn of a lock on write.
+test("reaction rejection rolls back and offers an inline retry", async (t) => {
+  const setup = await visit(t);
+  const { env, page, messages } = setup;
+  const admin = await bootstrap(env, messages);
+  const member = await colleague(setup, admin);
+  const head = await publish(env, admin, opening("周六见"));
+  await session(page, env.ORIGIN, member);
+  await page.goto(`${env.ORIGIN}/?post=${head.post}`);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("表情回应").click();
+  await button("👍").click();
+  const toggle = page.getByRole("button", { name: /👍.*李澄/ });
+  await toggle.waitFor();
+  await page.reload();
+  await toggle.waitFor();
+  await lock(env, admin, { id: head.post, locked: true });
+  await toggle.click();
+  await page.getByRole("alert").filter({ hasText: "锁定" }).waitFor();
+  assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+  await lock(env, admin, { id: head.post, locked: false });
+  await button("重试").click();
+  await toggle.waitFor({ state: "detached" });
+  await page.getByRole("alert").waitFor({ state: "hidden" });
+});
+
+// #107. Only the author operates a checklist. History can be read side by side.
+test("checking and editing create comparable versions including the opening title", async (t) => {
+  const setup = await visit(t);
+  const { page, env, messages } = setup;
+  const admin = await bootstrap(env, messages);
+  const member = await colleague(setup, admin);
+  const head = await publish(env, member, {
+    ...opening(""),
+    title: "明日开幕",
+    blocks: [
+      {
+        type: "prose",
+        schemaVersion: 1,
+        id: crypto.randomUUID(),
+        data: [
+          { kind: "check", checked: false, text: "挂画" },
+          { kind: "paragraph", content: [{ kind: "text", text: "原计划" }] },
+        ],
+      },
+    ],
+  });
+  await session(page, env.ORIGIN, member);
+  await page.goto(`${env.ORIGIN}/?post=${head.post}`);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const check = page.getByRole("checkbox", { name: "挂画" });
+  assert.equal(await check.isEnabled(), true);
+  await check.check();
+  await button("已编辑").waitFor();
+  await button("主帖操作").click();
+  await button("编辑").click();
+  await page.getByLabel("标题").fill("今日开幕");
+  await button("保存修改").click();
+  await page.getByRole("heading", { name: "今日开幕" }).waitFor();
+  await session(page, env.ORIGIN, admin);
+  await page.reload();
+  assert.equal(await check.isEnabled(), false);
+  assert.equal(await check.isChecked(), true);
+  await button("已编辑").click();
+  const history = page.getByRole("dialog", { name: "编辑记录" });
+  await history.getByText("明日开幕").first().waitFor();
+  await history.getByText("今日开幕").waitFor();
+  await capture(page, "history-light");
+});
+
+// #98. The opening author must be able to retract without removing others' replies.
+test("retraction leads through Space Trash and restores the original Post", async (t) => {
+  const setup = await visit(t);
+  const { page, env, messages } = setup;
+  const admin = await bootstrap(env, messages);
+  const member = await colleague(setup, admin);
+  const head = await publish(env, member, { ...opening("修改中"), title: "样张" });
+  await publish(env, admin, { ...opening("稍后再看"), post: head.post });
+  await session(page, env.ORIGIN, member);
+  await page.goto(`${env.ORIGIN}/?post=${head.post}`);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("主帖操作").click();
+  await button("撤回主帖内容").click();
+  const dialog = page.getByRole("dialog");
+  assert.ok(
+    await dialog
+      .getByRole("button", { name: "取消" })
+      .evaluate((el) => document.activeElement === el),
+  );
+  await button("确认撤回").click();
+  await page.getByText("#1 · 此内容不可用", { exact: true }).waitFor();
+  await page.getByText("稍后再看").waitFor();
+  await page.getByRole("link", { name: "帖子", exact: true }).click();
+  await button("管理").click();
+  await page.getByRole("link", { name: "回收站" }).click();
+  await page.getByText(/样张/).waitFor();
+  await page.getByText(/将于.*永久删除/).waitFor();
+  await button("永久删除").click();
+  await dialog.getByText(/无法恢复/).waitFor();
+  await page.keyboard.press("Escape");
+  await button("恢复").click();
+  await page.getByText("回收站为空。").waitFor();
+  await page.goto(`${env.ORIGIN}/?post=${head.post}`);
+  await page.getByRole("heading", { name: "样张" }).waitFor();
+});
+
+// #107. Stewardship applies to the Post even with an unavailable opening.
+test("Post tools keep pinning available during a lock and after retraction", async (t) => {
+  const setup = await visit(t);
+  const { page, env, messages } = setup;
+  const admin = await bootstrap(env, messages);
+  const member = await colleague(setup, admin);
+  const head = await publish(env, member, opening("撤回前"));
+  await publish(env, admin, { ...opening("保留讨论"), post: head.post });
+  await erase(env, member, { kind: "entry", id: head.entry, confirm: true, fromTrash: false });
+  await session(page, env.ORIGIN, admin);
+  await page.goto(`${env.ORIGIN}/?post=${head.post}`);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("帖子操作").click();
+  await button("锁定帖子").click();
+  await page.getByLabel(/原因/).fill("讨论已结束");
+  await button("确认锁定").click();
+  await page.getByText(/帖子已锁定/).waitFor();
+  assert.equal(await button("写回复").count(), 0);
+  await button("帖子操作").click();
+  await button("置顶").click();
+  await page.getByText("置顶", { exact: true }).waitFor();
+  await button("帖子操作").click();
+  await button("解锁帖子").click();
+  await button("确认解锁").click();
+  await button("写回复").waitFor();
+  await button("帖子操作").click();
+  await button("移入回收站").click();
+  await button("确认移入").click();
+  await page.getByText(/还没有帖子/).waitFor();
+});
+
+// #107. An old thread with a new reply precedes a newer thread only in activity order.
+test("Post list order changes below a stable pinned section", async (t) => {
+  const { env, page, messages } = await visit(t);
+  const admin = await bootstrap(env, messages);
+  const add = (text: string) => publish(env, admin, { ...opening(text), title: text });
+  const fixed = await add("集合地点");
+  const earlier = await add("首轮选片");
+  await add("最终校样");
+  await publish(env, admin, { ...opening("补充两张"), post: earlier.post });
+  await pin(env, admin, { id: fixed.post, pinned: true });
+  await session(page, env.ORIGIN, admin);
+  await page.goto(env.ORIGIN);
+  const rows = page
+    .getByRole("main")
+    .getByRole("link")
+    .filter({ hasText: /集合地点|首轮选片|最终校样/ });
+  await rows.first().waitFor();
+  const order = async () =>
+    (await rows.allInnerTexts()).map((text) => text.match(/集合地点|首轮选片|最终校样/)?.[0]);
+  assert.deepEqual(await order(), ["集合地点", "首轮选片", "最终校样"]);
+  await page.getByRole("button", { name: "帖子排列" }).click();
+  await page.getByRole("button", { name: "最新发布" }).click();
+  await rows.nth(1).filter({ hasText: "最终校样" }).waitFor();
+  assert.deepEqual(await order(), ["集合地点", "最终校样", "首轮选片"]);
+  await page.reload();
+  await rows.nth(1).filter({ hasText: "最终校样" }).waitFor();
+  await capture(page, "ordered-posts");
+});
+
+// #104. Escape must still cancel from inside a rich-text editor.
+test("Escape from the new Post editor closes the dialog, returns focus and retains the draft", async (t) => {
+  const { page, env, messages } = await visit(t);
+  const admin = await bootstrap(env, messages);
+  await session(page, env.ORIGIN, admin);
+  await page.goto(env.ORIGIN);
+  const trigger = page.getByRole("button", { name: "发新帖" });
+  const dialog = page.getByRole("dialog", { name: "发新帖" });
+  const editor = dialog.getByRole("textbox", { name: "正文", exact: true });
+  await trigger.click();
+  await editor.fill("下一次讨论的备忘");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  assert.ok(await trigger.evaluate((el) => el === document.activeElement));
+  await trigger.click();
+  assert.equal(await editor.innerText(), "下一次讨论的备忘");
+});
+
+// #107. Only inline citations are exempt from the 44 px mobile target minimum.
+test("mobile reading gives both navigation links and actions a full touch target", async (t) => {
+  const { page, env, messages } = await visit(t, true);
+  const owner = await bootstrap(env, messages);
+  const article = await publish(env, owner, opening("我们周末见。"));
+  await session(page, env.ORIGIN, owner);
+  await page.goto(`${env.ORIGIN}/?post=${article.post}`);
+  await page.getByText("我们周末见。").waitFor();
+  const short = await page
+    .getByRole("main")
+    .locator("a:visible,button:visible")
+    .evaluateAll((nodes) =>
+      nodes
+        .filter((node) => node.getBoundingClientRect().height < 44)
+        .map((node) => node.getAttribute("aria-label") || node.textContent),
+    );
+  assert.deepEqual(short, []);
+});
+
+// #107. Resize a real browser viewport, without simulating any OS keyboard events.
+// https://developer.mozilla.org/en-US/docs/Web/API/VisualViewport
+// https://playwright.dev/docs/api/class-page#page-set-viewport-size
+test("the active reply caret stays visible as the mobile viewport shrinks", async (t) => {
+  const { env, messages, page } = await visit(t, true);
+  const admin = await bootstrap(env, messages);
+  const root = await publish(env, admin, opening("拍摄记录"));
+  for (let i = 0; i < 6; i++)
+    await publish(env, admin, { ...opening(`第 ${i + 1} 轮选片`), post: root.post });
+  await session(page, env.ORIGIN, admin);
+  await page.goto(`${env.ORIGIN}/?post=${root.post}`);
+  const editor = page.getByRole("textbox", { name: "正文", exact: true });
+  await page.getByRole("button", { name: "写回复" }).tap();
+  await editor.fill("光线");
+  await page.setViewportSize({ width: 375, height: 410 });
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  const caret = await editor.evaluate((el) => {
+    const selection = window.getSelection();
+    if (document.activeElement !== el || !selection?.rangeCount) return;
+    const rect = selection.getRangeAt(0).getBoundingClientRect();
+    return { top: rect.top, bottom: rect.bottom };
+  });
+  assert.ok(caret && caret.top >= 0 && caret.bottom <= 410, JSON.stringify(caret));
+  const send = await page.getByRole("button", { name: "发送回复" }).boundingBox();
+  assert.ok(
+    send && send.height >= 44 && send.y >= 0 && send.y + send.height <= 410,
+    JSON.stringify(send),
+  );
+  await capture(page, "short-reply");
+  await page.getByText("第 1 轮选片", { exact: true }).scrollIntoViewIfNeeded();
+  const first = await page.getByText("第 1 轮选片", { exact: true }).boundingBox();
+  assert.ok(first && first.y >= 0 && first.y < 410);
+});

@@ -1,0 +1,342 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { activity } from "../src/activity.ts";
+import { home } from "../src/admission.ts";
+import { copy, copyPlan } from "../src/copy.ts";
+import { drive, folder, organize } from "../src/drive.ts";
+import worker from "../src/index.ts";
+import { lock, publish } from "../src/posts.ts";
+import {
+  archive,
+  createSpace,
+  leave,
+  makePrivate,
+  membership,
+  orphans,
+  overview,
+  selection,
+} from "../src/spaces.ts";
+import { begin, chunk } from "../src/transfer.ts";
+import { bin, erase, eraseItem, restore, trashItem } from "../src/trash.ts";
+import { opening } from "./post-data.ts";
+import { google, png, stored, upload } from "./provider.ts";
+import { bootstrap, colleague, login, site } from "./site.ts";
+
+// ADR 0013 and #107. Physical provider availability is irrelevant to Folder organization.
+test("contributors organize a Drive without cycles, cross-Space moves or overwrites", async () => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const first = await bootstrap(env, messages);
+  const second = await colleague(setup, first);
+  const { id: space } = await createSpace(env, first, { name: "资料室" });
+  const a = await folder(env, first, { space, name: "备选" });
+  const b = await folder(env, second, { space, name: "正片", parent: a.id });
+  const rename = await organize(env, first, {
+    id: b.id,
+    name: "定稿",
+    parent: a.id,
+    version: b.version,
+  });
+  assert.equal(rename.id, b.id);
+  const inside = await drive(env, second, { space, parent: b.id });
+  assert.deepEqual(
+    inside.path.map((item) => item.name),
+    ["备选", "定稿"],
+  );
+  await assert.rejects(
+    organize(env, first, { id: b.id, version: b.version, parent: a.id, name: "旧标题" }),
+    /更新/,
+  );
+  await assert.rejects(
+    organize(env, second, { id: a.id, version: a.version, parent: b.id, name: "备选" }),
+    /子文件夹/,
+  );
+  const elsewhere = await folder(env, second, { space: "commons", name: "跨区" });
+  await assert.rejects(
+    organize(env, first, { id: b.id, version: rename.version, parent: elsewhere.id, name: "异地" }),
+  );
+  const atRoot = { id: b.id, version: rename.version };
+  await assert.rejects(organize(env, first, { ...atRoot, name: "备选" }), /备选（2）/);
+  const moved = await organize(env, first, { ...atRoot, name: "精选" });
+  assert.equal(moved.id, b.id);
+  assert.deepEqual((await drive(env, first, { space, parent: a.id })).items, []);
+  assert.deepEqual(
+    (await drive(env, second, { space })).items.map((item) => item.name).sort(),
+    ["备选", "精选"].sort(),
+  );
+});
+
+// #100. Independently removed children still participate in the authority check.
+test("recursive Folder Trash checks every creator and preserves earlier removals", async () => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const admin = await bootstrap(env, messages);
+  const writer = await colleague(setup, admin);
+  const other = await colleague(setup, admin, "other@example.org");
+  const root = await folder(env, writer, { space: "commons", name: "底稿" });
+  const a = await folder(env, writer, { space: "commons", parent: root.id, name: "成果" });
+  const b = await folder(env, writer, { space: "commons", parent: a.id, name: "文字" });
+  const c = await folder(env, other, { space: "commons", parent: b.id, name: "附件" });
+  await trashItem(env, other, { id: c.id, version: c.version });
+  const [earlier] = await bin(env, other, { space: "commons" });
+  await assert.rejects(trashItem(env, writer, { id: root.id, version: root.version }));
+  assert.equal((await drive(env, other, { space: "commons" })).items[0].name, "底稿");
+  await trashItem(env, admin, { id: root.id, version: root.version, reason: "旧稿" });
+  assert.deepEqual((await drive(env, writer, { space: "commons" })).items, []);
+  await assert.rejects(drive(env, admin, { space: "commons", parent: b.id }));
+  await assert.rejects(restore(env, writer, { id: root.id }));
+  await assert.rejects(restore(env, other, { id: c.id }), /上级/);
+  const notes = (await activity(env, writer)).notices;
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].reason, "旧稿");
+  await restore(env, admin, { id: root.id });
+  assert.deepEqual((await drive(env, writer, { space: "commons", parent: b.id })).items, []);
+  assert.equal((await bin(env, other, { space: "commons" }))[0].expires, earlier.expires);
+  await restore(env, other, { id: c.id });
+  assert.equal(
+    (await drive(env, writer, { space: "commons", parent: b.id })).items[0].name,
+    "附件",
+  );
+});
+
+// ADR 0018. A parent's creator cannot undermine steward priority over a child.
+test("permanent Folder removal respects steward priority and scrubs the complete subtree", async () => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const lead = await bootstrap(env, messages);
+  const writer = await colleague(setup, lead);
+  const root = await folder(env, writer, { space: "commons", name: "修订" });
+  const child = await folder(env, writer, { space: "commons", parent: root.id, name: "底稿" });
+  await trashItem(env, lead, { id: child.id, version: child.version, reason: "重复目录" });
+  const target = { id: root.id, version: root.version, fromTrash: false, confirm: true };
+  await assert.rejects(eraseItem(env, writer, target));
+  await assert.rejects(trashItem(env, writer, target));
+  await assert.rejects(eraseItem(env, writer, { ...target, id: child.id, fromTrash: true }));
+  await assert.rejects(eraseItem(env, lead, { ...target, confirm: false }));
+  await eraseItem(env, lead, target);
+  assert.deepEqual(await bin(env, lead, { space: "commons" }), []);
+  await assert.rejects(restore(env, lead, { id: child.id }));
+  const notices = (await activity(env, writer)).notices;
+  assert.equal(notices.filter((n) => n.kind === "purge").length, 1);
+  assert.doesNotMatch(JSON.stringify(notices), /重复目录|底稿|修订/);
+});
+
+// #107. Even an empty Folder qualifies its creator for the exclusion warning.
+test("an empty Folder contributes to private conversion until permanently erased", async () => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const admin = await bootstrap(env, messages);
+  const writer = await colleague(setup, admin);
+  const actor = (await home(env, admin)).me.id;
+  const creator = (await home(env, writer)).me.id;
+  const room = await createSpace(env, admin, { name: "展台" });
+  const empty = await folder(env, writer, { space: room.id, name: "点位" });
+  assert.ok((await selection(env, admin, room)).selected.includes(creator));
+  const proposal = { ...room, managers: [actor], members: [actor], excluded: [] };
+  assert.deepEqual(await makePrivate(env, admin, proposal), { excluded: [creator] });
+  await trashItem(env, writer, { id: empty.id, version: empty.version });
+  assert.deepEqual(await makePrivate(env, admin, proposal), { excluded: [creator] });
+  await eraseItem(env, writer, { id: empty.id, fromTrash: true, confirm: true });
+  assert.deepEqual((await selection(env, admin, room)).selected, [actor]);
+});
+
+// #107. Expiry is a background responsibility even after archival.
+test("scheduled Folder expiry scrubs previous reasons without resetting the clock", async (t) => {
+  const setup = await site();
+  const { env, messages } = setup;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 2, 1, 12) });
+  const admin = await bootstrap(env, messages);
+  const member = await colleague(setup, admin);
+  const room = await createSpace(env, admin, { name: "回顾" });
+  const item = await folder(env, member, { space: room.id, name: "旧稿" });
+  await trashItem(env, admin, { id: item.id, version: item.version, reason: "请检查重复项目" });
+  await archive(env, admin, { ...room, archive: true });
+  t.mock.timers.tick(30 * 86400000 - 900000);
+  await worker.scheduled({ scheduledTime: Date.now() }, env);
+  assert.match(JSON.stringify(await activity(env, member)), /重复项目/);
+  t.mock.timers.tick(900000);
+  await worker.scheduled({ scheduledTime: Date.now() }, env);
+  const again = await login(setup, "li@example.org");
+  assert.doesNotMatch(JSON.stringify(await activity(env, again)), /重复项目/);
+});
+
+// ADR 0013. An archived private source can be copied explicitly. The copy is independent.
+test("a confirmed copy survives erasure of its archived source and creates just one File", async (t) => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const owner = await bootstrap(env, messages);
+  const copier = await colleague(setup, owner);
+  const peer = (await home(env, copier)).me.id;
+  const source = await createSpace(env, owner, { name: "私密草图", private: true });
+  await membership(env, owner, { ...source, member: peer, add: true });
+  const pressure = { full: false };
+  google(t, pressure);
+  const original = await stored(env, owner, "作品.png", png, source.id);
+  await archive(env, owner, { ...source, archive: true });
+  pressure.full = true;
+  const path = { space: "commons", handle: original.handle };
+  const operation = crypto.randomUUID();
+  const proposal = await copyPlan(env, copier, path);
+  assert.equal(proposal.name, "作品.png");
+  assert.equal(proposal.destination, "广场");
+  assert.equal(proposal.wider, true);
+  await assert.rejects(
+    copy(env, copier, {
+      ...path,
+      operation,
+      name: "副本.png",
+      audience: proposal.audience,
+      confirmed: false,
+    }),
+  );
+  const selected = {
+    ...path,
+    operation,
+    name: "副本.png",
+    audience: proposal.audience,
+    confirmed: true,
+  };
+  const created = await copy(env, copier, selected);
+  assert.equal((await copy(env, copier, selected)).id, created.id);
+  await archive(env, owner, { ...source, archive: false });
+  await eraseItem(env, owner, { id: original.file, version: 1, fromTrash: false, confirm: true });
+  await assert.rejects(copy(env, copier, { ...selected, operation: crypto.randomUUID() }));
+  const result = await drive(env, copier, { space: "commons" });
+  assert.deepEqual(
+    result.items.map((item) => [item.id, item.name, item.creator]),
+    [[created.id, "副本.png", peer]],
+  );
+  assert.notEqual(result.items[0].handle, original.handle);
+});
+
+// #107. Two five-byte logical Files may share one original. Authority gates every usage figure.
+test("only stewards see logical bytes, including copies and recoverable Files", async (t) => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const admin = await bootstrap(env, messages);
+  const writer = await colleague(setup, admin);
+  const room = await createSpace(env, writer, { name: "图集", private: true });
+  const reader = await colleague(setup, admin, "reader@example.org");
+  const member = (await home(env, reader)).me.id;
+  await membership(env, writer, { ...room, member, add: true });
+  google(t);
+  const file = await stored(env, writer, "清单", new TextEncoder().encode("hello"), room.id);
+  const dest = { space: room.id, handle: file.handle };
+  const preview = await copyPlan(env, reader, dest);
+  assert.equal(preview.wider, false);
+  const operation = crypto.randomUUID();
+  const copied = await copy(env, reader, {
+    ...dest,
+    name: "副本",
+    audience: preview.audience,
+    confirmed: false,
+    operation,
+  });
+  assert.equal((await overview(env, writer, room)).bytes, 10);
+  assert.equal((await overview(env, reader, room)).bytes, undefined);
+  await assert.rejects(overview(env, admin, room));
+  await trashItem(env, reader, { id: copied.id, version: 1 });
+  assert.equal((await overview(env, writer, room)).bytes, 10);
+  await eraseItem(env, reader, { id: copied.id, fromTrash: true, confirm: true });
+  assert.equal((await overview(env, writer, room)).bytes, 5);
+  await membership(env, writer, { ...room, member, add: false });
+  await leave(env, writer, { ...room, confirm: true });
+  assert.equal((await orphans(env, admin))[0].bytes, 5);
+});
+
+// #96. A logical copy of an Attachment stays independent even after deleting a locked Post.
+test("copying a locked attachment and erasing its Post releases only the original", async (t) => {
+  const { env, messages } = await site();
+  const writer = await bootstrap(env, messages);
+  google(t);
+  const input = { ...upload("纸样.png", png), kind: "attachment" as const };
+  await begin(env, writer, input);
+  const file = await chunk(
+    env,
+    writer,
+    input.id,
+    new Request(`${env.ORIGIN}/upload/${input.id}`, {
+      method: "PUT",
+      headers: { "Content-Range": `bytes 0-${png.length - 1}/${png.length}` },
+      body: png,
+    }),
+  );
+  assert.ok(file.handle);
+  const head = await publish(env, writer, {
+    ...opening(""),
+    blocks: [
+      {
+        id: crypto.randomUUID(),
+        schemaVersion: 1,
+        type: "attachment",
+        data: { handle: file.handle },
+      },
+    ],
+  });
+  await lock(env, writer, { id: head.post, locked: true });
+  const source = { space: "commons", handle: file.handle };
+  const plan = await copyPlan(env, writer, source);
+  const result = await copy(env, writer, {
+    ...source,
+    operation: crypto.randomUUID(),
+    name: plan.name,
+    audience: plan.audience,
+    confirmed: false,
+  });
+  const usage = async () => (await overview(env, writer, { id: "commons" })).bytes;
+  assert.equal(await usage(), 2 * png.length);
+  await erase(env, writer, { id: head.post, kind: "post", fromTrash: false, confirm: true });
+  assert.equal(await usage(), png.length);
+  await assert.rejects(copyPlan(env, writer, source));
+  assert.equal((await drive(env, writer, { space: "commons" })).items[0].id, result.id);
+});
+
+// #107. Reauthorize the Post, not just its Space, before accepting a reply attachment.
+test("a locked Post prevents attachment chunks and new transfers until unlocked", async (t) => {
+  const { env, messages } = await site();
+  const writer = await bootstrap(env, messages);
+  google(t);
+  const { post } = await publish(env, writer, opening("待确认"));
+  const input = { ...upload("图样.png", png), kind: "attachment" as const, post };
+  await begin(env, writer, input);
+  const send = () =>
+    chunk(
+      env,
+      writer,
+      input.id,
+      new Request(`${env.ORIGIN}/upload/${input.id}`, {
+        method: "PUT",
+        headers: { "Content-Range": "bytes 0-67/68" },
+        body: png,
+      }),
+    );
+  await lock(env, writer, { id: post, locked: true });
+  await assert.rejects(send(), /锁定/);
+  await assert.rejects(begin(env, writer, { ...input, id: crypto.randomUUID() }), /锁定/);
+  await lock(env, writer, { id: post, locked: false });
+  assert.ok((await send()).handle);
+});
+
+// #107. The source remains readable. Its old copy request has already taken effect.
+test("a late copy retry cannot recreate a purged File", async (t) => {
+  const { env, messages } = await site();
+  const owner = await bootstrap(env, messages);
+  google(t);
+  const original = await stored(env, owner, "展架.png", png);
+  const destination = { space: "commons", handle: original.handle };
+  const plan = await copyPlan(env, owner, destination);
+  const request = {
+    ...destination,
+    operation: crypto.randomUUID(),
+    audience: plan.audience,
+    confirmed: false,
+    name: "展架副本.png",
+  };
+  const created = await copy(env, owner, request);
+  await eraseItem(env, owner, { id: created.id, version: 1, fromTrash: false, confirm: true });
+  await assert.rejects(copy(env, owner, request));
+  assert.deepEqual(
+    (await drive(env, owner, { space: "commons" })).items.map((row) => row.id),
+    [original.file],
+  );
+});

@@ -1,0 +1,281 @@
+import { marked, type Token, type Tokens } from "marked";
+import { baseKeymap, setBlockType, toggleMark } from "prosemirror-commands";
+import { history, redo, undo } from "prosemirror-history";
+import {
+  InputRule,
+  inputRules,
+  textblockTypeInputRule,
+  undoInputRule,
+} from "prosemirror-inputrules";
+import { keymap } from "prosemirror-keymap";
+import { type Mark, type NodeSpec, type Node as PMNode, Schema } from "prosemirror-model";
+import { EditorState } from "prosemirror-state";
+import { EditorView } from "prosemirror-view";
+import type { Inline, Prose, ProseLine } from "../content.ts";
+import "prosemirror-view/style/prosemirror.css";
+
+type Format = "bold" | "italic" | "strike" | "code";
+function line(tag: string): NodeSpec {
+  return { group: "block", content: "inline*", toDOM: () => [tag, 0], parseDOM: [{ tag }] };
+}
+const schema = new Schema({
+  nodes: {
+    doc: { content: "block+" },
+    paragraph: line("p"),
+    heading: {
+      ...line("h2"),
+      attrs: { level: { default: 2 } },
+      toDOM: (n) => [`h${n.attrs.level}`, 0],
+    },
+    quote: line("blockquote"),
+    bullet: { ...line("li"), toDOM: () => ["p", { class: "bullet" }, 0] },
+    ordered: { ...line("li"), toDOM: () => ["p", { class: "ordered" }, 0] },
+    codeBlock: { ...line("pre"), code: true, defining: true, marks: "", content: "text*" },
+    check: {
+      group: "block",
+      content: "text*",
+      marks: "",
+      attrs: { checked: { default: false } },
+      toDOM: (n) => ["p", { class: n.attrs.checked ? "task checked" : "task" }, 0],
+    },
+    table: {
+      group: "block",
+      content: "row+",
+      isolating: true,
+      attrs: { align: { default: [] } },
+      toDOM: () => ["table", ["tbody", 0]],
+    },
+    row: { content: "cell+", toDOM: () => ["tr", 0] },
+    cell: { content: "inline*", isolating: true, toDOM: () => ["td", 0] },
+    token: {
+      inline: true,
+      atom: true,
+      group: "inline",
+      attrs: { item: {}, label: {} },
+      toDOM: (n) => ["span", { class: "semantic", contenteditable: "false" }, n.attrs.label],
+    },
+    text: { group: "inline" },
+  },
+  marks: {
+    bold: { toDOM: () => ["strong", 0], parseDOM: [{ tag: "strong" }, { tag: "b" }] },
+    italic: { toDOM: () => ["em", 0], parseDOM: [{ tag: "em" }, { tag: "i" }] },
+    strike: { toDOM: () => ["s", 0], parseDOM: [{ tag: "s" }, { tag: "del" }] },
+    code: { toDOM: () => ["code", 0], parseDOM: [{ tag: "code" }], code: true },
+  },
+});
+
+function styled(expression: RegExp, format: Format) {
+  return new InputRule(expression, (state, match, start, end) => {
+    const mark = schema.marks[format];
+    const tr = state.tr.insertText(match[1], start, end);
+    return tr.addMark(start, start + match[1].length, mark.create()).removeStoredMark(mark);
+  });
+}
+
+const shortcuts = inputRules({
+  rules: [
+    textblockTypeInputRule(/^(#{1,6})\s$/, schema.nodes.heading, (m: RegExpMatchArray) => ({
+      level: m[1].length,
+    })),
+    textblockTypeInputRule(/^>\s$/, schema.nodes.quote),
+    textblockTypeInputRule(/^[-*+]\s$/, schema.nodes.bullet),
+    textblockTypeInputRule(/^\d+\.\s$/, schema.nodes.ordered),
+    textblockTypeInputRule(/^\[([xX ])\]\s$/, schema.nodes.check, (m: RegExpMatchArray) => ({
+      checked: m[1] !== " ",
+    })),
+    textblockTypeInputRule(/^`{3}$/, schema.nodes.codeBlock),
+    styled(/\*\*([^*]+)\*\*$/, "bold"),
+    styled(/_([^_]+)_$/, "italic"),
+    styled(/~~([^~]+)~~$/, "strike"),
+    styled(/`([^`]+)`$/, "code"),
+  ],
+});
+
+function cellText(tokens: Token[], marks: Mark[] = []): PMNode[] {
+  return tokens.flatMap((token): PMNode[] => {
+    const kind =
+      token.type === "strong"
+        ? "bold"
+        : token.type === "em"
+          ? "italic"
+          : token.type === "del"
+            ? "strike"
+            : null;
+    if (kind && "tokens" in token && token.tokens)
+      return cellText(token.tokens, marks.concat(schema.mark(kind)));
+    if (token.type === "codespan")
+      return [schema.text(token.text, marks.concat(schema.mark("code")))];
+    const text = token.type === "text" ? token.text : token.raw;
+    return text ? [schema.text(text, marks)] : [];
+  });
+}
+
+function pasteTable(view: EditorView, event: ClipboardEvent) {
+  const raw = event.clipboardData?.getData("text/plain");
+  if (!raw?.includes("|") || !raw.includes("-") || raw.length > 1_000_000) return false;
+  const tokens = marked.lexer(raw.trim(), { gfm: true });
+  if (tokens.length !== 1 || tokens[0].type !== "table") return false;
+  const table = tokens[0] as Tokens.Table;
+  const rows = [table.header, ...table.rows].map((row) =>
+    schema.node(
+      "row",
+      null,
+      row.map((cell) => schema.node("cell", null, cellText(cell.tokens))),
+    ),
+  );
+  event.preventDefault();
+  view.dispatch(
+    view.state.tr
+      .replaceSelectionWith(schema.node("table", { align: table.align }, rows))
+      .scrollIntoView(),
+  );
+  return true;
+}
+
+function nodes(items: Inline[]): PMNode[] {
+  return items.flatMap((item) => {
+    if (item.kind !== "text")
+      return [
+        schema.node("token", {
+          item,
+          label: item.kind === "web" ? item.label : item.kind === "mention" ? "@成员" : "#引用",
+        }),
+      ];
+    if (!item.text) return [];
+    return [
+      schema.text(
+        item.text,
+        item.marks?.map((mark) => schema.mark(mark)),
+      ),
+    ];
+  });
+}
+
+function toNode(line: ProseLine): PMNode {
+  if (line.kind === "table") {
+    const rows = line.rows.map((cells) =>
+      schema.node(
+        "row",
+        null,
+        cells.map((c) => schema.node("cell", null, nodes(c))),
+      ),
+    );
+    return schema.node("table", { align: line.align ?? [] }, rows);
+  }
+  if ("text" in line)
+    return schema.node(
+      line.kind === "code" ? "codeBlock" : "check",
+      line.kind === "check" ? { checked: line.checked } : null,
+      line.text ? schema.text(line.text) : undefined,
+    );
+  return schema.node(
+    line.kind,
+    line.kind === "heading" ? { level: line.level } : null,
+    nodes(line.content),
+  );
+}
+
+export function createEditor(
+  host: HTMLElement,
+  initial: Prose | undefined,
+  changed: () => void,
+  trigger: (key: "@" | "#") => void,
+) {
+  const doc = initial?.data.length ? schema.node("doc", null, initial.data.map(toNode)) : undefined;
+  const state = EditorState.create({
+    schema,
+    doc,
+    plugins: [
+      history(),
+      shortcuts,
+      keymap({
+        "Mod-z": undo,
+        "Mod-y": redo,
+        "Shift-Mod-z": redo,
+        Backspace: undoInputRule,
+        "Mod-b": toggleMark(schema.marks.bold),
+        "Mod-i": toggleMark(schema.marks.italic),
+        "Mod-`": toggleMark(schema.marks.code),
+      }),
+      keymap(baseKeymap),
+    ],
+  });
+  return new EditorView(host, {
+    state,
+    dispatchTransaction(this: EditorView, transaction) {
+      this.updateState(this.state.apply(transaction));
+      if (transaction.docChanged) changed();
+    },
+    handleTextInput(view, from, _to, text) {
+      const node = view.state.doc.resolve(from);
+      if (node.parent.type.spec.code || node.parent.type.name === "check") return false;
+      if (
+        text === "@" &&
+        (!node.parentOffset || !/[A-Za-z0-9]/.test(node.nodeBefore?.text?.at(-1) ?? ""))
+      ) {
+        trigger(text);
+        return true;
+      }
+      if (text === "#") trigger(text);
+      return false;
+    },
+    handleDOMEvents: {
+      paste: pasteTable,
+      // Leave the native dialog's Escape action intact. ProseMirror otherwise consumes it.
+      keydown: (_view, event) => event.key === "Escape" && !event.isComposing,
+    },
+    attributes: { role: "textbox", "aria-label": "正文", "aria-multiline": "true" },
+  });
+}
+
+export function insert(view: EditorView, item: Inline, label: string, hash = false) {
+  const { state } = view;
+  const tr = state.tr;
+  const start = state.selection.from;
+  if (hash && start > 0 && state.doc.textBetween(start - 1, start) === "#")
+    tr.delete(start - 1, start);
+  view.dispatch(tr.replaceSelectionWith(schema.node("token", { item, label })).scrollIntoView());
+  view.focus();
+}
+
+export function format(view: EditorView, style: string) {
+  const mark = schema.marks[style];
+  const command = mark ? toggleMark(mark) : setBlockType(schema.nodes[style]);
+  command(view.state, view.dispatch);
+  view.focus();
+}
+
+function content(row: PMNode): Inline[] {
+  const items: Inline[] = [];
+  row.forEach((child) => {
+    if (child.type.name === "token") {
+      items.push(child.attrs.item);
+      return;
+    }
+    const marks = child.marks.map((mark) => mark.type.name as Format);
+    items.push({ kind: "text", text: child.textContent, marks: marks.length ? marks : undefined });
+  });
+  return items;
+}
+
+function lineData(row: PMNode): ProseLine {
+  const kind = row.type.name;
+  if (kind === "codeBlock") return { kind: "code", text: row.textContent };
+  if (kind === "check") return { kind, text: row.textContent, checked: row.attrs.checked };
+  if (kind === "heading") return { kind, level: row.attrs.level, content: content(row) };
+  if (kind === "table")
+    return {
+      kind,
+      align: row.attrs.align,
+      rows: row.children.map((tr) => tr.children.map(content)),
+    };
+  return {
+    kind: kind === "quote" || kind === "bullet" || kind === "ordered" ? kind : "paragraph",
+    content: content(row),
+  };
+}
+
+export function readEditor(view: EditorView, id: string): Prose[] {
+  const data = view.state.doc.children.map(lineData);
+  return [{ id, schemaVersion: 1, type: "prose", data }];
+}
