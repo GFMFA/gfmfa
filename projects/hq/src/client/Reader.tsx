@@ -140,7 +140,7 @@ function Contribution({
 function useJumps(
   loaded: Reading | undefined,
   data: Reading | undefined,
-  { target, view, cursor }: ReturnType<typeof usePostPath>["path"],
+  { target, view, cursor, filter }: ReturnType<typeof usePostPath>["path"],
   go: ReturnType<typeof usePostPath>["go"],
 ) {
   const pending = useRef<string | undefined>(undefined);
@@ -180,10 +180,20 @@ function useJumps(
   }, [loaded, destination]);
   useLayoutEffect(() => {
     if (!target) last.current = undefined;
+    if (
+      !loaded &&
+      !filter &&
+      view === "discussion" &&
+      target &&
+      last.current !== destination &&
+      document.activeElement === document.body
+    ) {
+      document.getElementById(`entry-${target}`)?.focus({ preventScroll: true });
+    }
     // A filtered result can already contain the target, but not its neighbors.
     if (loaded && target && last.current !== destination && arrive(target))
       last.current = destination;
-  }, [target, loaded, destination]);
+  }, [target, loaded, destination, filter, view]);
   function jump(id: string) {
     if (view === "discussion" && id === target && arrive(id)) return;
     if (data?.opening.id === id) collapse(false);

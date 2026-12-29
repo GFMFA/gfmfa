@@ -218,3 +218,136 @@ test("Personal settings controls show fine-pointer hover feedback without leaks"
     assert.notDeepEqual(after, before, await target.innerText());
   }
 });
+
+test("in-app links to the same Post stay synchronized after Post view switches", async (t) => {
+  const { page, env, messages } = await visit(t);
+  const owner = await bootstrap(env, messages);
+  const head = await publish(env, owner, { ...opening("第一段内容"), title: "视图同步测试" });
+  const postUrl = `${env.ORIGIN}/?post=${head.post}`;
+  await session(page, env.ORIGIN, owner);
+  await page.goto(postUrl);
+  await page.getByRole("button", { name: "画廊" }).click();
+  await page.waitForURL((url) => url.searchParams.get("view") === "gallery");
+  await page.evaluate((href) => {
+    const a = document.createElement("a");
+    a.href = href;
+    a.textContent = "回到同一帖子";
+    document.querySelector("main")?.appendChild(a);
+  }, postUrl);
+  await page.getByRole("link", { name: "回到同一帖子" }).click();
+  await page.getByRole("button", { name: "讨论", pressed: true }).waitFor();
+});
+
+test("slow download-only Drive preview avoids collapse jump and Drive list hover covers file metadata", async (t) => {
+  const { page, env, messages } = await visit(t);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const owner = await bootstrap(env, messages);
+  google(t);
+  const client = app(env, owner);
+  const bytes = Buffer.from("场记内容\n");
+  const file = { ...upload("场记.txt", bytes), kind: "file", space: "commons" };
+  await client.post("begin", file);
+  await client.put(file.id, `bytes 0-${bytes.length - 1}/${bytes.length}`, bytes);
+
+  await session(page, env.ORIGIN, owner);
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  const rowBtn = page.getByRole("button", { name: "预览场记.txt" });
+  await rowBtn.waitFor();
+  await rowBtn.hover();
+  const hoverSpan = await page.evaluate(() => {
+    const list = document.querySelector<HTMLElement>(".drive-list");
+    const btn = document.querySelector<HTMLElement>(".drive-list .drive-name");
+    const size = btn?.querySelector<HTMLElement>(".time");
+    if (!list || !btn || !size) return null;
+    const glideW = Number.parseFloat(list.style.getPropertyValue("--glide-width") || "0");
+    return {
+      glideW,
+      btnW: btn.getBoundingClientRect().width,
+      sizeInside: btn.contains(size),
+    };
+  });
+  assert.ok(
+    hoverSpan?.sizeInside && Math.abs(hoverSpan.btnW - hoverSpan.glideW) <= 1,
+    JSON.stringify(hoverSpan),
+  );
+
+  const release = Promise.withResolvers<void>();
+  await page.route(
+    "**/api/links",
+    async (route) => {
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await rowBtn.click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("status").waitFor({ timeout: 5000 });
+    const loadingBox = await dialog.boundingBox();
+    release.resolve();
+    await dialog.getByText("此格式暂不支持预览，请下载原件查看。").waitFor();
+    const loadedBox = await dialog.boundingBox();
+    assert.ok(
+      loadingBox &&
+        loadedBox &&
+        Math.abs(loadingBox.width - loadedBox.width) < 1 &&
+        Math.abs(loadingBox.height - loadedBox.height) <= 8,
+      JSON.stringify({ loadingBox, loadedBox }),
+    );
+  } finally {
+    release.resolve();
+  }
+});
+
+test("mobile Post entry and photo action controls satisfy 44px touch targets without overflow", async (t) => {
+  const { page, env, messages } = await visit(t, true);
+  const owner = await bootstrap(env, messages);
+  google(t);
+  const client = app(env, owner);
+  const file = { ...upload("渡口.png", png), kind: "attachment", space: "commons" };
+  await client.post("begin", file);
+  const stored = (await (
+    await client.put(file.id, `bytes 0-${png.length - 1}/${png.length}`, png)
+  ).json()) as { handle: string };
+  const head = await publish(env, owner, {
+    ...opening("先看照片"),
+    title: "移动端热区检查",
+    blocks: [
+      {
+        type: "attachment",
+        id: crypto.randomUUID(),
+        schemaVersion: 1,
+        data: { handle: stored.handle },
+      },
+    ],
+  });
+  await publish(env, owner, { ...opening("收到，明天见。"), post: head.post });
+
+  await session(page, env.ORIGIN, owner);
+  await page.goto(`${env.ORIGIN}/?post=${head.post}`);
+  await page.getByRole("button", { name: "回复", exact: true }).waitFor();
+  const audit = await page.evaluate(() => {
+    const overflow = document.documentElement.scrollWidth - window.innerWidth;
+    const controls = [
+      ...document.querySelectorAll<HTMLElement>(
+        ".entry-actions button, .copy-photo, .more:not(.whole)",
+      ),
+    ]
+      .filter((el) => el.getBoundingClientRect().width > 0)
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          name: el.getAttribute("aria-label") || el.textContent?.trim(),
+          w: Math.round(r.width),
+          h: Math.round(r.height),
+        };
+      });
+    return { overflow, controls };
+  });
+  assert.equal(audit.overflow, 0, JSON.stringify(audit));
+  assert.ok(audit.controls.length >= 4, JSON.stringify(audit));
+  for (const c of audit.controls) {
+    assert.ok(c.w >= 44 && c.h >= 44, JSON.stringify(c));
+  }
+});

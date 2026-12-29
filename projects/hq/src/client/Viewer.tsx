@@ -271,7 +271,7 @@ export function Preview({
   close,
 }: {
   current: Picture | undefined;
-  expectedKind?: "image" | "pdf";
+  expectedKind?: "image" | "pdf" | "file";
   sequence?: Sequence;
   close: () => void;
 }) {
@@ -293,18 +293,23 @@ export function Preview({
     return () => window.removeEventListener("keydown", step);
   }, [files, index, last, move]);
   const url = origin && current ? `${origin}/m/${current.id}` : undefined;
-  const image = current ? current.mime.startsWith("image/") : expectedKind !== "pdf";
+  const image = current ? current.mime.startsWith("image/") : expectedKind === "image";
   const pdf = current ? current.mime === "application/pdf" : expectedKind === "pdf";
   const downloadOnly = !image && !pdf;
   return (
     <div
       className={image ? "viewer lightbox" : downloadOnly ? "viewer download-only" : "viewer pdf"}
     >
-      {!current && (
-        <span className={pdf ? "pdf-loading" : "image-loading"} role="status">
-          正在读取网盘…
-        </span>
-      )}
+      {!current &&
+        (downloadOnly ? (
+          <p className="download-loading" role="status">
+            正在读取网盘…
+          </p>
+        ) : (
+          <span className={pdf ? "pdf-loading" : "image-loading"} role="status">
+            正在读取网盘…
+          </span>
+        ))}
       {current && !failed && <Full asset={current} url={url} key={current.id} />}
       <ErrorText message={failed ? "无法连接媒体服务，请重试。" : ""} retry={repeat} />
       <div className="viewer-tools row wrap">

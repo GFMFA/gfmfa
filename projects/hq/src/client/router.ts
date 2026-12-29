@@ -52,6 +52,14 @@ function subscribe(listener: () => void) {
   };
 }
 
+export function syncLocation() {
+  current = readLocation();
+}
+
+export function subscribeLocation(listener: () => void) {
+  return subscribe(listener);
+}
+
 export function useLocation(): LocationSnapshot {
   return useSyncExternalStore(
     subscribe,
@@ -110,12 +118,16 @@ function runWithTransition(kind: TransitionKind, version: number, commit: () => 
     if (version === navVersion) flushSync(commit);
   });
   activeTransition = transition;
-  void transition.finished.finally(() => {
-    if (activeTransition === transition) {
-      activeTransition = undefined;
-      delete document.documentElement.dataset.transition;
-    }
-  });
+  void transition.ready.catch(() => {});
+  void transition.updateCallbackDone.catch(() => {});
+  void transition.finished
+    .catch(() => {})
+    .finally(() => {
+      if (activeTransition === transition) {
+        activeTransition = undefined;
+        delete document.documentElement.dataset.transition;
+      }
+    });
 }
 
 function closeOpenPopovers() {

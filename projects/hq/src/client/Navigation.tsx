@@ -3,6 +3,7 @@ import type { Calls } from "../http.ts";
 import type { Order } from "../reading.ts";
 import { call, HttpError, useLoad } from "./api.ts";
 import { Popover } from "./Controls.tsx";
+import { subscribeLocation, syncLocation } from "./router.ts";
 import { deviceStorage, forgetPost, saveScroll } from "./session.ts";
 
 export function arrive(id: string) {
@@ -47,9 +48,13 @@ function here(scope: string): Path {
 export function usePostPath(scope: string) {
   const [path, setPath] = useState(() => here(scope));
   useEffect(() => {
-    const back = () => setPath(here(scope));
-    addEventListener("popstate", back);
-    return () => removeEventListener("popstate", back);
+    const sync = () => setPath(here(scope));
+    addEventListener("popstate", sync);
+    const unsubscribe = subscribeLocation(sync);
+    return () => {
+      removeEventListener("popstate", sync);
+      unsubscribe();
+    };
   }, [scope]);
   function search(filter: string) {
     const url = new URL(location.href);
@@ -61,6 +66,7 @@ export function usePostPath(scope: string) {
     deviceStorage(() => sessionStorage.setItem(scope + pageKey, filter));
     if (path.cursor) history.pushState({ pageKey }, "", url);
     else history.replaceState({ pageKey }, "", url);
+    syncLocation();
     setPath({ ...path, filter, target: undefined, cursor: undefined });
   }
   function go(changes: Partial<Omit<Path, "filter">>) {
@@ -78,6 +84,7 @@ export function usePostPath(scope: string) {
     });
     saveScroll();
     history.pushState({ pageKey }, "", url);
+    syncLocation();
     setPath({ ...path, ...changes });
   }
   return { path, go, search };

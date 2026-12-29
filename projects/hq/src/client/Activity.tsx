@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import { call, useLoad, useTask } from "./api.ts";
 import { ErrorText, Loading } from "./Controls.tsx";
+import { glideHandlers } from "./motion.ts";
 import { Avatar, historicalName } from "./Profiles.tsx";
 import { type Summary, spacePath } from "./scope.ts";
 import { useReturnScroll } from "./session.ts";
@@ -36,6 +37,7 @@ function MarkRead({
 
 export default function Activity({ spaces }: { spaces: Summary[] }) {
   const { data, error, reload } = useLoad("activity", {});
+  const glide = glideHandlers("a.row-hit");
   useReturnScroll(!!data);
   if (!data)
     return error ? <ErrorText message={error} retry={reload} /> : <Loading layout="activity" />;
@@ -49,7 +51,7 @@ export default function Activity({ spaces }: { spaces: Summary[] }) {
   const names = new Map(spaces.map((space) => [space.id, space.name]));
   const group = (title: string, rows: typeof data.ambient) =>
     rows.length > 0 && (
-      <section>
+      <section className="glide-y" {...glide}>
         <h3>{title}</h3>
         {Array.from(
           Map.groupBy(rows, (row) => row.post),
@@ -133,7 +135,7 @@ export default function Activity({ spaces }: { spaces: Summary[] }) {
         </div>
       )}
       {data.notices.length > 0 && (
-        <section>
+        <section className="glide-y" {...glide}>
           <h3>
             其他提示　<small>不计入未读</small>
           </h3>

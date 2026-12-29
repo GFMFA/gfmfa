@@ -215,6 +215,10 @@
   .drive-link {
     min-height: 44px;
   }
+  .copy-photo {
+    width: 44px;
+    min-width: 44px;
+  }
 }
 .filter-line {
   border-bottom: 1px solid var(--rule);

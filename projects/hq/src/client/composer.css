@@ -326,7 +326,7 @@ dialog:has(.compose) {
     min-width: min(100%, 68px);
   }
   .draft-details :where(.row) > :where(button) {
-    min-width: 40px;
+    min-width: 44px;
   }
 }
 .draft-footer {

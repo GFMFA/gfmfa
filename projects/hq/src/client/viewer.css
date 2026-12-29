@@ -24,6 +24,9 @@ dialog:has(.viewer.pdf, .lightbox) h2 {
   color: var(--muted);
   font-size: 13px;
 }
+.download-loading {
+  color: var(--muted);
+}
 .viewer .viewer-tools {
   margin-top: 12px;
   font-size: 13px;
@@ -239,7 +242,7 @@ dialog:has(.viewer.lightbox)::backdrop {
     border-radius: 8px;
   }
   .viewer-action {
-    padding-inline: 10px;
+    padding-inline: 9px;
     font-size: 13px;
   }
   .viewer-tools .viewer-arrows {
@@ -251,7 +254,7 @@ dialog:has(.viewer.lightbox)::backdrop {
     height: 44px;
   }
   .viewer-tools .viewer-close {
-    padding-inline: 12px;
+    padding-inline: 10px;
   }
 }
 @media (max-width: 570px) {
@@ -264,7 +267,7 @@ dialog:has(.viewer.lightbox)::backdrop {
 @media (max-width: 365px) {
   .viewer:not(.download-only) .viewer-info {
     order: -2;
-    flex-basis: calc(100% - 62px);
+    flex: 1 1 calc(100% - 62px);
     padding-bottom: 0;
     border-bottom: 0;
   }

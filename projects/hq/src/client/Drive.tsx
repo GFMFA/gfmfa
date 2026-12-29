@@ -391,7 +391,8 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
                       {layout === "list" && (
                         <Glyph folder={false} image={file.mime.startsWith("image/")} />
                       )}
-                      {file.name}
+                      <span className="grow">{file.name}</span>
+                      {layout === "list" && <small className="time">{fileSize(file.bytes)}</small>}
                     </span>
                   </button>
                 ) : (
@@ -404,9 +405,6 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
                       {item.name}
                     </span>
                   </a>
-                )}
-                {file && layout === "list" && (
-                  <small className="time">{fileSize(file.bytes)}</small>
                 )}
                 {(!space.archived || file) && (
                   <Tools

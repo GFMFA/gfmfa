@@ -60,7 +60,7 @@ export function Inspect({
         ? "image"
         : item.mime === "application/pdf"
           ? "pdf"
-          : undefined
+          : "file"
       : undefined;
   return (
     <Dialog dismissOnOutside title={current?.name ?? "网盘预览"} close={close}>

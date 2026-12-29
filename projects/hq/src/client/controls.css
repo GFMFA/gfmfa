@@ -223,13 +223,11 @@ dialog h2 {
     }
   }
   .post-list.glide-y,
-  .space-group.glide-y {
-    --glide-inset-y: 3px;
-    --glide-inset-x: -8px;
-  }
+  .space-group.glide-y,
+  .feed .glide-y,
   .drive-list.glide-y {
     --glide-inset-y: 3px;
-    --glide-inset-x: -6px;
+    --glide-inset-x: -8px;
   }
   .switch.glide-x {
     --glide-inset-x: 2px;
@@ -274,6 +272,7 @@ dialog h2 {
   :where(
     .post-list.glide-y .row-hit,
     .space-group.glide-y .row-hit,
+    .feed .glide-y .row-hit,
     .drive-list.glide-y .row-hit,
     .switch.glide-x button,
     .destinations.glide-x > a:not(.brand, .personal)
@@ -323,6 +322,12 @@ button.row-hit:enabled:is(:active, [data-touch]) {
   padding: 0;
   width: 32px;
   flex: none;
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .more:not(.whole) {
+    width: 44px;
+    min-width: 44px;
+  }
 }
 .more .chevron {
   display: none;

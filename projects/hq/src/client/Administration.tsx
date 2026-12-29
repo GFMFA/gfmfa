@@ -5,6 +5,7 @@ import { call, useLoad, useTask } from "./api.ts";
 import { Confirm, Dialog, ErrorText, Loading } from "./Controls.tsx";
 import { fileSize } from "./file-size.ts";
 import { Invitations } from "./Invitations.tsx";
+import { glideHandlers } from "./motion.ts";
 import { Identity } from "./Profiles.tsx";
 import { useLocation } from "./router.ts";
 import { useReturnScroll } from "./session.ts";
@@ -218,6 +219,7 @@ function Manage({ person, reload }: { person: Person; reload: () => void }) {
 
 export default function Administration({ self }: { self: string }) {
   const loc = useLocation();
+  const navGlide = glideHandlers("a[href]");
   const section = new URLSearchParams(loc.search).get("section");
   const members = section === "members";
   const orphans = section === "orphans";
@@ -229,7 +231,7 @@ export default function Administration({ self }: { self: string }) {
           成员通讯录
         </a>
       </div>
-      <nav className="row destinations" aria-label="组织管理">
+      <nav className="row destinations glide-x" aria-label="组织管理" {...navGlide}>
         <a href="/admin" aria-current={!members && !orphans ? "page" : undefined}>
           邀请成员
         </a>
