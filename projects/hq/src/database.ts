@@ -134,6 +134,9 @@ async function protect(env: Env, tx: Change) {
   invalidate(tx);
   const intent = tx.effects.length
     ? await prepare(env, tx.revision, tx.effects).catch(() => {
+        console.error(
+          "Cannot confirm the authorization ledger intent. Check R2 and ledger continuity.",
+        );
         throw new Refusal("暂时无法安全记录变更，请稍后重试。", 503);
       })
     : null;

@@ -75,6 +75,7 @@ export async function media(env: Env, request: Request) {
     requireThat(match && (request.method === "GET" || request.method === "HEAD"));
     return await download(env, request, headers, match[1]);
   } catch (error) {
+    if (!(error instanceof Refusal)) console.error("Unexpected failure serving HQ media.");
     return new Response(null, { status: error instanceof Refusal ? error.status : 503, headers });
   }
 }

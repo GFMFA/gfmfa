@@ -121,7 +121,13 @@ export default {
     }
   },
   async fetch(request: Request, env: Env): Promise<Response> {
-    if (env.MAINTENANCE !== "open" || (await closed(env).catch(() => true)))
+    if (
+      env.MAINTENANCE !== "open" ||
+      (await closed(env).catch(() => {
+        console.error("Cannot read the HQ maintenance gate. Check D1 availability.");
+        return true;
+      }))
+    )
       return new Response(request.method === "HEAD" ? null : "服务暂停，请稍后再试。", {
         status: 503,
         headers: {
