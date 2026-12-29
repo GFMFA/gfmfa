@@ -122,6 +122,7 @@ export function Dialog({
 export function Confirm({
   title,
   confirm,
+  blocked,
   destructive,
   children,
   accept,
@@ -129,6 +130,7 @@ export function Confirm({
 }: {
   title: string;
   confirm: string;
+  blocked?: string;
   destructive?: boolean;
   children: ReactNode;
   accept: () => Promise<void>;
@@ -139,7 +141,7 @@ export function Confirm({
     <Dialog title={title} close={close}>
       <div className="stack decision">
         {children}
-        <ErrorText message={task.error} />
+        <ErrorText message={blocked || task.error} />
         <div className="row wrap">
           <button type="button" className="end" disabled={task.busy} onClick={close}>
             取消
@@ -147,7 +149,7 @@ export function Confirm({
           <button
             type="button"
             className={destructive ? "primary irreversible" : "primary"}
-            disabled={task.busy}
+            disabled={task.busy || !!blocked}
             onClick={() =>
               task.run(async () => {
                 await accept();

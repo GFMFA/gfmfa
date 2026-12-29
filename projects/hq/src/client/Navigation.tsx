@@ -1,8 +1,7 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Calls } from "../http.ts";
-import { reference } from "../projections.ts";
 import type { Order } from "../reading.ts";
-import { call, HttpError } from "./api.ts";
+import { call, HttpError, useLoad } from "./api.ts";
 import { Popover } from "./Controls.tsx";
 import { deviceStorage, forgetPost, saveScroll } from "./session.ts";
 
@@ -117,41 +116,46 @@ export function OrderMenu({
   );
 }
 
-export function useUpdate(
-  loaded: Calls["readPost"]["output"] | undefined,
-  query: Calls["readPost"]["input"],
-) {
-  const encoded = JSON.stringify(query);
+export function usePostPage(query: Calls["readPost"]["input"]) {
+  // A foreground correction can overtake a pending sort or page request.
+  const corrected = useRef(0);
+  const currentPage = useCallback(
+    (page: Calls["readPost"]["output"]) => page.through >= corrected.current,
+    [],
+  );
+  const page = useLoad("readPost", query, currentPage);
+  const loaded = page.data;
+  const encoded = JSON.stringify(page.applied ?? query);
   const [update, set] = useState<Calls["changes"]["output"] | null>();
+  const denied = update === null;
   useEffect(() => {
+    // Once access ends, a response from a pending view change cannot reopen this Post.
+    if (denied) return;
     let live = true;
+    let revision = 0;
     set(undefined);
     let reading: Calls["readPost"]["output"] | undefined;
     function refresh() {
-      if (!loaded) return;
+      if (!live || !loaded) return;
+      const request = ++revision;
       const post = loaded.post;
       const current = reading ?? loaded;
-      const versions = Object.fromEntries(
-        [current.opening, ...current.replies].flatMap((row) =>
-          row.blocks
-            .filter(reference)
-            .map((block) => [block.data.target, current.links[block.data.target]?.version ?? 0]),
-        ),
-      );
       call("changes", {
         ...JSON.parse(encoded),
         after: post.last,
         through: current.through,
-        versions,
+        versions: current.linkVersions,
       })
         .then((result) => {
-          if (!live) return;
+          if (!live || request !== revision) return;
+          corrected.current = result.through;
           reading = result.reading ?? reading;
           set({ ...result, reading });
         })
         .catch((error) => {
           if (!live) return;
           if (error instanceof HttpError && error.status === 404) {
+            live = false;
             set(null);
             forgetPost(post.id);
             return;
@@ -164,6 +168,6 @@ export function useUpdate(
       live = false;
       window.removeEventListener("hq-refresh", refresh);
     };
-  }, [loaded, encoded]);
-  return update;
+  }, [loaded, encoded, denied]);
+  return { ...page, update };
 }

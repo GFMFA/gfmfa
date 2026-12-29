@@ -10,6 +10,7 @@ import { type Destination, text, useDraft } from "./draft.ts";
 import { createEditor } from "./editor.ts";
 import { ReadContext } from "./Inline.tsx";
 import { DraftTargets, Insert } from "./Insert.tsx";
+import { historicalName } from "./Profiles.tsx";
 import { Browse, Link, type ResolvedLinks, useDriveLinks } from "./References.tsx";
 import "./composer.css";
 
@@ -48,18 +49,14 @@ function keepCaretVisible(view: EditorView) {
 
 function Passage({
   part,
-  active,
-  views,
-  write,
+  passages,
   picker,
   post,
   frozen,
   number,
 }: {
   part: Prose;
-  active: React.RefObject<EditorView | null>;
-  views: React.RefObject<Map<string, EditorView>>;
-  write: React.RefObject<() => void>;
+  passages: ReturnType<typeof useDraft>["passages"];
   picker: (key: "@" | "#") => void;
   post?: string;
   frozen: boolean;
@@ -69,25 +66,19 @@ function Passage({
   const [initial] = useState(part);
   useLayoutEffect(() => {
     if (!host.current) return;
-    const view = createEditor(
-      host.current,
-      initial,
-      () => write.current(),
-      (trigger) => {
-        if (trigger === "@" || post) picker(trigger);
-      },
-    );
-    views.current.set(initial.id, view);
-    active.current = view;
+    const view = createEditor(host.current, initial, passages.changed, (trigger) => {
+      if (trigger === "@" || post) picker(trigger);
+    });
+    const release = passages.attach(initial.id, view);
     const detach = keepCaretVisible(view);
     return () => {
       detach?.();
-      views.current.delete(initial.id);
+      release();
       view.destroy();
     };
-  }, [initial, post, active, views, write, picker]);
+  }, [initial, post, passages, picker]);
   useLayoutEffect(() => {
-    const view = views.current.get(initial.id);
+    const view = passages.at(initial.id);
     view?.setProps({
       editable: () => !frozen,
       attributes: ({ doc }) => ({
@@ -103,12 +94,12 @@ function Passage({
         "aria-label": number === 1 ? "正文" : `正文 ${number}`,
       }),
     });
-  }, [views, initial, frozen, number]);
+  }, [passages, initial, frozen, number]);
   return (
     <div
       ref={host}
       onFocusCapture={() => {
-        active.current = views.current.get(initial.id) ?? null;
+        passages.focus(initial.id);
       }}
     />
   );
@@ -170,7 +161,7 @@ function Contents({
   links?: ResolvedLinks;
   files: ReturnType<typeof useAttachments>;
 }) {
-  const { views, editor, write, uploads } = draft;
+  const { passages, uploads } = draft;
   let passage = 0;
   return (
     <div className="draft-body">
@@ -180,9 +171,7 @@ function Contents({
             <Passage
               key={part.id}
               part={part}
-              views={views}
-              active={editor}
-              write={write}
+              passages={passages}
               picker={setPicker}
               post={post}
               frozen={frozen}
@@ -206,11 +195,17 @@ function Contents({
   );
 }
 
-function ReplyCaption({ target, name }: { target: Pick<Entry, "seq" | "summary">; name: string }) {
+function ReplyCaption({
+  target,
+  author,
+}: {
+  target: Pick<Entry, "seq" | "summary">;
+  author: { name: string; active: boolean };
+}) {
   return (
     <div className="reply-context">
       <strong>
-        回复 {name} · #{target.seq}
+        回复 {historicalName(author.name, author.active)} · #{target.seq}
       </strong>
       <span>{target.summary}</span>
     </div>
@@ -225,8 +220,7 @@ function ReplyOnAnotherPage({ post, id }: { post: string; id: string }) {
     return () => window.removeEventListener("hq-refresh", reload);
   }, [reload]);
   const target = data?.replies.find((row) => row.id === id && !row.unavailable);
-  if (data && target)
-    return <ReplyCaption target={target} name={data.bylines[target.author].name} />;
+  if (data && target) return <ReplyCaption target={target} author={data.bylines[target.author]} />;
   if (error && error !== "此内容不可用") return <ErrorText message={error} retry={reload} />;
   return <span>{data || error ? "回复 此内容不可用" : "正在读取回复对象"}</span>;
 }
@@ -237,7 +231,7 @@ function ReplyContext({ edit, replyTo, entries }: Props) {
   if (!replyTo) return <span className="pin">写回复</span>;
   const target = entries?.find((row) => row.id === replyTo.id) ?? reading?.targets[replyTo.id];
   if (target && reading)
-    return <ReplyCaption target={target} name={reading.bylines[target.author].name} />;
+    return <ReplyCaption target={target} author={reading.bylines[target.author]} />;
   return <ReplyOnAnotherPage post={replyTo.post} id={replyTo.id} />;
 }
 
@@ -378,10 +372,7 @@ function Writing(props: Props & { restart: () => void }) {
             post={post}
             frozen={frozen}
             busy={task.busy || pending}
-            copy={async () => {
-              const current = await links.refresh();
-              return current && draft.copy(current);
-            }}
+            copy={() => draft.copy(links.resolve)}
             restart={
               conflict && !locked
                 ? () => {

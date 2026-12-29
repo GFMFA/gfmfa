@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { call, useLoad, useTask } from "./api.ts";
 import { ErrorText, Loading } from "./Controls.tsx";
 import { stamp } from "./PostList.tsx";
+import { historicalName } from "./Profiles.tsx";
 import { type Summary, spacePath } from "./scope.ts";
 import { useReturnScroll } from "./session.ts";
 
@@ -70,19 +71,19 @@ export default function Activity({ spaces }: { spaces: Summary[] }) {
                     >
                       <small className="cap sequence">#{item.seq}</small>
                       <span>
-                        <strong>{item.author}</strong>：
+                        <strong>{historicalName(item.author, !!item.authorActive)}</strong>：
                         <span>{data.previews[item.entry] || "查看回复"}</span>
                       </span>
                     </a>
                   ),
               );
             return (
-              <section key={post} className="list-row thread" aria-label={subject}>
+              <section key={post} className="list-row post-activity" aria-label={subject}>
                 <div className="row">
                   <a className="grow row-hit" href={head ? `${url}&target=${head.entry}` : url}>
                     <strong className="subject">{subject}</strong>
                     <small>
-                      {head && `${head.author} · `}
+                      {head && `${historicalName(head.author, !!head.authorActive)} · `}
                       {names.get(first.space)} · {stamp(first.at)}
                     </small>
                   </a>

@@ -75,25 +75,25 @@ test("direct and ambient replies to one Post explain one read action", async (t)
   await page.goto(`${env.ORIGIN}/activity`);
   await page.getByRole("link", { name: "动态，3 条未读" }).waitFor();
   await page.getByText("我来帮忙", { exact: true }).waitFor();
-  const thread = page.getByRole("region", { name: "找一位剪辑" });
-  assert.equal(await thread.count(), 1);
-  await thread.getByRole("link", { name: /徐川.*我来吧/ }).waitFor();
-  await thread.getByRole("link", { name: /唐晓.*我来帮忙/ }).waitFor();
-  assert.match(await thread.innerText(), /同帖.*未读/);
-  await thread.getByRole("button", { name: "整帖标为已读" }).tap();
+  const postGroup = page.getByRole("region", { name: "找一位剪辑" });
+  assert.equal(await postGroup.count(), 1);
+  await postGroup.getByRole("link", { name: /徐川.*我来吧/ }).waitFor();
+  await postGroup.getByRole("link", { name: /唐晓.*我来帮忙/ }).waitFor();
+  assert.match(await postGroup.innerText(), /同帖.*未读/);
+  await postGroup.getByRole("button", { name: "整帖标为已读" }).tap();
   await page.getByRole("link", { name: "动态，1 条未读" }).waitFor();
   await page.getByRole("link", { name: /船票已取/ }).waitFor();
-  assert.equal(await thread.count(), 0);
+  assert.equal(await postGroup.count(), 0);
 });
 
 // #103, #104 and #107. Keep the top bar synchronized after on-demand clearing.
-test("the mobile activity badge clears when the Member marks a thread read", async (t) => {
+test("the mobile activity badge clears when the Member marks a Post read", async (t) => {
   const setup = await visit(t, true);
   const { env, page, messages } = setup;
   const lead = await bootstrap(env, messages);
-  const guest = await colleague(setup, lead);
+  const member = await colleague(setup, lead);
   await publish(env, lead, opening("明天下午三点集合"));
-  await session(page, env.ORIGIN, guest);
+  await session(page, env.ORIGIN, member);
   await page.goto(env.ORIGIN);
   const link = page.getByRole("link", { name: /动态/ });
   await link.getByText("1", { exact: true }).waitFor();

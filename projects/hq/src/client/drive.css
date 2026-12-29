@@ -69,7 +69,7 @@
   gap: 16px;
   font-size: 15px;
 }
-.drive-list .drive-name {
+.drive-item .drive-name {
   display: block;
   flex: 1;
   min-width: 0;
@@ -113,8 +113,17 @@
   background: var(--chip);
   border: 1px solid var(--rule);
   border-radius: 3px;
-  padding-left: 10px;
   gap: 0;
+}
+.drive-grid .drive-folder .drive-name {
+  display: flex;
+  align-self: stretch;
+  align-items: center;
+  padding-left: 9px;
+}
+.drive-grid .drive-folder .drive-name > .row {
+  min-height: 44px;
+  padding-block: 7px;
 }
 .drive-grid .drive-file {
   display: grid;
@@ -137,6 +146,9 @@
 .drive-grid .drive-file .drive-name > .row {
   min-height: 44px;
   padding-right: 38px;
+  padding-block: 6px;
+  line-height: 1.5;
+  text-wrap: pretty;
 }
 .drive-grid .copy-result {
   justify-self: start;
@@ -168,7 +180,7 @@
     background: transparent;
   }
   .drive-name:hover .tile,
-  .drive-grid .drive-folder:hover {
+  .drive-grid .drive-folder:has(.drive-name:hover) {
     border-color: var(--selected-border);
   }
   .crumbs a:hover {
@@ -210,9 +222,6 @@
   }
   .drive-grid .drive-item {
     font-size: inherit;
-  }
-  .drive-grid .drive-folder {
-    padding-left: 8px;
   }
   .drive-grid .drive-name > .row {
     gap: 5px;

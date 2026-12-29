@@ -2,11 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Calls } from "../http.ts";
 import type { Entry } from "../records.ts";
 import { Actions } from "./Actions.tsx";
-import { call, useLoad } from "./api.ts";
+import { call } from "./api.ts";
 import { Blocks } from "./Blocks.tsx";
 import { ErrorText, Loading, Switch, Unavailable } from "./Controls.tsx";
 import { EntryPreview, ReadContext } from "./Inline.tsx";
-import { arrive, OrderMenu, usePostPath, useUpdate, views } from "./Navigation.tsx";
+import { arrive, OrderMenu, usePostPage, usePostPath, views } from "./Navigation.tsx";
 import { Composer } from "./Page.tsx";
 import { stamp } from "./PostList.tsx";
 import { Byline } from "./Profiles.tsx";
@@ -290,8 +290,7 @@ function useReading(id: string, path: ReturnType<typeof usePostPath>["path"]) {
   const { view, target, cursor, filter } = path;
   const order = view === "discussion" ? path.order : path[view];
   const query = { id, order, target, cursor, view, filter: view === "table" ? filter : undefined };
-  const { data: loaded, ready, error, reload } = useLoad("readPost", query);
-  const update = useUpdate(loaded, query);
+  const { data: loaded, ready, error, reload, update } = usePostPage(query);
   const visible = update?.reading ?? loaded;
   const data =
     visible && update ? { ...visible, post: { ...visible.post, locked: update.locked } } : visible;

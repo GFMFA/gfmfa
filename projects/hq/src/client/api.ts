@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Calls } from "../http.ts";
 
+export class NetworkError extends Error {}
+
 export class HttpError extends Error {
   status: number;
   suggestedName?: string;
@@ -11,10 +13,16 @@ export class HttpError extends Error {
   }
 
   static async from(response: Response, fallback = "服务暂时不可用，请稍后重试。") {
-    const body = await response
-      .json<{ error: string; suggestedName?: string }>()
-      .catch(() => undefined);
-    return new HttpError(response.status, body?.error || fallback, body?.suggestedName);
+    if (!response.headers.get("content-type")?.includes("application/json"))
+      return new HttpError(response.status, fallback);
+    try {
+      const body = await response.json<{ error: string; suggestedName?: string }>();
+      return new HttpError(response.status, body.error || fallback, body.suggestedName);
+    } catch {
+      // The body may contain private content. Keep the status for access checks.
+      console.warn("Unreadable HQ error response.", response.status);
+      return new HttpError(response.status, fallback);
+    }
   }
 }
 
@@ -30,12 +38,12 @@ export async function call<K extends keyof Calls>(
       body: JSON.stringify(input),
     });
   } catch {
-    throw new Error("网络连接中断，请检查网络后重试。");
+    throw new NetworkError("网络连接中断，请检查网络后重试。");
   }
-  if (!response.headers.get("content-type")?.includes("application/json"))
-    throw new Error("服务暂时不可用，请稍后重试。");
   if (response.status === 401) window.dispatchEvent(new Event("hq-session-ended"));
   if (!response.ok) throw await HttpError.from(response);
+  if (!response.headers.get("content-type")?.includes("application/json"))
+    throw new Error("服务暂时不可用，请稍后重试。");
   if (["acknowledge", "follow", "trash", "erase", "archive", "leave"].includes(name))
     window.dispatchEvent(new Event("hq-attention"));
   return response.json<Calls[K]["output"]>();
@@ -59,7 +67,11 @@ export function useTask() {
   return { busy, error, run };
 }
 
-export function useLoad<K extends keyof Calls>(name: K, input: Calls[K]["input"]) {
+export function useLoad<K extends keyof Calls>(
+  name: K,
+  input: Calls[K]["input"],
+  accept?: (value: Calls[K]["output"]) => boolean,
+) {
   const encoded = JSON.stringify(input);
   const [loaded, setData] = useState<{
     key: string;
@@ -87,7 +99,9 @@ export function useLoad<K extends keyof Calls>(name: K, input: Calls[K]["input"]
     const request: Calls[K]["input"] = JSON.parse(encoded);
     call(name, request).then(
       (result) => {
-        if (current) setData({ key: encoded, request, data: result });
+        if (!current) return;
+        if (accept && !accept(result)) return reload();
+        setData({ key: encoded, request, data: result });
       },
       (e) => {
         if (!current) return;
@@ -98,6 +112,6 @@ export function useLoad<K extends keyof Calls>(name: K, input: Calls[K]["input"]
     return () => {
       current = false;
     };
-  }, [name, encoded, refresh]);
+  }, [name, encoded, refresh, accept, reload]);
   return { data, applied: loaded?.request, ready: loaded?.key === encoded, error, reload };
 }

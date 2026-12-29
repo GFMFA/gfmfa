@@ -20,14 +20,23 @@ const layoutIcons = {
 };
 type Layout = keyof typeof layouts;
 
+function changeNotice(original: DriveItem, current: DriveItem) {
+  if (original.version === current.version) return;
+  if (original.parent !== current.parent) return "位置已更改。请取消后核对新位置。";
+  if (original.name !== current.name) return `名称已改为“${current.name}”。请取消后再试。`;
+  return "内容已更新。请取消后再试。";
+}
+
 function Name({
   item,
+  blocked,
   space,
   parent,
   close,
   done,
 }: {
   item?: DriveItem;
+  blocked?: string;
   space: string;
   parent?: string;
   close: () => void;
@@ -52,12 +61,12 @@ function Name({
           {item ? "新名称" : "文件夹名称"}
           <input name="name" required maxLength={240} defaultValue={item?.name} />
         </label>
-        <ErrorText message={task.error} />
+        <ErrorText message={blocked || task.error} />
         <div className="row">
           <button type="button" className="end" onClick={close}>
             取消
           </button>
-          <button type="submit" className="primary" disabled={task.busy}>
+          <button type="submit" className="primary" disabled={task.busy || !!blocked}>
             {item ? "保存" : "创建"}
           </button>
         </div>
@@ -66,21 +75,31 @@ function Name({
   );
 }
 
-function Move({ item, done, close }: { item: DriveItem; done: () => void; close: () => void }) {
+function Move({
+  item,
+  blocked,
+  done,
+  close,
+}: {
+  item: DriveItem;
+  blocked?: string;
+  done: () => void;
+  close: () => void;
+}) {
   const [parent, open] = useState(item.parent);
   const task = useTask();
   return (
     <Dialog title={`移动 · ${item.name}`} close={close}>
       <div className="stack">
         <Folders key={parent} parent={parent} open={open} space={item.space} omit={item.id} />
-        <ErrorText message={task.error} />
+        <ErrorText message={blocked || task.error} />
         <div className="row">
           <button type="button" className="end" onClick={close}>
             取消
           </button>
           <button
             type="button"
-            disabled={task.busy || item.parent === parent}
+            disabled={task.busy || !!blocked || item.parent === parent}
             className="primary"
             onClick={() =>
               task.run(async () => {
@@ -120,13 +139,19 @@ function Tools({
   const [copy, copied] = useState("");
   const { steward } = space;
   const canRemove = steward || item.creator === me;
-  const [dialog, set] = useState("");
+  // A foreground refresh may update the row, but cannot revise the Member's pending decision.
+  const [dialog, set] = useState<{ action: string; item: DriveItem; steward: boolean }>();
+  const action = dialog?.action;
+  const original = dialog?.item ?? item;
+  const blocked = changeNotice(original, item);
   const [reason, change] = useState("");
-  const permanent = dialog === "立即永久删除";
+  const permanent = action === "立即永久删除";
+  const removing = permanent || action === "移入回收站";
   const close = () => {
-    set("");
+    set(undefined);
     change("");
   };
+  if (removing && dialog?.steward !== steward) close();
   const done = () => {
     close();
     reload();
@@ -154,7 +179,7 @@ function Tools({
               type="button"
               onClick={(event) => {
                 event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
-                set(action);
+                set({ action, item, steward });
               }}
             >
               {action}
@@ -166,31 +191,41 @@ function Tools({
           查看副本
         </a>
       )}
-      {dialog === "重命名" && (
-        <Name item={item} space={item.space} parent={item.parent} close={close} done={done} />
+      {action === "重命名" && (
+        <Name
+          item={original}
+          blocked={blocked}
+          space={original.space}
+          parent={original.parent}
+          close={close}
+          done={done}
+        />
       )}
-      {(permanent || dialog === "移入回收站") && (
+      {removing && (
         <Confirm
-          title={dialog}
+          title={action}
+          blocked={blocked}
           destructive={permanent}
           confirm={permanent ? "确认永久删除" : "确认移入"}
           close={close}
           accept={async () => {
-            const target = { id: item.id, version: item.version };
+            const target = { id: original.id, version: original.version };
             if (permanent) await call("eraseItem", { ...target, fromTrash: false, confirm: true });
             else await call("trashItem", { ...target, reason });
             done();
           }}
         >
-          <strong className="decision-subject">{item.name}</strong>
+          <strong className="decision-subject">{original.name}</strong>
           {permanent ? (
             <p>
-              {item.kind === "folder" ? "文件夹及其全部内容（包括已移入回收站的项目）" : "这个文件"}
+              {original.kind === "folder"
+                ? "文件夹及其全部内容（包括已移入回收站的项目）"
+                : "这个文件"}
               将永久删除，无法恢复。独立副本会保留。
             </p>
           ) : (
             <p>
-              {item.kind === "folder" ? "文件夹及其内容将一同移入回收站。" : ""}30
+              {original.kind === "folder" ? "文件夹及其内容将一同移入回收站。" : ""}30
               天内可恢复。先前移除的项目保留原到期时间。
             </p>
           )}
@@ -202,7 +237,7 @@ function Tools({
           )}
         </Confirm>
       )}
-      {dialog === "移动" && <Move item={item} close={close} done={done} />}
+      {action === "移动" && <Move item={original} blocked={blocked} close={close} done={done} />}
     </>
   );
 }

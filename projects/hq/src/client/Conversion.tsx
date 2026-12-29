@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffectEvent, useLayoutEffect, useState } from "react";
 import type { Calls } from "../http.ts";
 import { matches } from "../recognition.ts";
 import { call, HttpError, useLoad, useTask } from "./api.ts";
@@ -28,7 +28,15 @@ export default function Conversion({ id, name, close }: Props) {
       </Dialog>
     );
   return (
-    <Roster id={id} name={name} close={close} options={options.data} directory={directory.data} />
+    <Roster
+      id={id}
+      name={name}
+      close={close}
+      options={options.data}
+      people={directory.data}
+      reload={directory.reload}
+      error={directory.error}
+    />
   );
 }
 
@@ -41,18 +49,49 @@ function Roster({
   name,
   close,
   options,
-  directory,
-}: { options: Options; directory: Person[] } & Props) {
-  const [people, refresh] = useState(directory);
+  people,
+  reload,
+  error,
+}: { options: Options; people: Person[]; reload: () => void; error: string } & Props) {
   const [members, select] = useState(options.selected);
   const [managers, appoint] = useState(options.managers);
   const [excluded, warn] = useState<string[]>();
   const [changed, update] = useState<string[]>();
+  const [pending, recheck] = useState<{ warning: string[]; conflict?: string }>();
+  const [refusal, refuse] = useState("");
   const [query, search] = useState("");
   const results = people.filter((person) => matches(person, query));
   const task = useTask();
+  const directoryError = (
+    <ErrorText message={error && `未能刷新成员名单。${error}`} retry={reload} />
+  );
+
+  const reconcile = useEffectEvent((current: Person[]) => {
+    const active = new Set(current.map((person) => person.id));
+    const selected = members.filter((member) => active.has(member));
+    if (selected.length === members.length) {
+      // A conflict can also mean the Space was archived or another write won.
+      if (pending?.conflict) {
+        refuse(pending.conflict);
+        recheck(undefined);
+        return;
+      }
+      if (!pending && !excluded?.some((member) => !active.has(member))) return;
+    }
+    const remaining = managers.filter((member) => active.has(member));
+    const warning = pending?.warning.filter((member) => active.has(member));
+    select(selected);
+    appoint(remaining);
+    update(warning ?? changed ?? []);
+    warn(remaining.length ? warning : undefined);
+    recheck(undefined);
+  });
+  useLayoutEffect(() => {
+    reconcile(people);
+  }, [people]);
 
   async function confirm(excluded: string[]) {
+    refuse("");
     const result = await call("makePrivate", { id, members, managers, excluded }).catch((error) => {
       if (error instanceof HttpError && error.status === 409) return error;
       throw error;
@@ -61,18 +100,13 @@ function Roster({
       location.reload();
       return;
     }
-    const current = await call("directory", {});
-    const active = new Set(current.map((person) => person.id));
-    const selected = members.filter((member) => active.has(member));
-    // A conflict can also mean the Space was archived or another write won.
-    if (result instanceof HttpError && selected.length === members.length) throw result;
-    const remaining = managers.filter((member) => active.has(member));
-    const warning = result instanceof HttpError ? excluded : result.excluded;
-    refresh(current);
-    select(selected);
-    appoint(remaining);
-    update(warning);
-    warn(remaining.length ? warning : undefined);
+    // A foreground recheck must supersede older directory reads, and vice versa.
+    recheck(
+      result instanceof HttpError
+        ? { warning: excluded, conflict: result.message }
+        : { warning: result.excluded },
+    );
+    reload();
   }
 
   if (excluded) {
@@ -97,9 +131,10 @@ function Roster({
             <p>空间负责人　{describe(managers)}</p>
             <p>空间成员　{describe(members)}</p>
           </div>
-          <ErrorText message={task.error} />
+          <ErrorText message={task.error || refusal} />
+          {directoryError}
           <div className="row wrap review-actions">
-            <button type="button" onClick={() => warn(undefined)}>
+            <button type="button" disabled={task.busy || !!pending} onClick={() => warn(undefined)}>
               调整名单
             </button>
             <button type="button" className="end" onClick={close}>
@@ -108,7 +143,7 @@ function Roster({
             <button
               className="primary"
               type="button"
-              disabled={task.busy}
+              disabled={task.busy || !!pending}
               onClick={() => task.run(() => confirm(excluded))}
             >
               确认改为私密空间
@@ -164,6 +199,7 @@ function Roster({
           ))}
         </div>
         {!managers.length && <p className="muted">请至少指定一位空间负责人。</p>}
+        {directoryError}
         <div className="row">
           <small>已选 {members.length} 人</small>
           <button type="button" className="end" onClick={close}>
@@ -176,7 +212,7 @@ function Roster({
             onClick={() =>
               warn(
                 [...new Set([...options.contributors, ...(changed ?? [])])].filter(
-                  (m) => !members.includes(m),
+                  (m) => !members.includes(m) && people.some((person) => person.id === m),
                 ),
               )
             }

@@ -93,14 +93,14 @@ test("home-screen metadata uses the configured identity only on normal pages", a
 test("only a permitted upload receives a suggested name alongside the conflict message", async (t) => {
   const kit = await site();
   google(t);
-  const admin = await bootstrap(kit.env, kit.messages);
-  const owner = app(kit.env, await colleague(kit, admin));
+  const orgAdmin = await bootstrap(kit.env, kit.messages);
+  const owner = app(kit.env, await colleague(kit, orgAdmin));
   const room = await owner.post("createSpace", { name: "校对", private: true });
   const { id: space } = await room.json<{ id: string }>();
   const name = "南岸“首班”\u2028记录.txt";
   assert.ok((await owner.post("folder", { space, name })).ok);
   const file = upload(name, new Uint8Array([1]), space);
-  const hidden = await app(kit.env, admin).post("begin", file);
+  const hidden = await app(kit.env, orgAdmin).post("begin", file);
   assert.equal(hidden.status, 404);
   assert.deepEqual(await hidden.json(), { error: "此内容不可用" });
 

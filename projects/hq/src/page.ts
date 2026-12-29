@@ -93,7 +93,8 @@ async function references(tx: Change, me: Member, post: string, all: Entry[]) {
     ...(row.replyTo ? [row.replyTo] : []),
     ...elements(row.blocks).flatMap((i) => (i.kind === "citation" ? [i.entry] : [])),
   ]);
-  if (!ids.length) return {} as Record<string, Pick<Entry, "author" | "id" | "seq" | "summary">>;
+  const targets: Record<string, Pick<Entry, "author" | "id" | "seq" | "summary">> = {};
+  if (!ids.length) return { targets, linkVersions: {} as Record<string, number> };
   const { results } = await tx
     .sql(
       `SELECT id,json_extract(data,'$.author') AS author,json_extract(data,'$.seq') AS seq,
@@ -104,8 +105,9 @@ async function references(tx: Change, me: Member, post: string, all: Entry[]) {
       JSON.stringify(ids),
     )
     .all<Pick<Entry, "author" | "id" | "seq" | "summary">>();
-  await labelReferences(tx, me, results);
-  return Object.fromEntries(results.map((row) => [row.id, row]));
+  const linkVersions = await labelReferences(tx, me, results);
+  for (const row of results) targets[row.id] = row;
+  return { targets, linkVersions };
 }
 
 export async function identify(
@@ -115,7 +117,7 @@ export async function identify(
   entries: Entry[],
   additional: string[] = [],
 ) {
-  const targets = await references(tx, me, post, entries);
+  const { targets, linkVersions } = await references(tx, me, post, entries);
   const people = entries.flatMap((row) => [
     row.author,
     ...elements(row.blocks).flatMap((i) => (i.kind === "mention" ? [i.member] : [])),
@@ -132,7 +134,7 @@ export async function identify(
       { name: m.displayName || m.realName, active: m.active, avatar: m.avatar },
     ]),
   );
-  return { targets, bylines };
+  return { targets, bylines, linkVersions };
 }
 
 export async function page(
@@ -188,7 +190,7 @@ export async function page(
     "json_extract(data,'$.entry') IN (SELECT value FROM json_each(?))",
     JSON.stringify([...map.keys()]),
   );
-  const { targets, bylines } = await identify(tx, me, post.id, entries, [
+  const { targets, bylines, linkVersions } = await identify(tx, me, post.id, entries, [
     me.id,
     ...reactions.map((row) => row.member),
   ]);
@@ -196,11 +198,12 @@ export async function page(
     if (row.lead) row.summary = sentence(row.lead, bylines, targets);
   }
   const count = results.filter((row) => row.seq > 1 && !row.unavailable).length;
-  const links = await resolveItems(
-    tx,
-    me,
-    entries.flatMap((row) => row.blocks.filter(isReference).map((b) => b.data.target)),
+  const references = entries.flatMap((row) =>
+    row.blocks.filter(isReference).map((b) => b.data.target),
   );
+  const links = await resolveItems(tx, me, references);
+  // A preview can be the only visible use of a File on this page.
+  for (const id of references) linkVersions[id] = links[id]?.version ?? 0;
   if (!opening.summary) {
     const link = opening.blocks.find(isReference);
     if (link) opening.summary = links[link.data.target]?.name ?? "此内容不可用";
@@ -213,6 +216,7 @@ export async function page(
     matched: rows.length,
     assets: await assets(tx, entries),
     links,
+    linkVersions,
     shared,
     replies,
     through: tx.revision,

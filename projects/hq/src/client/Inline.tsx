@@ -2,6 +2,7 @@ import { createContext, useContext } from "react";
 import type { Inline } from "../content.ts";
 import type { Calls } from "../http.ts";
 import { Popover } from "./Controls.tsx";
+import { historicalName } from "./Profiles.tsx";
 
 export const ReadContext = createContext<
   (Pick<Calls["readPost"]["output"], "targets" | "bylines"> & { jump: (id: string) => void }) | null
@@ -28,6 +29,7 @@ export function EntryPreview({ id, reply = false }: { id: string; reply?: boolea
   const reading = useContext(ReadContext);
   const entry = reading?.targets[id];
   if (!reading || !entry) return reply ? "回复 此内容不可用" : "此内容不可用";
+  const author = reading.bylines[entry.author];
   return (
     <Popover
       label={`${reply ? "查看回复对象" : "帖内引用"} #${entry.seq}`}
@@ -37,7 +39,7 @@ export function EntryPreview({ id, reply = false }: { id: string; reply?: boolea
     >
       <span className="preview">
         <small>
-          {reading.bylines[entry.author].name} · #{entry.seq}
+          {historicalName(author.name, author.active)} · #{entry.seq}
         </small>
         <span>{entry.summary}</span>
         <button

@@ -80,6 +80,10 @@ function Card({ member, close }: { member: string; close: () => void }) {
   );
 }
 
+export function historicalName(name: string, active: boolean) {
+  return active ? name : `${name}（已停用）`;
+}
+
 export function Byline({
   id,
   author,

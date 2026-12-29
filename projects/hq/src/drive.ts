@@ -2,7 +2,7 @@ import type { Env } from "../cloudflare.config.ts";
 import { actor } from "./admission.ts";
 import { type Change, Refusal, requireThat, transact } from "./database.ts";
 import type { DriveItem, Member } from "./records.ts";
-import { access, canRead, writable } from "./scope.ts";
+import { access, canRead, summary, writable } from "./scope.ts";
 import { opaque } from "./secrets.ts";
 
 export interface FolderInput {
@@ -165,6 +165,24 @@ export async function resolveItems(tx: Change, member: Member, ids: string[]) {
   return Object.fromEntries(links.map((item) => [item.id, item]));
 }
 
-export async function links(env: Env, token: string, { ids }: { ids: string[] }) {
-  return transact(env, async (tx) => resolveItems(tx, await actor(tx, token), ids));
+interface LinkQuery {
+  ids: string[];
+  destination?: { member: string; space: string; accessSince: number; post?: string };
+}
+
+export async function links(env: Env, token: string, { ids, destination }: LinkQuery) {
+  return transact(env, async (tx) => {
+    const me = await actor(tx, token);
+    if (destination) {
+      const space = await access(tx, me, destination.space);
+      requireThat(
+        me.id === destination.member && summary(space, me).accessSince === destination.accessSince,
+      );
+      if (destination.post) {
+        const post = await tx.get("post", destination.post);
+        requireThat(post && post.space === space.id && !post.trashed);
+      }
+    }
+    return resolveItems(tx, me, ids);
+  });
 }

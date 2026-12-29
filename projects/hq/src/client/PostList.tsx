@@ -4,6 +4,7 @@ import type { DriveItem } from "../records.ts";
 import { useLoad } from "./api.ts";
 import { Dialog, ErrorText, Loading } from "./Controls.tsx";
 import { Composer } from "./Page.tsx";
+import { historicalName } from "./Profiles.tsx";
 import { type Summary, spacePath } from "./scope.ts";
 import { useReturnScroll } from "./session.ts";
 import { Thumb } from "./Viewer.tsx";
@@ -79,7 +80,8 @@ export function PostLink({
   const last = active && "lastReply" in post ? post.lastReply : null;
   const at = last ?? post.created;
   const href = "space" in post ? spacePath(post.space) : "";
-  const name = "author" in post ? post.author : context;
+  const name =
+    "author" in post ? post.author && historicalName(post.author, !!post.authorActive) : context;
   return (
     <a className="post-link row-hit" href={`${href}?post=${post.id}`}>
       <span className="grow">

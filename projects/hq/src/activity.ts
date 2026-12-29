@@ -4,7 +4,7 @@ import { elements } from "./content.ts";
 import { type Change, requireThat, transact } from "./database.ts";
 import type { Entry, Member, Space } from "./records.ts";
 import { access, canRead } from "./scope.ts";
-import { labelReferences, staticSummary } from "./view-index.ts";
+import { attribution, labelReferences, staticSummary } from "./view-index.ts";
 
 function mentions(entry: Entry) {
   return new Set(
@@ -60,7 +60,7 @@ const descriptions = {
   "correct-name": "组织管理员修改了你的真实姓名，前往个人资料查看。",
 };
 
-function inbox(tx: Change, member: Member, visible: Space[], fields: "*" | "count(*) AS n") {
+function inbox(tx: Change, member: Member, visible: Space[], mode: "details" | "count") {
   const spaces = visible
     .filter((space) => !space.archived)
     .map((room) => {
@@ -76,10 +76,13 @@ function inbox(tx: Change, member: Member, visible: Space[], fields: "*" | "coun
         ambient: room.commons || room.private ? start : follow ? Math.max(follow, start) : null,
       };
     });
+  const selection =
+    mode === "count"
+      ? "count(*) AS n FROM items"
+      : `items.*, ${attribution} FROM items JOIN current m ON m.kind='member' AND m.id=items.writer`;
   const sql = `WITH items AS (
    SELECT e.id AS entry,p.id AS post,json_extract(e.data,'$.space') AS space,json_extract(e.data,'$.seq') AS seq,
-     (SELECT coalesce(nullif(json_extract(m.data,'$.displayName'),''),json_extract(m.data,'$.realName'))
-      FROM current m WHERE m.kind='member' AND m.id=json_extract(e.data,'$.author')) AS author,
+     json_extract(e.data,'$.author') AS writer,
      json_extract(e.data,'$.created') AS at,json_extract(e.data,'$.published') AS published,
      coalesce(nullif(json_extract(e.data,'$.title'),''),${staticSummary}) AS summary,
      a.since AS revision,json_extract(a.data,'$.at') AS signalled,
@@ -94,12 +97,13 @@ function inbox(tx: Change, member: Member, visible: Space[], fields: "*" | "coun
    LEFT JOIN current a ON a.kind='alert' AND a.id=?2||':'||e.id
    WHERE json_extract(e.data,'$.author')<>?2
     AND NOT coalesce(json_extract(e.data,'$.trashed'),0) AND NOT coalesce(json_extract(p.data,'$.trashed'),0)
- ) SELECT ${fields} FROM items WHERE ambient OR direct`;
+ ) SELECT ${selection} WHERE ambient OR direct`;
   return tx.sql(sql, JSON.stringify(spaces), member.id);
 }
 
 type Signal = {
   author: string;
+  authorActive: number;
   entry: string;
   post: string;
   seq: number;
@@ -148,11 +152,11 @@ export async function activity(env: Env, token: string) {
         if (notice.target && hidden.has(notice.target)) delete notice.reason;
       }
     }
-    const { results } = await inbox(tx, member, visible, "*").all<Item>();
-    const threads = new Set(results.filter((row) => row.seq > 1).map((row) => row.post));
+    const { results } = await inbox(tx, member, visible, "details").all<Item>();
+    const postIds = new Set(results.filter((row) => row.seq > 1).map((row) => row.post));
     const subjects: Record<string, string> = {};
     let heads: { entry: string; post: string; summary: string }[] = [];
-    if (threads.size) {
+    if (postIds.size) {
       const openings = await tx
         .sql(
           `SELECT id AS entry,json_extract(data,'$.post') AS post,
@@ -160,15 +164,16 @@ export async function activity(env: Env, token: string) {
            FROM current e WHERE kind='entry' AND json_extract(data,'$.seq')=1
            AND json_extract(data,'$.post') IN (SELECT value FROM json_each(?))
            AND NOT coalesce(json_extract(data,'$.trashed'),0)`,
-          JSON.stringify([...threads]),
+          JSON.stringify([...postIds]),
         )
         .all<(typeof heads)[number]>();
       heads = openings.results;
     }
     await labelReferences(tx, member, [...heads, ...results]);
     for (const row of heads) subjects[row.post] = row.summary;
-    const summary = ({ author, entry, post, seq, at, space }: Item): Signal => ({
+    const summary = ({ author, authorActive, entry, post, seq, at, space }: Item): Signal => ({
       author,
+      authorActive,
       entry,
       post,
       seq,
@@ -221,6 +226,6 @@ export async function unread(env: Env, token: string) {
   return transact(env, async (tx) => {
     const member = await actor(tx, token);
     const visible = (await tx.list("space")).filter((space) => canRead(space, member));
-    return (await inbox(tx, member, visible, "count(*) AS n").first<number>("n")) ?? 0;
+    return (await inbox(tx, member, visible, "count").first<number>("n")) ?? 0;
   });
 }

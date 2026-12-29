@@ -11,7 +11,7 @@ import { reference as isReference } from "./projections.ts";
 import type { Entry, Member } from "./records.ts";
 import { access, canRead, writable } from "./scope.ts";
 import { opaque } from "./secrets.ts";
-import { labelReferences, staticSummary } from "./view-index.ts";
+import { attribution, labelReferences, staticSummary } from "./view-index.ts";
 
 export interface Submission {
   space: string;
@@ -173,7 +173,7 @@ export async function posts(
       )
       SELECT p.id,json_extract(p.data,'$.created') AS created,json_extract(p.data,'$.locked') AS locked,json_extract(p.data,'$.pinned') AS pinned,coalesce(json_extract(e.data,'$.title'),'') AS title,
       coalesce(${staticSummary},'此内容不可用') AS summary,e.id AS entry,${firstPhoto} AS photo,
-      coalesce(nullif(json_extract(m.data,'$.displayName'),''),json_extract(m.data,'$.realName')) AS author,
+      ${attribution},
       coalesce(r.n,0) AS replies,r.latest AS lastReply
       FROM current p LEFT JOIN current e ON e.kind='entry' AND NOT coalesce(json_extract(e.data,'$.trashed'),0) AND json_extract(e.data,'$.post')=p.id AND json_extract(e.data,'$.seq')=1
       LEFT JOIN current m ON m.kind='member' AND m.id=json_extract(e.data,'$.author')
@@ -192,6 +192,7 @@ export async function posts(
         title: string;
         summary: string;
         author: string | null;
+        authorActive: number | null;
         replies: number;
         lastReply: number | null;
         photo: string | null;
@@ -291,7 +292,8 @@ export async function history(env: Env, token: string, { id }: { id: string }) {
       me,
       versions.flatMap((v) => v.blocks.filter(isReference).map((link) => link.data.target)),
     );
-    return { versions, assets: files, links, ...(await identify(tx, me, entry.post, versions)) };
+    const { targets, bylines } = await identify(tx, me, entry.post, versions);
+    return { versions, assets: files, links, targets, bylines };
   });
 }
 
@@ -422,6 +424,7 @@ export async function changes(
         : undefined;
     return {
       locked: !!post.locked,
+      through: tx.revision,
       count: next?.count ?? 0,
       first: next?.id ?? undefined,
       reading,

@@ -84,10 +84,10 @@ strong.subject {
 .feed {
   gap: 24px;
 }
-.thread.list-row {
+.post-activity.list-row {
   padding-block: 6px 10px;
 }
-.thread a {
+.post-activity a {
   display: grid;
   color: var(--text);
   text-decoration: none;
@@ -95,10 +95,10 @@ strong.subject {
   gap: 5px;
   padding-block: 10px;
 }
-.thread .row {
+.post-activity .row {
   gap: 16px;
 }
-.thread .signal {
+.post-activity .signal {
   grid-template-columns: auto minmax(0, 1fr);
   align-items: baseline;
   gap: 10px;
@@ -110,7 +110,7 @@ strong.subject {
   color: var(--text);
   font-weight: 550;
 }
-.thread > small {
+.post-activity > small {
   display: block;
   margin-top: 8px;
 }
@@ -121,7 +121,7 @@ strong.subject {
 .read-action .error {
   text-align: left;
 }
-.thread button {
+.post-activity button {
   flex: none;
   font-size: 13px;
   padding-inline: 4px;

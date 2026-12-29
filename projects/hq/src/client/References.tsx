@@ -1,7 +1,8 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { Reference } from "../content.ts";
+import type { Calls } from "../http.ts";
 import type { DriveItem } from "../records.ts";
-import { call, useLoad } from "./api.ts";
+import { call, HttpError, NetworkError, useLoad } from "./api.ts";
 import { Dialog, ErrorText } from "./Controls.tsx";
 import { Glyph } from "./Folders.tsx";
 import { VisibleSpaces } from "./scope.ts";
@@ -100,33 +101,43 @@ export function useDriveLinks(ids: string[]) {
   const [loaded, show] = useState<{ key: string; items: ResolvedLinks }>();
   const [error, fail] = useState("");
   const revision = useRef(0);
+  const verified = useRef<ResolvedLinks | undefined>(undefined);
   // Copying and foreground refreshes can race. Only the latest read can disclose a name.
-  const refresh = useCallback(async () => {
-    const current = ++revision.current;
-    const targets: string[] = JSON.parse(key);
-    try {
-      const items = targets.length ? await call("links", { ids: targets }) : {};
-      if (current !== revision.current) return;
-      show({ key, items });
-      fail("");
-      return items;
-    } catch (e) {
-      if (current !== revision.current) return;
-      show(undefined);
-      fail((e as Error).message);
-    }
-  }, [key]);
+  const resolve = useCallback(
+    async (destination?: Calls["links"]["input"]["destination"]) => {
+      const current = ++revision.current;
+      verified.current = {};
+      const targets: string[] = JSON.parse(key);
+      try {
+        const items =
+          targets.length || destination ? await call("links", { ids: targets, destination }) : {};
+        if (current !== revision.current) return destination ? verified.current : undefined;
+        verified.current = items;
+        show({ key, items });
+        fail("");
+        return items;
+      } catch (e) {
+        if (destination && e instanceof HttpError && e.status === 404) throw e;
+        if (current !== revision.current) return;
+        show({ key, items: {} });
+        fail((e as Error).message);
+        if (e instanceof NetworkError || (e instanceof HttpError && e.status >= 500)) return {};
+      }
+    },
+    [key],
+  );
+  const refresh = useCallback(() => resolve(), [resolve]);
   const active = ids.length > 0;
   useEffect(() => {
     void refresh();
-    if (!active) return;
-    window.addEventListener("hq-refresh", refresh);
+    if (active) window.addEventListener("hq-refresh", refresh);
     return () => {
       revision.current++;
+      verified.current = undefined;
       window.removeEventListener("hq-refresh", refresh);
     };
   }, [active, refresh]);
-  return { items: loaded?.key === key ? loaded.items : undefined, error, refresh };
+  return { items: loaded?.key === key ? loaded.items : undefined, error, refresh, resolve };
 }
 
 export function Link({

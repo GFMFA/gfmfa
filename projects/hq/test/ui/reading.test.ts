@@ -183,7 +183,7 @@ test("a steward can identify the Post before confirming a lock", async (t) => {
 });
 
 // #92 and #107: preserve the disambiguating context through destructive confirmation.
-test("Trash confirmation keeps the selected reply tied to its thread", async (t) => {
+test("Trash confirmation keeps the selected reply tied to its Post", async (t) => {
   const { page, env, messages } = await visit(t, true);
   const me = await bootstrap(env, messages);
   for (const title of ["早市", "渡口"]) {

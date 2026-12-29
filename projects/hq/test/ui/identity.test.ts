@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { Page } from "playwright";
 import { editProfile } from "../../src/directory.ts";
 import { changeEmail } from "../../src/email.ts";
 import { invite, revoke } from "../../src/invitations.ts";
@@ -197,16 +198,21 @@ test("email verification fields close after a rebind on another device", async (
   await page.getByText(address, { exact: true }).waitFor();
 });
 
-// #107: completion of an earlier photo upload cannot restore an obsolete display name.
-test("a slow avatar upload preserves a later profile save", async (t) => {
-  const { page, env, messages } = await visit(t);
-  google(t);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+async function holdAvatar(page: Page) {
   const release = Promise.withResolvers<void>();
   await page.route("**/upload/*", async (route) => {
     await release.promise;
     await route.continue();
   });
+  return release;
+}
+
+// #107: completion of an earlier photo upload cannot restore an obsolete display name.
+test("a slow avatar upload preserves a later profile save", async (t) => {
+  const { page, env, messages } = await visit(t);
+  google(t);
+  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const release = await holdAvatar(page);
   await page.goto(`${env.ORIGIN}/me`);
   const avatar = page.getByRole("button", { name: "更换头像" });
   try {
@@ -233,11 +239,7 @@ test("a failed avatar replacement retains the previous visible photo", async (t)
   google(t);
   await session(page, env.ORIGIN, await bootstrap(env, messages));
   await page.goto(`${env.ORIGIN}/me`);
-  const release = Promise.withResolvers<void>();
-  await page.route("**/upload/*", async (route) => {
-    await release.promise;
-    await route.continue();
-  });
+  const release = await holdAvatar(page);
   const input = page.getByLabel("上传头像");
   try {
     await input.setInputFiles({
@@ -327,8 +329,10 @@ test("a pending address change names both recipients beside their codes", async 
 // #107: recover from switched codes without starting an email change over again.
 test("both email codes can be requested again after the wait", async (t) => {
   const { page, env, messages } = await visit(t, true);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
   await session(page, env.ORIGIN, await bootstrap(env, messages));
-  await page.clock.install();
+  await page.clock.install({ time: now });
   await page.goto(`${env.ORIGIN}/me`);
   await page.getByRole("button", { name: "更换邮箱" }).tap();
   const address = "teapot@example.org";
@@ -344,10 +348,20 @@ test("both email codes can be requested again after the wait", async (t) => {
     .filter({ hasText: /重新获取/ })
     .waitFor();
   await page.getByRole("button", { name: /秒后可重发/, disabled: true }).waitFor({ timeout: 3500 });
+  const received = messages.length;
+  t.mock.timers.tick(61000);
   await page.clock.fastForward(61000);
   await page
     .getByRole("button", { name: "重新获取验证码", disabled: false })
-    .waitFor({ timeout: 3500 });
+    .tap({ timeout: 3500 });
+  await page.getByRole("button", { name: /秒后可重发/, disabled: true }).waitFor({ timeout: 3500 });
+  const latest = messages.slice(received);
+  await old.fill(codeFor(latest, env.OWNER));
+  await page.getByLabel("新邮箱验证码").fill(codeFor(latest, address));
+  await page.getByRole("button", { name: "确认更换" }).tap();
+  await page.getByRole("button", { name: "更换邮箱", exact: true }).waitFor();
+  await page.reload();
+  await page.getByText(address, { exact: true }).waitFor();
 });
 
 // #107: the Directory reloads asynchronously on Back.

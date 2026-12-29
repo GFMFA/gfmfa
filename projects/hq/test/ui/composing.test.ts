@@ -159,9 +159,9 @@ test("interleaved images, writing and a Drive link survive editing the second pa
 test("a restored draft copies both passages and their links in reading order", async (t) => {
   const setup = await visit(t, true);
   const { page, env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const member = await colleague(setup, admin);
-  const head = await publish(env, admin, opening("现场调整"));
+  const orgAdmin = await bootstrap(env, messages);
+  const member = await colleague(setup, orgAdmin);
+  const head = await publish(env, orgAdmin, opening("现场调整"));
   await folder(env, member, { space: "commons", name: "放样图" });
   await session(page, env.ORIGIN, member);
   await page
@@ -183,7 +183,7 @@ test("a restored draft copies both passages and their links in reading order", a
   await button("取消").click();
   await button("写回复").click();
   await write.getByText("参考方案", { exact: true }).waitFor();
-  await lock(env, admin, { id: head.post, locked: true });
+  await lock(env, orgAdmin, { id: head.post, locked: true });
   await page.clock.fastForward(30000);
   await button("复制草稿").click();
   await button("已复制").waitFor();
@@ -368,15 +368,15 @@ test("same-named Drive links identify their own Space and audience before remova
   const { page, env, messages } = await visit(t, true);
   const writer = await bootstrap(env, messages);
   const open = await createSpace(env, writer, { name: "图纸发布" });
-  const team = await createSpace(env, writer, { name: "内部校对", private: true });
+  const privateSpace = await createSpace(env, writer, { name: "内部校对", private: true });
   google(t);
-  for (const space of [open, team]) await stored(env, writer, "展签.png", png, space.id);
+  for (const space of [open, privateSpace]) await stored(env, writer, "展签.png", png, space.id);
   await session(page, env.ORIGIN, writer);
   await page.goto(env.ORIGIN);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("发新帖").tap();
   const dialog = page.getByRole("dialog", { name: "发新帖" });
-  for (const space of [open, team]) {
+  for (const space of [open, privateSpace]) {
     await button("插入网盘链接").tap();
     await page.getByLabel("所在空间").selectOption({ value: space.id });
     await button("插入展签.png").tap();
@@ -399,13 +399,13 @@ test("copying a reply resolves current Drive names and omits revoked details and
   const { page, env, messages } = setup;
   const lead = await bootstrap(env, messages);
   const writer = await colleague(setup, lead);
-  const team = await createSpace(env, writer, { name: "内部校对", private: true });
+  const privateSpace = await createSpace(env, writer, { name: "内部校对", private: true });
   const privateRoom = await createSpace(env, lead, { name: "布展预算", private: true });
   const change = { ...privateRoom, member: (await home(env, writer)).me.id };
   await membership(env, lead, { ...change, add: true });
   google(t);
   const sketch = await stored(env, lead, "草图.png", png);
-  const proof = await stored(env, writer, "校样.png", png, team.id);
+  const proof = await stored(env, writer, "校样.png", png, privateSpace.id);
   await stored(env, lead, "秘密报价.png", png, privateRoom.id);
   const head = await publish(env, lead, opening("新展厅"));
   await publish(env, lead, { ...opening("这次换成哪一版？"), post: head.post });
@@ -420,7 +420,7 @@ test("copying a reply resolves current Drive names and omits revoked details and
   await page.getByRole("textbox", { name: "正文", exact: true }).fill("请核对这几张");
   for (const [id, name] of [
     ["commons", "草图.png"],
-    [team.id, "校样.png"],
+    [privateSpace.id, "校样.png"],
     [privateRoom.id, "秘密报价.png"],
   ]) {
     await button("插入网盘链接").click();
@@ -439,7 +439,7 @@ test("copying a reply resolves current Drive names and omits revoked details and
   assert.deepEqual(text.split(/\r?\n/), [
     "请核对这几张",
     `平面.png ${env.ORIGIN}/?tab=drive&item=${sketch.file}`,
-    `校样.png ${env.ORIGIN}/s/${team.id}?tab=drive&item=${proof.file}`,
+    `校样.png ${env.ORIGIN}/s/${privateSpace.id}?tab=drive&item=${proof.file}`,
     "此内容不可用",
   ]);
   const form = page.locator("form").filter({ has: button("已复制") });
@@ -451,12 +451,12 @@ test("copying a reply resolves current Drive names and omits revoked details and
 test("sharing again restores the chosen File once alongside the saved writing", async (t) => {
   const { page, env, messages } = await visit(t, true);
   const writer = await bootstrap(env, messages);
-  const team = await createSpace(env, writer, { name: "展览预审", private: true });
+  const privateSpace = await createSpace(env, writer, { name: "展览预审", private: true });
   google(t);
-  await stored(env, writer, "展厅.png", png, team.id);
+  await stored(env, writer, "展厅.png", png, privateSpace.id);
   await session(page, env.ORIGIN, writer);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto(`${env.ORIGIN}/s/${team.id}?tab=drive`);
+  await page.goto(`${env.ORIGIN}/s/${privateSpace.id}?tab=drive`);
   const dialog = page.getByRole("dialog", { name: "发新帖" });
   const editor = dialog.getByRole("textbox", { name: "正文", exact: true });
   const link = dialog.getByText("展厅.png", { exact: true });

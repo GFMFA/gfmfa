@@ -104,7 +104,20 @@ const actions = {
     copy,
   ),
   mediaCode: action(z.strictObject({}), mediaCode),
-  links: action(z.strictObject({ ids: group }), links),
+  links: action(
+    z.strictObject({
+      ids: group,
+      destination: z
+        .strictObject({
+          member: z.uuid(),
+          space: space.shape.id,
+          accessSince: z.int().nonnegative(),
+          post: z.uuid().optional(),
+        })
+        .optional(),
+    }),
+    links,
+  ),
   folder: action(destination.extend({ name: z.string().trim().min(1).max(240) }), folder),
   organize: action(
     byId.extend({

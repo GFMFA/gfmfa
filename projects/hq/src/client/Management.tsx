@@ -16,7 +16,7 @@ type Props = { space: Summary; me: string; update: (space: Summary) => void };
 type Decision = {
   title: string;
   confirm: string;
-  person: Person;
+  member: string;
   detail: string;
   apply: () => Promise<unknown>;
 };
@@ -44,6 +44,8 @@ function Participants({
 }) {
   const [choice, choose] = useState<Decision>();
   const [pick, setPick] = useState<"add" | "appoint">();
+  const subject = choice && people.find((person) => person.id === choice.member);
+  if (choice && !subject) choose(undefined);
   const id = room.id;
   const visible = room.private ? room.members : room.managers;
   function change(person: Person, operation: "add" | "appoint" | "remove" | "dismiss") {
@@ -63,7 +65,7 @@ function Participants({
     choose({
       title: effect[0],
       confirm: effect[1],
-      person,
+      member,
       detail: effect[2],
       apply: () =>
         operation === "add" || operation === "remove"
@@ -145,7 +147,7 @@ function Participants({
           select={(person) => change(person, pick)}
         />
       )}
-      {choice && (
+      {choice && subject && (
         <Confirm
           {...choice}
           close={() => choose(undefined)}
@@ -155,7 +157,7 @@ function Participants({
           }}
         >
           <div className="decision-subject">
-            <Identity person={choice.person} />
+            <Identity person={subject} />
           </div>
           <p>{choice.detail}</p>
         </Confirm>
@@ -376,6 +378,7 @@ function OverviewPanel({ space, me, update }: Props) {
         </p>
       )}
       <ErrorText message={task.error} retry={reload} />
+      <ErrorText message={detail.error && `未能刷新空间概况。${detail.error}`} retry={reload} />
       <div className="row space-storage">
         {room.bytes !== undefined && (
           <p className="muted">

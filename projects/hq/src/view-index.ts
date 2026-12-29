@@ -33,6 +33,9 @@ async function mentionedNames(tx: Change, leads: Lead[]) {
   return Object.fromEntries(members.map((m) => [m.id, { name: m.displayName || m.realName }]));
 }
 
+const authorName = `coalesce(nullif(json_extract(m.data,'$.displayName'),''),json_extract(m.data,'$.realName'))`;
+export const attribution = `${authorName} AS author, json_extract(m.data,'$.active') AS authorActive`;
+
 // Don't use a partial sentence without its mentions or citations.
 export const staticSummary = `CASE WHEN json_extract(e.data,'$.lead') IS NULL
   THEN json_extract(e.data,'$.summary') ELSE '' END`;
@@ -48,7 +51,8 @@ export async function labelReferences(
     const entry = "entry" in row ? row.entry : row.id;
     return entry && !row.summary ? [{ entry, row }] : [];
   });
-  if (!needed.length) return;
+  const versions: Record<string, number> = {};
+  if (!needed.length) return versions;
   const { results } = await tx
     .sql(
       `SELECT id,json_extract(e.data,'$.post') AS post,json_extract(e.data,'$.lead') AS lead,(SELECT json_extract(b.value,'$.data.target') FROM json_each(e.data,'$.blocks') b
@@ -91,6 +95,7 @@ export async function labelReferences(
   const labels = new Map(
     results.map((row, i) => {
       const numbers = byPost.get(row.post) ?? {};
+      if (!leads[i].length && row.target) versions[row.target] = targets[row.target]?.version ?? 0;
       const label = leads[i].length
         ? sentence(leads[i], names, numbers)
         : row.target
@@ -100,6 +105,7 @@ export async function labelReferences(
     }),
   );
   for (const { entry, row } of needed) row.summary = labels.get(entry) ?? "";
+  return versions;
 }
 
 interface Excerpt {
@@ -120,7 +126,7 @@ async function excerpts(tx: Change, post: string, table: boolean) {
     .sql(
       `SELECT e.id,json_extract(e.data,'$.created') AS created,
    json_extract(e.data,'$.summary') AS summary,json_extract(e.data,'$.lead') AS lead,
-   coalesce(nullif(json_extract(m.data,'$.displayName'),''),json_extract(m.data,'$.realName')) AS author,
+   ${authorName} AS author,
    (SELECT json_group_array(json_extract(b.value,'$.data.handle')) FROM json_each(e.data,'$.blocks') b
      WHERE json_extract(b.value,'$.type')='attachment' AND json_extract(b.value,'$.schemaVersion')=1) AS attachments,
    (SELECT json_group_array(json_extract(b.value,'$.data.target')) FROM json_each(e.data,'$.blocks') b

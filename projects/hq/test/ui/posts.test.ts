@@ -332,7 +332,7 @@ test("Post tools keep pinning available during a lock and after retraction", asy
   await page.getByText(/还没有帖子/).waitFor();
 });
 
-// #107. An old thread with a new reply precedes a newer thread only in activity order.
+// #107. An old Post with a new reply precedes a newer Post only in activity order.
 test("Post list order changes below a stable pinned section", async (t) => {
   const { env, page, messages } = await visit(t);
   const now = new Date(2026, 11, 30, 12).getTime();
@@ -551,7 +551,7 @@ test("a reader at the end of a long discussion can address the whole Post in pla
 
 // #98 and #107. Following a reply relationship must not require a second,
 // authored citation. The current discussion order stays intact.
-test("the reply relation leads to the original message without an inline citation", async (t) => {
+test("the reply relation leads to the original Entry without an inline citation", async (t) => {
   const setup = await visit(t, true);
   const { env, page, messages } = setup;
   const me = await bootstrap(env, messages);

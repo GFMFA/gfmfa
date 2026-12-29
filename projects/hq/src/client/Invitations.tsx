@@ -3,6 +3,7 @@ import type { Calls } from "../http.ts";
 import { call, useLoad, useTask } from "./api.ts";
 import { Confirm, ErrorText, Loading } from "./Controls.tsx";
 import { memberLabel } from "./Picker.tsx";
+import { historicalName } from "./Profiles.tsx";
 import { useReturnScroll } from "./session.ts";
 
 type Invitation = Calls["invitations"]["output"][number];
@@ -43,7 +44,9 @@ export function Invitations() {
   const [limits, setLimits] = useState("1 人，24 小时");
   const list = useLoad("invitations", {});
   const people = useLoad("roster", {});
-  const names = new Map(people.data?.map((person) => [person.id, memberLabel(person)]));
+  const names = new Map(
+    people.data?.map((person) => [person.id, historicalName(memberLabel(person), person.active)]),
+  );
   useReturnScroll(!!list.data && !!people.data);
   const task = useTask();
   const [operation, next] = useState(() => crypto.randomUUID());

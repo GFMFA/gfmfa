@@ -480,7 +480,7 @@ test("a short filename leaves one reachable row of photo actions at 375 px", asy
   }
 });
 
-// #107: a single photo is publishable. The list identifies it without opening the thread.
+// #107: a single photo is publishable. The list identifies it without opening the Post.
 test("one untitled picture has a recognizable preview in the Space and my Posts", async (t) => {
   const { env, page, messages } = await visit(t, true);
   const me = await bootstrap(env, messages);

@@ -1,15 +1,16 @@
 import { Selection } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Prose } from "../content.ts";
 import type { Asset } from "../handles.ts";
 import { prose, reference, sourceParagraphs } from "../projections.ts";
 import type { DriveItem, Entry } from "../records.ts";
 import { attached, type DraftFile, existingFiles, type Part } from "./Attachments.tsx";
+import { HttpError } from "./api.ts";
 import { copyText, readEditor } from "./editor.ts";
-import { pointer, type ResolvedLinks } from "./References.tsx";
+import { pointer, type ResolvedLinks, type useDriveLinks } from "./References.tsx";
 import { type Summary, spacePath } from "./scope.ts";
-import { canSave, deviceStorage } from "./session.ts";
+import { canSave, deviceStorage, forgetPost } from "./session.ts";
 
 export interface Destination {
   space: Summary;
@@ -146,6 +147,21 @@ export function useDraft(destination: Destination) {
   const [title, setTitle] = useState(draft.title);
   const [saveError, setSaveError] = useState("");
   const write = useRef<() => void>(() => {});
+  const passages = useMemo(
+    () => ({
+      changed: () => write.current(),
+      attach(id: string, view: EditorView) {
+        views.current.set(id, view);
+        editor.current = view;
+        return () => views.current.delete(id);
+      },
+      at: (id: string) => views.current.get(id),
+      focus(id: string) {
+        editor.current = views.current.get(id) ?? null;
+      },
+    }),
+    [],
+  );
   const removed = useRef(false);
   function change(next: Part[]) {
     draft.parts = next;
@@ -205,6 +221,8 @@ export function useDraft(destination: Destination) {
     return () => {
       window.removeEventListener("pagehide", flush);
       flush();
+      // A pending upload may finish after another editor has reopened this draft.
+      write.current = () => {};
     };
   }, [post, key, draft, space.id]);
 
@@ -225,12 +243,29 @@ export function useDraft(destination: Destination) {
     const ordered = current(parts, views.current).filter((part) => !blank(part));
     return attached(uploads, ordered, assets, draft.sourceGroup);
   }
+  async function copy(resolve: ReturnType<typeof useDriveLinks>["resolve"]) {
+    try {
+      const current = await resolve({
+        member: destination.me,
+        space: space.id,
+        accessSince: space.accessSince,
+        post,
+      });
+      if (current && canSave(space.id, post) && !removed.current)
+        return copyDraft(title, parts, views.current, uploads, current);
+    } catch (error) {
+      if (!(error instanceof HttpError && error.status === 404)) throw error;
+      if (post) forgetPost(post);
+      forget();
+      location.reload();
+    }
+  }
   return {
     operation: draft.operation,
     version: draft.version,
     views,
     editor,
-    write,
+    passages,
     title,
     rename,
     saveError,
@@ -241,6 +276,6 @@ export function useDraft(destination: Destination) {
     forget,
     visible: parts.filter((part) => !sources.has(part.id)),
     remove: (id: string) => change(parts.filter((p) => p.id !== id)),
-    copy: (links?: ResolvedLinks) => copyDraft(title, parts, views.current, uploads, links),
+    copy,
   };
 }

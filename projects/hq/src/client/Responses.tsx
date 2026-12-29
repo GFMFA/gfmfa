@@ -3,6 +3,7 @@ import type { Calls } from "../http.ts";
 import type { Entry } from "../records.ts";
 import { call, useTask } from "./api.ts";
 import { ErrorText, Popover } from "./Controls.tsx";
+import { historicalName } from "./Profiles.tsx";
 
 const choices = ["👍", "👀", "❤", "🎉", "🤔"];
 const Toggle = createContext((symbol: string) => {
@@ -49,9 +50,7 @@ export function Responses({ entry, reading, me, disabled, children }: Props) {
           if (active(symbol)) people.push(me);
           if (!people.length) return null;
           const users = people
-            .map(
-              (id) => reading.bylines[id].name + (reading.bylines[id].active ? "" : "（已停用）"),
-            )
+            .map((id) => historicalName(reading.bylines[id].name, reading.bylines[id].active))
             .join("、");
           return (
             <button

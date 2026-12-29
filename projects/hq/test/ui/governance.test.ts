@@ -108,11 +108,8 @@ test("a hidden invalid invitation duration comes back into focus", async (t) => 
   assert.ok(await hours.evaluate((field) => field === document.activeElement));
 });
 
-// #107 and ADR 0016: the same real name may identify different Members.
-test("a deactivation decision keeps the selected colleague recognizable", async (t) => {
-  const setup = await visit(t, true);
-  const { page, env, messages } = setup;
-  const lead = await bootstrap(env, messages);
+async function namesakes(setup: Awaited<ReturnType<typeof visit>>, lead: string) {
+  const { env } = setup;
   await colleague(setup, lead, "one@example.org", "徐宁");
   const peer = await colleague(setup, lead, "two@example.org", "徐宁");
   await editProfile(env, peer, {
@@ -121,6 +118,14 @@ test("a deactivation decision keeps the selected colleague recognizable", async 
     contacts: "",
     profileVersion: 1,
   });
+}
+
+// #107 and ADR 0016: the same real name may identify different Members.
+test("a deactivation decision keeps the selected colleague recognizable", async (t) => {
+  const setup = await visit(t, true);
+  const { page, env, messages } = setup;
+  const lead = await bootstrap(env, messages);
+  await namesakes(setup, lead);
   await session(page, env.ORIGIN, lead);
   await page.goto(`${env.ORIGIN}/admin?section=members`);
   await page.getByRole("button", { name: /管理宁宁.*徐宁/ }).tap({ timeout: 3500 });
@@ -156,14 +161,7 @@ test("private admission names the selected colleague and the Space before adding
   const setup = await visit(t, true);
   const { page, env, messages } = setup;
   const lead = await bootstrap(env, messages);
-  await colleague(setup, lead, "one@example.org", "徐宁");
-  const peer = await colleague(setup, lead, "two@example.org", "徐宁");
-  await editProfile(env, peer, {
-    displayName: "宁宁",
-    bio: "展览摄影",
-    contacts: "",
-    profileVersion: 1,
-  });
+  await namesakes(setup, lead);
   const { id } = await createSpace(env, lead, { name: "图册编辑", private: true });
   await session(page, env.ORIGIN, lead);
   await page.goto(`${env.ORIGIN}/s/${id}?tab=manage`);
