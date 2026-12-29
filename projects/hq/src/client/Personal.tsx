@@ -142,6 +142,7 @@ export default function Personal({
 }) {
   const task = useTask();
   const [saved, setSaved] = useState(false);
+  const [profile, sync] = useState(me);
   function leave(all: boolean) {
     task.run(async () => {
       await call("signOut", { all });
@@ -169,10 +170,12 @@ export default function Personal({
           const fields = new FormData(event.currentTarget);
           task.run(async () => {
             const result = await call("editProfile", {
+              profileVersion: profile.profileVersion,
               displayName: String(fields.get("displayName")),
               bio: String(fields.get("bio")),
               contacts: String(fields.get("contacts")),
             });
+            sync(result);
             update(result);
             setSaved(true);
           });
@@ -185,18 +188,18 @@ export default function Personal({
           显示名
           <input
             name="displayName"
-            defaultValue={me.displayName}
+            defaultValue={profile.displayName}
             maxLength={64}
             placeholder={me.realName}
           />
         </label>
         <label>
           简介
-          <textarea name="bio" rows={2} defaultValue={me.bio} maxLength={280} />
+          <textarea name="bio" rows={2} defaultValue={profile.bio} maxLength={280} />
         </label>
         <label>
           联系方式 <small>成员可见</small>
-          <input name="contacts" defaultValue={me.contacts} maxLength={512} />
+          <input name="contacts" defaultValue={profile.contacts} maxLength={512} />
         </label>
         <div className="row">
           <button type="submit" className="primary" disabled={task.busy}>

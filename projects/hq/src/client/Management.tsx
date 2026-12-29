@@ -248,7 +248,7 @@ function OverviewPanel({ space, me, update }: Props) {
   const detail = useLoad("overview", { id: space.id });
   const directory = useLoad("directory", {});
   const task = useTask();
-  const [editing, edit] = useState(false);
+  const [editing, edit] = useState<Overview>();
   const [current, setCurrent] = useState<Overview>();
   const room = current ?? detail.data;
   if (!room)
@@ -264,8 +264,8 @@ function OverviewPanel({ space, me, update }: Props) {
     <div className="stack">
       <div className="row">
         <h3>空间概况</h3>
-        {room.steward && !room.archived && (
-          <button type="button" className="link end" onClick={() => edit(true)}>
+        {room.steward && !room.archived && !editing && (
+          <button type="button" className="link end" onClick={() => edit(room)}>
             编辑空间
           </button>
         )}
@@ -280,13 +280,14 @@ function OverviewPanel({ space, me, update }: Props) {
             task.run(async () => {
               await call("editSpace", {
                 id,
+                version: editing.version,
                 name: String(form.get("name")),
                 description: String(form.get("description")),
               });
               const result = await call("overview", { id });
               setCurrent(result);
               update(result);
-              edit(false);
+              edit(undefined);
             });
           }}
         >
@@ -296,19 +297,19 @@ function OverviewPanel({ space, me, update }: Props) {
               name="name"
               required
               maxLength={56}
-              defaultValue={room.name}
+              defaultValue={editing.name}
               readOnly={room.commons}
             />
           </label>
           <label>
             简介
-            <textarea name="description" defaultValue={room.description} maxLength={280} />
+            <textarea name="description" defaultValue={editing.description} maxLength={280} />
           </label>
           <div className="row">
             <button className="primary" type="submit" disabled={task.busy}>
               保存
             </button>
-            <button type="button" onClick={() => edit(false)}>
+            <button type="button" onClick={() => edit(undefined)}>
               取消
             </button>
           </div>

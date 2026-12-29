@@ -228,6 +228,7 @@ export async function join(
     }
     tx.put("member", {
       id,
+      profileVersion: 1,
       email: claim.email,
       realName: realName.trim(),
       displayName: displayName?.trim() ?? "",

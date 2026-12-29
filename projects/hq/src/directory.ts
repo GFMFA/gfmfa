@@ -29,12 +29,18 @@ export async function directory(env: Env, token: string, { query = "" }: { query
 export async function editProfile(
   env: Env,
   token: string,
-  input: { displayName: string; bio: string; contacts: string },
+  input: Pick<Member, "displayName" | "bio" | "contacts" | "profileVersion">,
 ) {
   return transact(env, async (tx) => {
     const me = await actor(tx, token);
+    requireThat(
+      me.profileVersion === input.profileVersion,
+      "个人资料已更新，请先复制改动，再刷新页面。",
+      409,
+    );
     const profile = {
       ...me,
+      profileVersion: me.profileVersion + 1,
       displayName: input.displayName.trim(),
       bio: input.bio.trim(),
       contacts: input.contacts.trim(),

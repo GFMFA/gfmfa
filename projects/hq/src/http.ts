@@ -174,7 +174,10 @@ const actions = {
   readPost: action(reading, readPost),
   citations: action(member.extend({ before: z.int().positive().optional() }), citations),
   overview: action(space, overview),
-  editSpace: action(space.extend({ name: spaceName, description }), editSpace),
+  editSpace: action(
+    space.extend({ name: spaceName, description, version: z.int().positive() }),
+    editSpace,
+  ),
   archive: action(space.extend({ archive: z.boolean(), name: spaceName.optional() }), archive),
   manager: action(space.extend({ member: z.uuid(), appoint: z.boolean() }), manager),
   membership: action(space.extend({ member: z.uuid(), add: z.boolean() }), membership),
@@ -198,6 +201,7 @@ const actions = {
   directory: action(z.strictObject({ query: z.string().max(128).optional() }), directory),
   editProfile: action(
     z.strictObject({
+      profileVersion: z.int().positive(),
       displayName: z.string().trim().max(64),
       bio: z.string().trim().max(280),
       contacts: z.string().trim().max(512),

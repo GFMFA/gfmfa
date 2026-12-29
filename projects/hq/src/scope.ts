@@ -11,6 +11,7 @@ export function newSpace(
 ): Space {
   return {
     id: creator ? opaque() : "commons",
+    version: 1,
     name,
     description,
     commons: !creator,

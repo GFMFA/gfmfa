@@ -65,13 +65,19 @@ test("archives retain access and follows and require a free name on return", asy
   await assert.rejects(archive(env, admin, { ...space, archive: true }));
   await archive(env, member, { ...space, archive: true });
   await assert.rejects(follow(env, admin, { ...space, following: false }));
-  await assert.rejects(editSpace(env, member, { ...space, name: "初稿" }));
+  await assert.rejects(
+    editSpace(env, member, { ...(await overview(env, member, space)), name: "初稿" }),
+  );
   await createSpace(env, admin, { name: "春展" });
   const newcomer = await colleague(setup, admin, "jia@example.org");
   assert.ok((await overview(env, newcomer, space)).archived);
   await assert.rejects(archive(env, member, { ...space, archive: false }), /同名/);
   await archive(env, member, { ...space, archive: false, name: "历届春展" });
-  await editSpace(env, member, { ...space, name: "春展记录", description: "历届资料" });
+  await editSpace(env, member, {
+    ...(await overview(env, member, space)),
+    name: "春展记录",
+    description: "历届资料",
+  });
   assert.equal((await overview(env, admin, space)).description, "历届资料");
   await follow(env, admin, { ...space, following: false });
   assert.equal((await overview(env, admin, space)).following, false);
@@ -260,4 +266,20 @@ test("conversion recalculates the exact contributors on commit without exposing 
   assert.equal((await overview(env, peer, room)).private, false);
   await makePrivate(env, admin, { ...proposed, excluded: [p] });
   await assert.rejects(overview(env, peer, room));
+});
+
+// #107: retain the first rename even when another Space Manager updates an older form.
+test("a stale Space description cannot overwrite a peer's new name", async () => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const creator = await bootstrap(env, messages);
+  const other = await colleague(setup, creator);
+  const room = await createSpace(env, creator, { name: "春季项目" });
+  await manager(env, creator, { ...room, member: (await home(env, other)).me.id, appoint: true });
+  const old = await overview(env, other, room);
+  await editSpace(env, creator, { ...(await overview(env, creator, room)), name: "春季联展" });
+  await assert.rejects(editSpace(env, other, { ...old, description: "已定稿" }), /已更新/);
+  const after = await overview(env, other, room);
+  assert.equal(after.name, "春季联展");
+  assert.equal(after.description, "");
 });

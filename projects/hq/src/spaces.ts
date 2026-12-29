@@ -52,6 +52,7 @@ export async function overview(env: Env, token: string, { id }: { id: string }) 
       ...summary(space, me),
       bytes: steward(space, me) ? await usage(tx, id) : undefined,
       description: space.description,
+      version: space.version,
       managers: space.managers,
       members: Object.keys(space.joined),
     };
@@ -86,7 +87,9 @@ export async function archive(
     requireThat(!space.commons);
     if (input.archive === !!space.archived) return;
     if (!input.archive) {
-      space.name = input.name?.trim() || space.name;
+      const name = input.name?.trim() || space.name;
+      if (name !== space.name) space.version++;
+      space.name = name;
       await available(tx, space.name, space.private, space.id);
     }
     if (input.archive) space.quietThrough = tx.revision + 1;
@@ -99,16 +102,22 @@ export async function archive(
 export async function editSpace(
   env: Env,
   token: string,
-  input: { id: string; name: string; description?: string },
+  input: { id: string; name: string; description?: string; version: number },
 ) {
   return transact(env, async (tx) => {
     const me = await actor(tx, token);
     const space = await access(tx, me, input.id, true);
     writable(space);
+    requireThat(input.version === space.version, "空间资料已更新，请先复制改动，再刷新页面。", 409);
     const name = input.name.trim();
     if (space.commons) requireThat(name === space.name);
     else await available(tx, name, space.private, space.id);
-    tx.put("space", { ...space, name, description: input.description?.trim() ?? "" });
+    tx.put("space", {
+      ...space,
+      version: space.version + 1,
+      name,
+      description: input.description?.trim() ?? "",
+    });
     tx.audit(me.id, "edit-space", space.id, space.id);
   });
 }

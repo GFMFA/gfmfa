@@ -14,8 +14,13 @@ test("the directory finds colleagues by names or pinyin without exposing email o
   const { env, messages } = setup;
   const admin = await bootstrap(env, messages);
   const member = await colleague(setup, admin, "lin@example.org", "林雨");
-  const id = (await home(env, member)).me.id;
-  await editProfile(env, member, { displayName: "小满", bio: "平面设计", contacts: "内线 101" });
+  const { id, profileVersion } = (await home(env, member)).me;
+  await editProfile(env, member, {
+    profileVersion,
+    displayName: "小满",
+    bio: "平面设计",
+    contacts: "内线 101",
+  });
   for (const query of ["林雨", "小满", "LinYu", "xyZ", "xm", "LY", "xiaoman"]) {
     const results = await directory(env, admin, { query });
     if (query === "xyZ") {
@@ -61,8 +66,13 @@ test("deactivation closes the profile and reactivation keeps only the same regul
   const { env, messages } = setup;
   const admin = await bootstrap(env, messages);
   const member = await colleague(setup, admin);
-  const id = (await home(env, member)).me.id;
-  await editProfile(env, member, { displayName: "青山", bio: "写作", contacts: "电话分机 101" });
+  const { id, profileVersion } = (await home(env, member)).me;
+  await editProfile(env, member, {
+    profileVersion,
+    displayName: "青山",
+    bio: "写作",
+    contacts: "电话分机 101",
+  });
   await correctName(env, admin, { id, realName: "李青" });
   await setAdmin(env, admin, { id, admin: true });
   const invitation = await invite(env, member);
@@ -148,4 +158,16 @@ test("only administrators can identify deactivated invitees without reopening th
   assert.equal(old.active, false);
   assert.equal(old.realName, "李澄");
   assert.doesNotMatch(JSON.stringify(old), /bio|contacts|email|spaces/i);
+});
+
+// #107: the second device submits an earlier version of the same profile.
+test("a stale profile form cannot supersede changes saved on another device", async () => {
+  const { env, messages } = await site();
+  const member = await bootstrap(env, messages);
+  const first = (await home(env, member)).me;
+  await editProfile(env, member, { ...first, bio: "负责布展" });
+  await assert.rejects(editProfile(env, member, { ...first, displayName: "南山" }), /资料已更新/);
+  const current = (await home(env, member)).me;
+  assert.equal(current.bio, "负责布展");
+  assert.equal(current.displayName, first.displayName);
 });

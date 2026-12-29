@@ -1,5 +1,6 @@
 import type { Block, Lead } from "./content.ts";
 export interface Member {
+  profileVersion: number;
   id: string;
   email: string;
   realName: string;
@@ -13,6 +14,7 @@ export interface Member {
 }
 
 export interface Space {
+  version: number;
   id: string;
   name: string;
   commons: boolean;
