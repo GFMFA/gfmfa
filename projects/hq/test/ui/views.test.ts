@@ -397,3 +397,34 @@ test("touch citation previews wait for the next deliberate action", async (t) =>
   await jump.tap();
   await page.locator("article:focus").getByText("取景方案", { exact: true }).waitFor();
 });
+
+// #107 and https://playwright.dev/docs/api/class-route: lose a success after the server commits.
+test("a lost publication response lets an unchanged photo and source retry once", async (t) => {
+  const { page, env, messages } = await visit(t);
+  const member = await bootstrap(env, messages);
+  google(t);
+  const { post } = await publish(env, member, opening("校样来源"));
+  await session(page, env.ORIGIN, member);
+  await page.goto(`${env.ORIGIN}/?post=${post}&view=gallery`);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("写回复").click();
+  await page
+    .getByLabel("添加图片", { exact: true })
+    .setInputFiles({ name: "暖光.png", mimeType: "image/png", buffer: Buffer.from(png) });
+  await page.getByLabel("来源网址").fill("https://light.example.org/photo");
+  await page.route(
+    "**/api/publish",
+    async (route) => {
+      const response = await app(env, member).post("publish", route.request().postDataJSON());
+      assert.ok(response.ok);
+      await route.abort("connectionreset");
+    },
+    { times: 1 },
+  );
+  await button("发送回复").click();
+  await page.getByText(/网络连接中断/).waitFor();
+  await button("发送回复").click();
+  await button("发送回复").waitFor({ state: "detached" });
+  await page.getByRole("link", { name: /light.example.org/ }).waitFor();
+  assert.equal(await button("预览暖光.png").count(), 1);
+});

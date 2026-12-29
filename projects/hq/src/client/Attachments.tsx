@@ -62,9 +62,9 @@ export function attached(
   files: DraftFile[],
   originals: Block[],
   assets: Record<string, Asset>,
+  sourceGroup: string,
 ): Block[] {
   const groups = new Map<string, Inline[]>();
-  const added = crypto.randomUUID();
   const parts: Block[] = files.map((file): Attachment => {
     if (!file.handle) throw new Error("请先完成上传。");
     const data: Attachment["data"] = {
@@ -73,7 +73,7 @@ export function attached(
     };
     if (file.inline) data.source = file.link;
     if (file.source.trim()) {
-      const group = file.group ?? added;
+      const group = file.group ?? sourceGroup;
       const sources = groups.get(group) ?? [];
       groups.set(group, sources);
       const url = URL.parse(file.source.trim());

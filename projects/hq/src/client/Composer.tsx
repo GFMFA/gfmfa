@@ -50,6 +50,7 @@ function useDraft({ me, space, post, shared, edit, replyTo, assets = {} }: Props
   ].join(":");
   const [draft] = useState<{
     operation: string;
+    sourceGroup: string;
     title: string;
     version?: number;
     parts?: Block[];
@@ -59,6 +60,7 @@ function useDraft({ me, space, post, shared, edit, replyTo, assets = {} }: Props
     () =>
       JSON.parse(localStorage.getItem(key) ?? "null") ?? {
         operation: crypto.randomUUID(),
+        sourceGroup: crypto.randomUUID(),
         title: edit?.title ?? "",
         version: edit?.version,
         parts: shared ? [pointer(shared)] : edit?.blocks,
@@ -176,7 +178,7 @@ export default function Composer(props: Props) {
         task.run(async () => {
           if (!editor.current) return;
           const [text] = readEditor(editor.current, id);
-          const blocks = compose(text, attached(uploads, parts, assets));
+          const blocks = compose(text, attached(uploads, parts, assets, draft.sourceGroup));
           if (edit) {
             await call("revise", {
               id: edit.id,

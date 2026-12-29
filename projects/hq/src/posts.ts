@@ -80,9 +80,17 @@ export async function publish(env: Env, token: string, input: Submission) {
     const me = await actor(tx, token);
     const space = await access(tx, me, input.space);
     const key = await checksum(JSON.stringify([me.id, input.operation]));
+    const fingerprint = await checksum(
+      JSON.stringify([input.post, input.replyTo, input.title?.trim() ?? "", input.blocks]),
+    );
     const retry = await tx.get("submission", key);
     if (retry) {
       requireThat("space" in retry && retry.space === space.id);
+      requireThat(
+        retry.fingerprint === fingerprint,
+        "之前的内容已发布。请复制当前草稿，再编辑已发布的内容。",
+        409,
+      );
       return { post: retry.post, entry: retry.entry, seq: retry.seq };
     }
     writable(space);
@@ -121,7 +129,7 @@ export async function publish(env: Env, token: string, input: Submission) {
     storeEntry(tx, row);
     await signal(tx, space, row);
     const result = { post, entry, seq };
-    tx.put("submission", { id: key, space: space.id, ...result });
+    tx.put("submission", { id: key, space: space.id, fingerprint, ...result });
     return result;
   });
 }

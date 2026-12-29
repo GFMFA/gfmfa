@@ -426,3 +426,19 @@ test("retrying a purged submission cannot publish it again", async () => {
   await assert.rejects(publish(env, author, draft));
   assert.deepEqual(await posts(env, author, { space: "commons" }), []);
 });
+
+// #107: a lost response does not authorize treating a new submission as the old one.
+test("reusing a successful submission with a new draft cannot acknowledge unseen changes", async () => {
+  const { env, messages } = await site();
+  const author = await bootstrap(env, messages);
+  const initial = opening("第一次提交");
+  const created = await publish(env, author, initial);
+  const newer = { ...initial, blocks: [prose("尚未送达的新稿")] };
+  await assert.rejects(publish(env, author, newer), /已发布.*草稿/);
+  assert.deepEqual(await publish(env, author, initial), created);
+  const current = await posts(env, author, { space: "commons" });
+  assert.deepEqual(
+    current.map((row) => row.summary),
+    ["第一次提交"],
+  );
+});

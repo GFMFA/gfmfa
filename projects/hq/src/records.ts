@@ -168,7 +168,7 @@ export interface Records {
   edition: Entry & { source: string };
   submission:
     | { id: string; state: "REDACTED" }
-    | { id: string; space: string; post: string; seq: number; entry: string };
+    | { id: string; space: string; post: string; seq: number; entry: string; fingerprint: string };
   read: { id: string; member: string; post: string; space: string; through: number };
   reaction: {
     id: string;
