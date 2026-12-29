@@ -8,14 +8,12 @@ import { publish } from "../../src/posts.ts";
 import { createSpace, follow, membership } from "../../src/spaces.ts";
 import { opening } from "../post-data.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { colorsAt, session, visit } from "./browser.ts";
+import { colorsAt, open, session, visit } from "./browser.ts";
 
 // #107: a refreshed invitation list cannot still offer an invalid link for copying.
 test("revocation from another device withdraws the open invitation link", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const lead = await bootstrap(env, messages);
+  const { page, env, me: lead } = await open(t);
   const invitation = await invite(env, lead);
-  await session(page, env.ORIGIN, lead);
   await page.clock.install();
   await page.goto(`${env.ORIGIN}/admin`);
   await page.getByRole("button", { name: "查看链接" }).click();
@@ -48,12 +46,10 @@ test("a saved Space overview still receives new private members", async (t) => {
 
 // #107: keep expired or revoked history available without obstructing live invitations.
 test("an Org Admin can disclose past invitations separately from live links", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const lead = await bootstrap(env, messages);
+  const { page, env, me: lead } = await open(t, true);
   const old = await invite(env, lead, { note: "上期布展" });
   await revoke(env, lead, old.id);
   await invite(env, lead, { note: "新展布置" });
-  await session(page, env.ORIGIN, lead);
   await page.goto(`${env.ORIGIN}/admin`);
   await page.getByText("新展布置", { exact: true }).waitFor();
   const past = page.getByText("上期布展", { exact: true });
@@ -65,10 +61,8 @@ test("an Org Admin can disclose past invitations separately from live links", as
 
 // #107 touch access: inspecting an earlier link should not send the Member to the top.
 test("a phone keeps the selected invitation and the copy action in view", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const lead = await bootstrap(env, messages);
+  const { page, env, me: lead } = await open(t, true);
   for (let i = 1; i <= 12; i++) await invite(env, lead, { note: `春季展览第 ${i} 场` });
-  await session(page, env.ORIGIN, lead);
   await page.goto(`${env.ORIGIN}/admin`);
   await page.getByRole("button", { name: "查看链接" }).last().tap();
   const copy = page.getByRole("button", { name: "复制链接" });
@@ -81,10 +75,8 @@ test("a phone keeps the selected invitation and the copy action in view", async 
 
 // #107 irreversible decisions: confirm which invitation is being withdrawn.
 test("revocation identifies the invitation before the administrator commits", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const lead = await bootstrap(env, messages);
+  const { page, env, me: lead } = await open(t);
   await invite(env, lead, { email: "print@example.org", note: "印刷组复核" });
-  await session(page, env.ORIGIN, lead);
   await page.goto(`${env.ORIGIN}/admin`);
   await page.getByRole("button", { name: "撤销邀请" }).click();
   const dialog = page.getByRole("dialog");
@@ -95,8 +87,7 @@ test("revocation identifies the invitation before the administrator commits", as
 
 // #107: a collapsed invalid limit must still be reachable when submission is refused.
 test("a hidden invalid invitation duration comes back into focus", async (t) => {
-  const { page, env, messages } = await visit(t);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { page, env } = await open(t);
   await page.goto(`${env.ORIGIN}/admin`);
   const options = page.getByText(/名额、有效期和备注/);
   await options.click();
@@ -193,10 +184,8 @@ test("the sole private Space Manager sees the handover requirement before leavin
 
 // ADR 0017: the final Member can still leave, with a warning and a way to keep access.
 test("the final private Member can review permanent loss and cancel safely", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const lead = await bootstrap(env, messages);
+  const { page, env, me: lead } = await open(t, true);
   const { id } = await createSpace(env, lead, { name: "未发布草图", private: true });
-  await session(page, env.ORIGIN, lead);
   await page.goto(`${env.ORIGIN}/s/${id}?tab=manage`);
   await page.getByRole("button", { name: "添加成员" }).waitFor();
   assert.equal(await page.getByRole("button", { name: "辞去空间负责人" }).count(), 0);
@@ -216,13 +205,11 @@ test("the final private Member can review permanent loss and cancel safely", asy
 
 // #104 and #107: each step of an irreversible conversion needs a safe keyboard target.
 test("keyboard review of the private roster identifies the Space and starts safely", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const lead = await bootstrap(env, messages);
+  const { page, env, me: lead } = await open(t);
   const { id } = await createSpace(env, lead, { name: "印刷样张" });
-  await session(page, env.ORIGIN, lead);
   await page.goto(`${env.ORIGIN}/s/${id}?tab=manage`);
-  const open = page.getByRole("button", { name: "改为私密空间", exact: true });
-  await open.click();
+  const trigger = page.getByRole("button", { name: "改为私密空间", exact: true });
+  await trigger.click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "核对名单" }).press("Enter");
   const adjust = dialog.getByRole("button", { name: "调整名单" });
@@ -232,15 +219,13 @@ test("keyboard review of the private roster identifies the Space and starts safe
   assert.ok(await dialog.getByRole("searchbox").evaluate((el) => el === document.activeElement));
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "detached" });
-  assert.ok(await open.evaluate((el) => el === document.activeElement));
+  assert.ok(await trigger.evaluate((el) => el === document.activeElement));
 });
 
 // #104: when the trigger disappears, keep confirmation next to the affected invitation.
 test("revoking a distant invitation leaves the result in view and focused", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const lead = await bootstrap(env, messages);
+  const { page, env, me: lead } = await open(t, true);
   for (let i = 1; i <= 12; i++) await invite(env, lead, { note: `志愿者第 ${i} 组` });
-  await session(page, env.ORIGIN, lead);
   await page.goto(`${env.ORIGIN}/admin`);
   await page.getByRole("button", { name: "撤销邀请" }).last().tap();
   await page.getByRole("button", { name: "确认撤销" }).tap();
@@ -256,10 +241,8 @@ test("revoking a distant invitation leaves the result in view and focused", asyn
 
 // ADR 0016: editing the next invitation must not leave a previous shareable link on offer.
 test("entering a new recipient dismisses the previously opened link", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const lead = await bootstrap(env, messages);
+  const { page, env, me: lead } = await open(t);
   await invite(env, lead);
-  await session(page, env.ORIGIN, lead);
   await page.goto(`${env.ORIGIN}/admin`);
   await page.getByRole("button", { name: "查看链接" }).click();
   const field = page.getByLabel("邀请链接", { exact: true });
@@ -270,11 +253,9 @@ test("entering a new recipient dismisses the previously opened link", async (t) 
 
 // #107: navigation away from a long list must not lose the previous reading position.
 test("Back returns to the same part of a long invitation list", async (t) => {
-  const { page, env, messages } = await visit(t);
+  const { page, env, me: lead } = await open(t);
   await page.setViewportSize({ width: 960, height: 600 });
-  const lead = await bootstrap(env, messages);
   for (let i = 1; i <= 15; i++) await invite(env, lead, { note: `轮值第 ${i} 组` });
-  await session(page, env.ORIGIN, lead);
   await page.goto(`${env.ORIGIN}/admin`);
   const entry = page.getByText("轮值第 1 组", { exact: true });
   await entry.scrollIntoViewIfNeeded();
@@ -289,10 +270,8 @@ test("Back returns to the same part of a long invitation list", async (t) => {
 
 // #107: empty searches inside the conversion picker must explain how to continue.
 test("private roster search explains an empty result without clearing selections", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const lead = await bootstrap(env, messages);
+  const { page, env, me: lead } = await open(t, true);
   const { id } = await createSpace(env, lead, { name: "展览筹备" });
-  await session(page, env.ORIGIN, lead);
   await page.goto(`${env.ORIGIN}/s/${id}?tab=manage`);
   await page.getByRole("button", { name: "改为私密空间" }).tap();
   const dialog = page.getByRole("dialog");
@@ -398,8 +377,7 @@ test("when the only proposed manager is deactivated the steward can reappoint in
 
 // #107: when an operation is refused, keyboard users must still be in the decision.
 test("a refused confirmation keeps the keyboard in the dialog with a safe next action", async (t) => {
-  const { page, env, messages } = await visit(t);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { page, env } = await open(t);
   await page.goto(`${env.ORIGIN}/admin?section=members`);
   await page.getByRole("button", { name: "管理李文" }).click();
   const trigger = page.getByRole("button", { name: "取消组织管理员", exact: true });
@@ -422,8 +400,7 @@ test("a refused confirmation keeps the keyboard in the dialog with a safe next a
 
 // #107. The location marker and the transient press are separate cues.
 test("pressing an admin destination leaves the navigation baseline clear", async (t) => {
-  const { page, env, messages } = await visit(t);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { page, env } = await open(t);
   await page.goto(`${env.ORIGIN}/admin?section=orphans`);
   const invites = page.getByRole("link", { name: "邀请成员" });
   const box = await invites.boundingBox();

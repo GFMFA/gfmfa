@@ -1,7 +1,35 @@
 import type { Env } from "../cloudflare.config.ts";
-import { ACTOR_SQL, type Change, requireThat, transact } from "./database.ts";
+import {
+  ACTOR_SQL,
+  type Change,
+  parseRow,
+  parseRows,
+  requireActor,
+  requireThat,
+  transact,
+} from "./database.ts";
 import type { Member, Space } from "./records.ts";
 import { opaque } from "./secrets.ts";
+
+export function readAccess(actorRes: D1Result, spacesRes: D1Result, spaceId?: string) {
+  const me = requireActor(actorRes);
+  const allSpaces = parseRows<Space>(spacesRes);
+  const visible = allSpaces.filter((s) => canRead(s, me));
+  const space = spaceId ? allSpaces.find((s) => s.id === spaceId) : undefined;
+  if (spaceId) requireThat(space && canRead(space, me));
+  return { me, allSpaces, visible, visibleSpaces: visible.map((s) => s.id), space };
+}
+
+export function readSpace(actorRes: D1Result, spaceRes: D1Result) {
+  const me = requireActor(actorRes);
+  const space = parseRow<Space>(spaceRes);
+  requireThat(space && canRead(space, me));
+  return { me, space };
+}
+
+export async function readableSpaces(tx: Change, member: Member) {
+  return (await tx.list("space")).filter((s) => canRead(s, member)).map((s) => s.id);
+}
 
 export async function actor(tx: Change, token: string): Promise<Member> {
   const row = await tx.sql(ACTOR_SQL, token, tx.now).first<{ data: string }>();

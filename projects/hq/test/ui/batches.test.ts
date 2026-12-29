@@ -3,17 +3,14 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { folder } from "../../src/drive.ts";
 import { google, stored } from "../provider.ts";
-import { bootstrap } from "../site.ts";
-import { session, visit } from "./browser.ts";
+import { open } from "./browser.ts";
 
 // #107: a name conflict must preserve the original and the rest of the batch.
 test("a Member can rename just the conflicting File without reselecting it", async (t) => {
-  const { env, page, messages } = await visit(t, true);
-  const me = await bootstrap(env, messages);
+  const { env, page, me } = await open(t, true);
   google(t);
   const name = "录音手记.txt";
   await stored(env, me, name, Buffer.from("已存的记录"));
-  await session(page, env.ORIGIN, me);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await page.getByLabel("上传文件", { exact: true }).setInputFiles([
@@ -40,12 +37,10 @@ test("a Member can rename just the conflicting File without reselecting it", asy
 
 // #107: the server's proposed suffix can exceed the 240-character File name limit.
 test("a Member can choose a shorter name for a conflicting upload with the keyboard", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const me = await bootstrap(env, messages);
+  const { env, page, me } = await open(t);
   google(t);
   const name = `${"x".repeat(236)}.txt`;
   await stored(env, me, name, Buffer.from("旧稿"));
-  await session(page, env.ORIGIN, me);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   await page.getByLabel("上传文件", { exact: true }).setInputFiles({
     name,
@@ -61,10 +56,8 @@ test("a Member can choose a shorter name for a conflicting upload with the keybo
 
 // #107: another upload can claim a name after registration. Leave closing the batch to the Member.
 test("a late name conflict explains how to start over without losing another upload", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const me = await bootstrap(env, messages);
+  const { env, page, me } = await open(t);
   google(t);
-  await session(page, env.ORIGIN, me);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   const name = "渡口.txt";
   await page.route(
@@ -92,13 +85,11 @@ test("a late name conflict explains how to start over without losing another upl
 
 // #107: after a reload a renamed transfer still requires the original File under its new name.
 test("resuming a renamed upload explains which local File to reselect and checks its contents", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const me = await bootstrap(env, messages);
+  const { env, page, me } = await open(t);
   google(t, { interrupt: 0 });
   const original = { name: "手记.txt", mimeType: "text/plain", buffer: Buffer.from("north") };
   const renamed = { ...original, name: "手记（2）.txt" };
   await folder(env, me, { space: "commons", name: original.name });
-  await session(page, env.ORIGIN, me);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await page.getByLabel("上传文件", { exact: true }).setInputFiles(original);
@@ -120,9 +111,8 @@ test("resuming a renamed upload explains which local File to reselect and checks
 
 // #107: a Member can see the partial batch while a File is still being sent.
 test("the Drive distinguishes waiting Files from a completed upload while a transfer stalls", async (t) => {
-  const { env, page, messages } = await visit(t);
+  const { env, page } = await open(t);
   google(t);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   const hold = Promise.withResolvers<void>();
   await page.route("**/upload/*", async (route) => {
@@ -150,12 +140,10 @@ test("the Drive distinguishes waiting Files from a completed upload while a tran
 
 // #107: the inline retry disappears on success. Keep keyboard navigation in the Drive.
 test("a completed rename returns keyboard focus to the upload control", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const me = await bootstrap(env, messages);
+  const { env, page, me } = await open(t);
   google(t);
   const name = "收音.txt";
   await stored(env, me, name, Buffer.from("原件"));
-  await session(page, env.ORIGIN, me);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   await page.getByLabel("上传文件", { exact: true }).setInputFiles({
     name,

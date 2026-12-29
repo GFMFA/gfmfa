@@ -9,15 +9,13 @@ import { trash } from "../../src/trash.ts";
 import { opening } from "../post-data.ts";
 import { google, png } from "../provider.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { capture, session, visit } from "./browser.ts";
+import { capture, open, session, visit } from "./browser.ts";
 
 // #107, local drafts and stories 31 and 42. Delay the actual final upload response.
 test("a late photo upload cannot overwrite writing in a reopened reply", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const writer = await bootstrap(env, messages);
+  const { page, env, me: writer } = await open(t);
   const post = await publish(env, writer, opening("选照片"));
   google(t);
-  await session(page, env.ORIGIN, writer);
   await page.clock.install();
   await page.goto(`${env.ORIGIN}/?post=${post.post}`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -203,11 +201,9 @@ test("copying a locked reply stops if the Post was just removed", async (t) => {
 
 // #107. A periodic check should not silently cancel an explicit copy.
 test("a foreground check does not interrupt copying an unchanged draft", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const me = await bootstrap(env, messages);
+  const { page, env, me } = await open(t);
   const { post } = await publish(env, me, opening("外采手记"));
   await folder(env, me, { space: "commons", name: "现场录音" });
-  await session(page, env.ORIGIN, me);
   await page
     .context()
     .grantPermissions(["clipboard-write", "clipboard-read"], { origin: env.ORIGIN });
@@ -252,10 +248,8 @@ test("a foreground check does not interrupt copying an unchanged draft", async (
 
 // #107 and ADR 0019. Use the actual deployment fence and its public 503 response.
 test("a paused service leaves the Member's own locked draft copyable", async (t) => {
-  const { env, messages, page } = await visit(t);
-  const me = await bootstrap(env, messages);
+  const { env, page, me } = await open(t);
   const { post } = await publish(env, me, opening("录音整理"));
-  await session(page, env.ORIGIN, me);
   await page
     .context()
     .grantPermissions(["clipboard-write", "clipboard-read"], { origin: env.ORIGIN });

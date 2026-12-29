@@ -7,8 +7,7 @@ import { PostLink } from "./PostList.tsx";
 import { ProfilePhoto } from "./Profiles.tsx";
 import { useLocation } from "./router.ts";
 import { deviceStorage, useReturnScroll } from "./session.ts";
-import type { Summary } from "./ui.tsx";
-import { glideHandlers } from "./ui.tsx";
+import { glideHandlers, Icon, type Summary } from "./ui.tsx";
 import "./identity.css";
 
 type Settings = { me: Member; update: React.Dispatch<React.SetStateAction<Member>> };
@@ -157,17 +156,7 @@ function Mine({ spaces }: { spaces: Summary[] }) {
     <section className="my-posts">
       <div className="row post-head">
         <a href="/me">
-          <svg
-            aria-hidden="true"
-            width="16"
-            height="16"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-          >
-            <path d="M10 3 5 8l5 5" />
-          </svg>
+          <Icon d="M10 3 5 8l5 5" />
           个人资料
         </a>
       </div>

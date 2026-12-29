@@ -19,8 +19,8 @@ import {
 import { archive, createSpace, membership } from "../src/spaces.ts";
 import { begin, chunk } from "../src/transfer.ts";
 import { erase } from "../src/trash.ts";
-import { opening, prose } from "./post-data.ts";
-import { google, png, stored, upload } from "./provider.ts";
+import { attachmentBlock, opening, prose, referenceBlock } from "./post-data.ts";
+import { google, png, sendUpload, stored, upload } from "./provider.ts";
 import { bootstrap, colleague, site } from "./site.ts";
 
 // #107 optional title, #96, retryable writes and ADR 0018. The same operation may arrive twice.
@@ -270,12 +270,7 @@ test("Drive links resolve live across moves and an unavailable sibling survives 
   const room = await createSpace(env, orgAdmin, { name: "未发布", private: true });
   const a = await folder(env, orgAdmin, { space: room.id, name: "原样" });
   const b = await folder(env, orgAdmin, { space: room.id, name: "收纳" });
-  const ref = {
-    id: crypto.randomUUID(),
-    type: "reference",
-    schemaVersion: 1,
-    data: { kind: "folder", target: a.id },
-  };
+  const ref = referenceBlock(a.id, "folder");
   const change = { ...room, member: (await home(env, peer)).me.id };
   await assert.rejects(publish(env, peer, { ...opening(""), blocks: [ref] }));
   await membership(env, orgAdmin, { ...change, add: true });
@@ -300,10 +295,7 @@ test("an attachment-only Post claims the completed upload without creating a Dri
   google(t);
   const input = { ...upload("展签.png", png), kind: "attachment" as const };
   const draft = await begin(env, writer, input);
-  const make = (handle: string) => ({
-    ...opening(""),
-    blocks: [{ id: crypto.randomUUID(), schemaVersion: 1, type: "attachment", data: { handle } }],
-  });
+  const make = (handle: string) => ({ ...opening(""), blocks: [attachmentBlock(handle)] });
   await assert.rejects(publish(env, writer, make(draft.id)));
   const request = new Request(`${env.ORIGIN}/upload/${input.id}`, {
     method: "PUT",
@@ -339,12 +331,7 @@ test("Gallery counts and Table filters span all visible replies and re-evaluate 
   const change = { ...source, member: (await home(env, reader)).me.id };
   await membership(env, orgAdmin, { ...change, add: true });
   const image = await stored(env, orgAdmin, "北门窗景.png", png, source.id);
-  const ref = () => ({
-    id: crypto.randomUUID(),
-    type: "reference",
-    schemaVersion: 1,
-    data: { kind: "file", target: image.file },
-  });
+  const ref = () => referenceBlock(image.file);
   const head = await publish(env, orgAdmin, { ...opening(""), blocks: [ref()] });
   for (let i = 2; i <= 31; i++)
     await publish(env, orgAdmin, { ...opening(`纯文字 ${i}`), post: head.post });
@@ -458,23 +445,8 @@ test("untitled photos keep their own labels and only current previews", async (t
   const peer = await colleague(setup, me);
   google(t);
   const put = async (name: string) => {
-    const input = { ...upload(name, png), kind: "attachment" as const };
-    await begin(env, me, input);
-    const { handle } = await chunk(
-      env,
-      me,
-      input.id,
-      new Request(env.ORIGIN, {
-        method: "PUT",
-        headers: { "Content-Range": "bytes 0-67/68" },
-        body: png,
-      }),
-    );
-    assert.ok(handle);
-    const entry = await publish(env, me, {
-      ...opening(""),
-      blocks: [{ id: crypto.randomUUID(), schemaVersion: 1, type: "attachment", data: { handle } }],
-    });
+    const { handle } = await sendUpload(env, me, name, png, { kind: "attachment" });
+    const entry = await publish(env, me, { ...opening(""), blocks: [attachmentBlock(handle)] });
     return { ...entry, handle };
   };
   const a = await put("渡口.png");
@@ -505,13 +477,11 @@ test("Table cannot match an unavailable reference by its generic label", async (
   await membership(env, owner, { ...change, add: true });
   const item = await folder(env, owner, { space: room.id, name: "校样" });
   const head = await publish(env, owner, opening("对照"));
-  const ref = {
-    id: crypto.randomUUID(),
-    type: "reference",
-    schemaVersion: 1,
-    data: { kind: "folder", target: item.id },
-  };
-  await publish(env, owner, { ...opening(""), post: head.post, blocks: [ref] });
+  await publish(env, owner, {
+    ...opening(""),
+    post: head.post,
+    blocks: [referenceBlock(item.id, "folder")],
+  });
   await publish(env, reader, { ...opening("请补上网盘链接"), post: head.post });
   await membership(env, owner, { ...change, add: false });
   const table = await readPost(env, reader, { id: head.post, view: "table", filter: "网盘链接" });
@@ -531,13 +501,10 @@ test("a reference-only Post has a per-reader label in lists and activity", async
   const change = { id: room.id, member: (await home(env, peer)).me.id };
   await membership(env, owner, { ...change, add: true });
   const item = await folder(env, owner, { space: room.id, name: "校样" });
-  const ref = {
-    id: crypto.randomUUID(),
-    type: "reference",
-    schemaVersion: 1,
-    data: { kind: "folder", target: item.id },
-  };
-  const head = await publish(env, owner, { ...opening(""), blocks: [ref] });
+  const head = await publish(env, owner, {
+    ...opening(""),
+    blocks: [referenceBlock(item.id, "folder")],
+  });
   const list = () => posts(env, peer, { space: "commons" });
   assert.equal((await list())[0].summary, "校样");
   await organize(env, owner, { id: item.id, version: 1, name: "校样二版" });
@@ -585,14 +552,7 @@ test("a reader sees the same link excerpt across choosing and reading citations"
   const item = await folder(env, owner, { space: room.id, name: "小厅" });
   const head = await publish(env, owner, {
     ...opening(""),
-    blocks: [
-      {
-        id: crypto.randomUUID(),
-        type: "reference",
-        schemaVersion: 1,
-        data: { kind: "folder", target: item.id },
-      },
-    ],
+    blocks: [referenceBlock(item.id, "folder")],
   });
   await publish(env, owner, {
     ...opening(""),

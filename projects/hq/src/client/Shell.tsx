@@ -17,7 +17,6 @@ import {
 } from "./ui.tsx";
 import "./shell.css";
 import "./controls.css";
-import "./lists.css";
 
 type Home = NonNullable<Start["home"]>;
 const navigation = performance.getEntriesByType("navigation")[0] as
@@ -113,9 +112,8 @@ function Attention({
       if (typeof value === "number") setCount(value);
     };
     const onAttention = () => {
-      call("unread", {})
-        .then(setCount)
-        .catch(() => {});
+      // Unread count updates arrive via X-HQ-Unread + X-HQ-Rev monotonic headers in call().
+      call("unread", {}).catch(() => {});
     };
     window.addEventListener("hq-unread", onCount);
     window.addEventListener("hq-attention", onAttention);

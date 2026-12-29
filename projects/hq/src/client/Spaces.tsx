@@ -1,38 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import { call, useTask } from "./api.ts";
-import { Dialog, ErrorText, Popover, Switch } from "./Controls.tsx";
+import { ErrorText, FormDialog, OptionMenu, Switch } from "./Controls.tsx";
 import { onDemand, Page } from "./Page.tsx";
 import { NewPost, PostList } from "./PostList.tsx";
 import { navigate, useLocation } from "./router.ts";
 import { refreshHome, useReturnScroll } from "./session.ts";
-import { glideHandlers, type Summary, spacePath } from "./ui.tsx";
+import { glideHandlers, Icon, type Summary, spacePath } from "./ui.tsx";
 
 export function SpaceIcon({ space }: { space?: Summary }) {
-  const name = !space ? "all" : space.commons ? "commons" : space.private ? "private" : "open";
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.25"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path
-        d={
-          name === "private"
-            ? "M3 7h10v8H3zM5 7V5a3 3 0 0 1 6 0v2"
-            : name === "open"
-              ? "M2 2h12v12H2zM6 2v12"
-              : name === "commons"
-                ? "M1 8 8 2l7 6M3 6v8h10V6"
-                : "M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z"
-        }
-      />
-    </svg>
-  );
+  const d = !space
+    ? "M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z"
+    : space.commons
+      ? "M1 8 8 2l7 6M3 6v8h10V6"
+      : space.private
+        ? "M3 7h10v8H3zM5 7V5a3 3 0 0 1 6 0v2"
+        : "M2 2h12v12H2zM6 2v12";
+  return <Icon d={d} width={1.25} round />;
 }
 
 function Create({ close, refresh }: { close: () => void; refresh: () => Promise<unknown> }) {
@@ -46,74 +29,65 @@ function Create({ close, refresh }: { close: () => void; refresh: () => Promise<
     [],
   );
   return (
-    <Dialog title="创建空间" close={close}>
-      <form
-        className="stack"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const data = new FormData(event.currentTarget);
-          task.run(async () => {
-            const space = await call("createSpace", {
-              name: String(data.get("name")),
-              description: String(data.get("description")),
-              private: restricted,
-            });
-            const latest = await refresh();
-            if (!alive.current) return;
-            if (latest) {
-              close();
-              navigate(spacePath(space.id), { transition: "drill-in" });
-              return;
-            }
-            location.assign(spacePath(space.id));
+    <FormDialog
+      title="创建空间"
+      submit="创建"
+      busy={task.busy}
+      error={task.error}
+      close={close}
+      onSubmit={(_, data) =>
+        task.run(async () => {
+          const space = await call("createSpace", {
+            name: String(data.get("name")),
+            description: String(data.get("description")),
+            private: restricted,
           });
-        }}
-      >
-        <label>
-          空间名称
-          <input name="name" required maxLength={56} />
-        </label>
-        <label>
-          简介 <small>选填</small>
-          <textarea name="description" maxLength={280} rows={2} />
-        </label>
-        <fieldset>
-          <legend>可见范围</legend>
-          <div className="row">
-            <label className="choice">
-              <input
-                type="radio"
-                name="visibility"
-                checked={!restricted}
-                onChange={() => setRestricted(false)}
-              />
-              全员可见
-            </label>
-            <label className="choice">
-              <input
-                type="radio"
-                name="visibility"
-                checked={restricted}
-                onChange={() => setRestricted(true)}
-              />
-              私密
-            </label>
-          </div>
-          {restricted && (
-            <p className="muted">只有加入空间的成员可以查看。私密空间不能改为全员可见。</p>
-          )}
-        </fieldset>
-        <ErrorText message={task.error} />
+          const latest = await refresh();
+          if (!alive.current) return;
+          if (latest) {
+            close();
+            navigate(spacePath(space.id), { transition: "drill-in" });
+            return;
+          }
+          location.assign(spacePath(space.id));
+        })
+      }
+    >
+      <label>
+        空间名称
+        <input name="name" required maxLength={56} />
+      </label>
+      <label>
+        简介 <small>选填</small>
+        <textarea name="description" maxLength={280} rows={2} />
+      </label>
+      <fieldset>
+        <legend>可见范围</legend>
         <div className="row">
-          <button className="end" type="button" onClick={close}>
-            取消
-          </button>
-          <button type="submit" className="primary" disabled={task.busy}>
-            创建
-          </button>
+          <label className="choice">
+            <input
+              type="radio"
+              name="visibility"
+              checked={!restricted}
+              onChange={() => setRestricted(false)}
+            />
+            全员可见
+          </label>
+          <label className="choice">
+            <input
+              type="radio"
+              name="visibility"
+              checked={restricted}
+              onChange={() => setRestricted(true)}
+            />
+            私密
+          </label>
         </div>
-      </form>
-    </Dialog>
+        {restricted && (
+          <p className="muted">只有加入空间的成员可以查看。私密空间不能改为全员可见。</p>
+        )}
+      </fieldset>
+    </FormDialog>
   );
 }
 
@@ -270,23 +244,7 @@ export function SpacePage({
       <div className="tools row wrap">
         <Switch name="空间" items={modes} active={tab} select={select} />
         {tab === "posts" && (
-          <div className="end order">
-            <Popover label="帖子排列" caption={sorts[sort]}>
-              {(Object.keys(sorts) as (keyof typeof sorts)[]).map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  aria-pressed={key === sort}
-                  onClick={(e) => {
-                    e.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
-                    order(key);
-                  }}
-                >
-                  {sorts[key]}
-                </button>
-              ))}
-            </Popover>
-          </div>
+          <OptionMenu label="帖子排列" items={sorts} value={sort} select={order} />
         )}
       </div>
       {tab === "posts" && <PostList space={space} order={sort} />}

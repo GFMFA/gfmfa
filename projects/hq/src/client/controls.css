@@ -1,3 +1,9 @@
+dialog:where(.panel) {
+  background: var(--surface-overlay);
+  color: var(--text);
+  width: min(440px, calc(100% - 32px));
+  padding: 24px;
+}
 dialog:where(.panel)[open] {
   @media (prefers-reduced-motion: no-preference) {
     opacity: 1;
@@ -9,44 +15,6 @@ dialog:where(.panel)[open] {
       opacity: 0;
       transform: translateY(4px) scale(0.985);
     }
-  }
-}
-dialog:where(.panel) {
-  background: var(--surface-overlay);
-  color: var(--text);
-  width: min(440px, calc(100% - 32px));
-  padding: 24px;
-}
-.decision-subject {
-  display: block;
-  padding: 10px 12px;
-  background: var(--subtle);
-  border-left: 2px solid var(--edge);
-  text-wrap: pretty;
-}
-:where(dialog) .stack > p:where(:not(.muted)) {
-  line-height: 1.72;
-  text-wrap: pretty;
-}
-dialog button.end:has(+ .primary),
-.draft-preview-close {
-  border-color: var(--edge);
-  color: var(--secondary);
-  padding-inline: 12px;
-}
-button.irreversible:enabled {
-  --primary-bg: linear-gradient(
-    light-dark(#ad2a39, rgb(180 56 69 / 0.44)),
-    light-dark(#8d1c29, rgb(160 33 48 / 0.34))
-  );
-  --primary-border: light-dark(#81212e, rgb(243 131 143 / 0.49));
-  color: light-dark(white, #ffeff0);
-  border-color: var(--primary-border);
-  background: var(--primary-bg);
-}
-@media (max-width: 430px) {
-  dialog:where(.panel):has(.decision, .decision-subject, .review-roster, .convert-roster) {
-    padding: clamp(16px, 5.33vw, 20px);
   }
 }
 :root:has(dialog:modal) {
@@ -68,6 +36,48 @@ dialog[open]::backdrop {
 dialog h2 {
   margin-bottom: 16px;
   font-size: 19px;
+}
+.decision-subject {
+  display: block;
+  padding: 10px 12px;
+  background: var(--subtle);
+  border-left: 2px solid var(--edge);
+  text-wrap: pretty;
+}
+:where(dialog) .stack > p:where(:not(.muted)) {
+  line-height: 1.72;
+  text-wrap: pretty;
+}
+dialog button.end:has(+ .primary),
+.draft-preview-close,
+.action-set button,
+.space-actions button,
+.sign-outs button,
+.organization button.destructive {
+  border-color: var(--edge);
+  color: var(--secondary);
+  padding-inline: 12px;
+}
+.action-set button,
+.space-actions button,
+.sign-outs button,
+.organization button.destructive {
+  font-size: 13px;
+}
+button.irreversible:enabled {
+  --primary-bg: linear-gradient(
+    light-dark(#ad2a39, rgb(180 56 69 / 0.44)),
+    light-dark(#8d1c29, rgb(160 33 48 / 0.34))
+  );
+  --primary-border: light-dark(#81212e, rgb(243 131 143 / 0.49));
+  color: light-dark(white, #ffeff0);
+  border-color: var(--primary-border);
+  background: var(--primary-bg);
+}
+@media (max-width: 430px) {
+  dialog:where(.panel):has(.decision, .decision-subject, .review-roster, .convert-roster) {
+    padding: clamp(16px, 5.33vw, 20px);
+  }
 }
 .popover {
   position: fixed;
@@ -177,137 +187,64 @@ dialog h2 {
   background: none;
   border-color: transparent;
 }
-@media (max-width: 767px), (pointer: coarse) {
-  .switch > i {
-    inset-block: 6px;
-  }
-  .switch.glide-x {
-    --glide-inset-y: 6px;
-  }
-  .switch button {
-    padding-inline: 11px;
-    font-size: 13.5px;
-  }
-  .tools {
-    padding-block: 2px;
-    margin-top: 2px;
-  }
-  .order > button {
-    position: relative;
-    isolation: isolate;
-    --press-fill: transparent;
-    --hover-fill: transparent;
-  }
-  .order > button::before {
-    content: "";
-    position: absolute;
-    inset: 6px -4px;
-    z-index: -1;
-    border-radius: 3px;
-    pointer-events: none;
-  }
-  .order > button:is(:active, [data-touch])::before {
-    background: var(--selection);
-  }
-  :is(
-    dialog button.end:has(+ .primary),
-    .draft-preview-close,
-    .action-set button,
-    .space-actions button,
-    .sign-outs button,
-    .organization button.destructive
-  ) {
-    position: relative;
-    isolation: isolate;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding-block: 0;
-    border-color: transparent;
-    background: transparent;
-    --press-fill: transparent;
-    --hover-fill: transparent;
-  }
-  :is(
-    dialog button.end:has(+ .primary),
-    .draft-preview-close,
-    .action-set button,
-    .space-actions button,
-    .sign-outs button,
-    .organization button.destructive
-  )::before {
-    content: "";
-    position: absolute;
-    inset: 6px 0;
-    z-index: -1;
-    border-radius: 3px;
-    border: 1px solid var(--edge);
-    pointer-events: none;
-  }
-  :is(
-    dialog button.end:has(+ .primary),
-    .draft-preview-close,
-    .action-set button,
-    .space-actions button,
-    .sign-outs button,
-    .organization button.destructive
-  ):disabled {
-    border-color: transparent;
-    background: transparent;
-  }
-  :is(
-    dialog button.end:has(+ .primary),
-    .draft-preview-close,
-    .action-set button,
-    .space-actions button,
-    .sign-outs button,
-    .organization button.destructive
-  ):disabled::before {
-    background: var(--subtle);
-  }
-  :is(
-    dialog button.end:has(+ .primary),
-    .draft-preview-close,
-    .action-set button,
-    .space-actions button,
-    .sign-outs button,
-    .organization button.destructive
-  ):enabled:is(:active, [data-touch])::before {
-    background: var(--selection);
-  }
-  @media (hover: hover) and (pointer: fine) {
-    .order > button:enabled:not(:active, [data-touch]):hover::before {
-      background: var(--cap);
-    }
-    :is(
-      dialog button.end:has(+ .primary),
-      .draft-preview-close,
-      .action-set button,
-      .space-actions button,
-      .sign-outs button,
-      .organization button.destructive
-    ):enabled:hover {
-      border-color: transparent;
-      background: transparent;
-    }
-    :is(
-      dialog button.end:has(+ .primary),
-      .draft-preview-close,
-      .action-set button,
-      .space-actions button,
-      .sign-outs button,
-      .organization button.destructive
-    ):enabled:not(:active, [data-touch]):hover::before {
-      background: var(--cap);
-      border-color: var(--muted);
-    }
-  }
+.order .popover {
+  min-width: 156px;
 }
-
+.order button[aria-pressed] {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+}
+.order [aria-pressed="true"]::after {
+  content: "✓" / "";
+  margin-left: auto;
+}
 .glide-y,
 .glide-x {
   position: relative;
   isolation: isolate;
+}
+:where(
+  .row-hit,
+  .picker button,
+  .popover > button,
+  .popover nav a,
+  .destinations > a,
+  .switch button
+) {
+  --press-fill: transparent;
+  --hover-fill: transparent;
+  position: relative;
+  isolation: isolate;
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 2px 0;
+    z-index: -1;
+    border-radius: 3px;
+    pointer-events: none;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    &:not(:disabled, :active, [data-touch]):hover::before {
+      background: var(--cap);
+    }
+  }
+  &:not(:disabled):is(:active, [data-touch])::before {
+    background: var(--selection);
+  }
+}
+.destinations > a::before {
+  inset: 4px var(--destination-edge, -6px);
+}
+.switch button::before {
+  inset: 0 2px;
+}
+.row-hit::before {
+  inset: 3px -8px;
+}
+button.row-hit:enabled:is(:active, [data-touch]) {
+  scale: none;
 }
 @media (hover: hover) and (pointer: fine) {
   .switch:has([aria-pressed="true"]:hover) > i {
@@ -353,39 +290,6 @@ dialog h2 {
     --glide-inset-y: 4px;
     --glide-inset-x: -6px;
   }
-}
-
-:where(
-  .row-hit,
-  .picker button,
-  .popover > button,
-  .popover nav a,
-  .destinations > a,
-  .switch button
-) {
-  --press-fill: transparent;
-  --hover-fill: transparent;
-  position: relative;
-  isolation: isolate;
-
-  &::before {
-    content: "";
-    position: absolute;
-    inset: 2px 0;
-    z-index: -1;
-    border-radius: 3px;
-    pointer-events: none;
-  }
-  @media (hover: hover) and (pointer: fine) {
-    &:not(:disabled, :active, [data-touch]):hover::before {
-      background: var(--cap);
-    }
-  }
-  &:not(:disabled):is(:active, [data-touch])::before {
-    background: var(--selection);
-  }
-}
-@media (hover: hover) and (pointer: fine) {
   :where(
     .post-list.glide-y .row-hit,
     .space-group.glide-y .row-hit,
@@ -397,40 +301,10 @@ dialog h2 {
     background: transparent;
   }
 }
-.destinations > a::before {
-  inset: 4px var(--destination-edge, -6px);
-}
-.switch button::before {
-  inset: 0 2px;
-}
 @media (min-width: 768px) and (pointer: fine) {
   .switch button:active::before {
     inset-inline: -1px;
   }
-}
-@media (max-width: 767px), (pointer: coarse) {
-  .switch button::before {
-    inset-block: 6px;
-  }
-}
-.row-hit::before {
-  inset: 3px -8px;
-}
-button.row-hit:enabled:is(:active, [data-touch]) {
-  scale: none;
-}
-.order .popover {
-  min-width: 156px;
-}
-.order button[aria-pressed] {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  text-align: left;
-}
-.order [aria-pressed="true"]::after {
-  content: "✓" / "";
-  margin-left: auto;
 }
 .more {
   display: inline-grid;
@@ -440,12 +314,6 @@ button.row-hit:enabled:is(:active, [data-touch]) {
   width: 32px;
   flex: none;
 }
-@media (max-width: 767px), (pointer: coarse) {
-  .more:not(.whole) {
-    width: 44px;
-    min-width: 44px;
-  }
-}
 .more .chevron {
   display: none;
 }
@@ -454,9 +322,6 @@ button.row-hit:enabled:is(:active, [data-touch]) {
   text-align: left;
   width: 100%;
   padding: 6px 10px;
-}
-.warn {
-  color: var(--danger);
 }
 .more + .popover .warn {
   border-top: 1px solid var(--rule);
@@ -475,9 +340,7 @@ progress {
 progress::-webkit-progress-bar {
   background: var(--line);
 }
-progress::-webkit-progress-value {
-  background: var(--link);
-}
+progress::-webkit-progress-value,
 progress::-moz-progress-bar {
   background: var(--link);
 }
@@ -495,6 +358,11 @@ progress::-moz-progress-bar {
 .skeleton p {
   width: min(82%, 25em);
 }
+.skeleton hr {
+  border: 0;
+  border-top: 1px solid var(--rule);
+  margin: 0;
+}
 .skeleton.rows div {
   display: grid;
   gap: 12px;
@@ -502,122 +370,202 @@ progress::-moz-progress-bar {
   min-height: 80px;
   border-bottom: 1px solid var(--rule);
 }
-.skeleton.rows :where(div:nth-child(even)) p {
-  width: min(60%, 17em);
-}
 @container (max-width: 560px) {
   .skeleton.rows div {
     min-height: 74px;
   }
 }
-.skeleton[data-layout="folder"] div,
-.skeleton[data-layout="compact"] div {
+.skeleton.rows :where(div:nth-child(even)) p {
+  width: min(60%, 17em);
+}
+.skeleton:is([data-layout="folder"], [data-layout="compact"]) div {
   min-height: 36px;
   gap: 0;
 }
-.skeleton[data-layout="folder"] i,
-.skeleton[data-layout="compact"] i {
+.skeleton[data-layout="files"] div {
+  min-height: 56px;
+}
+.skeleton:is([data-layout="folder"], [data-layout="compact"], [data-layout="files"]) i {
   display: none;
 }
-.skeleton[data-layout="people"] div {
-  grid-template-columns: 34px minmax(0, 1fr);
-  gap: 8px 12px;
+.skeleton[data-layout="people"] {
+  & div {
+    grid-template-columns: 34px minmax(0, 1fr);
+    gap: 8px 12px;
+    &::before {
+      content: "";
+      grid-row: span 2;
+      border-radius: 50%;
+      background: var(--cap);
+    }
+  }
+  & p {
+    width: min(48%, 12em);
+  }
+  & i {
+    width: min(90%, 24em);
+  }
 }
-.skeleton[data-layout="people"] div::before {
-  content: "";
-  grid-row: span 2;
-  border-radius: 50%;
-  background: var(--cap);
-}
-.skeleton[data-layout="people"] p {
-  width: min(48%, 12em);
-}
-.skeleton[data-layout="people"] i {
-  width: min(90%, 24em);
-}
-.skeleton[data-layout="activity"] > b {
-  width: 60px;
-  height: 26px;
-  margin-bottom: 24px;
-}
-.skeleton[data-layout="activity"] div {
-  min-height: 128px;
-}
-.skeleton[data-layout="activity"] :where(div) b {
-  width: min(92%, 44em);
+.skeleton[data-layout="activity"] {
+  & > b {
+    width: 60px;
+    height: 26px;
+    margin-bottom: 24px;
+  }
+  & div {
+    min-height: 128px;
+  }
+  & :where(div) b {
+    width: min(92%, 44em);
+  }
 }
 .skeleton.stack {
   gap: 18px;
+  & b {
+    height: 40px;
+  }
+  & .end {
+    height: 36px;
+    width: 88px;
+  }
 }
 .skeleton[data-layout="settings"] {
   max-width: 36rem;
   padding-block: 16px;
 }
-.skeleton.stack b {
-  height: 40px;
-}
 .skeleton[data-layout="editor"] :where(b) + b {
   height: 112px;
-}
-.skeleton.stack .end {
-  height: 36px;
-  width: 88px;
 }
 .skeleton.detail {
   display: grid;
   gap: 18px;
-}
-.skeleton.detail b {
-  height: 30px;
-  width: min(65%, 360px);
-}
-.skeleton.detail p {
-  width: min(86%, 40em);
-}
-.skeleton.detail p + p {
-  width: min(60%, 26em);
-}
-.skeleton hr {
-  border: 0;
-  border-top: 1px solid var(--rule);
-  margin: 0;
-}
-.skeleton.detail .end {
-  width: 74px;
-}
-.skeleton.detail hr + b {
-  width: 156px;
-  height: 34px;
-}
-.skeleton[data-layout="files"] div,
-.drive .skeleton.rows div {
-  min-height: 56px;
-}
-.skeleton[data-layout="files"] i,
-.drive .skeleton.rows i {
-  display: none;
-}
-.drive:has(> .drive-grid) .skeleton.rows {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(180px, 100%), 1fr));
-  gap: 16px;
-  @container (max-width: 560px) {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
+  & b {
+    height: 30px;
+    width: min(65%, 360px);
   }
-  div {
-    border: 1px solid var(--rule);
-    border-radius: 3px;
-    gap: 16px;
-    padding-bottom: 16px;
+  & p {
+    width: min(86%, 40em);
   }
-  p {
-    width: 100%;
-    aspect-ratio: 4 / 3;
-    height: auto;
+  & p + p {
+    width: min(60%, 26em);
   }
-  i {
-    display: block;
-    margin-left: 10px;
+  & .end {
+    width: 74px;
+  }
+  & hr + b {
+    width: 156px;
+    height: 34px;
+  }
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .switch > i,
+  .switch button::before {
+    inset-block: 6px;
+  }
+  .switch.glide-x {
+    --glide-inset-y: 6px;
+  }
+  .switch button {
+    padding-inline: 11px;
+    font-size: 13.5px;
+  }
+  .tools {
+    padding-block: 2px;
+    margin-top: 2px;
+  }
+  .more:not(.whole) {
+    width: 44px;
+    min-width: 44px;
+  }
+  /* Decouple visual chrome (32 px painted box) from >= 44 px touch hit target. */
+  :is(
+    button.primary:not(.admission .primary),
+    .order > button,
+    dialog button.end:has(+ .primary),
+    .draft-preview-close,
+    .action-set button,
+    .space-actions button,
+    .sign-outs button,
+    .organization button.destructive
+  ) {
+    position: relative;
+    isolation: isolate;
+    --press-fill: transparent;
+    --hover-fill: transparent;
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 6px var(--hit-x, 0);
+      z-index: -1;
+      border-radius: 3px;
+      border: 1px solid var(--hit-border, var(--edge));
+      background: var(--hit-bg, transparent);
+      box-shadow: var(--hit-shadow, none);
+      pointer-events: none;
+    }
+    &:disabled {
+      border-color: transparent;
+      background: transparent;
+      &::before {
+        background: var(--subtle);
+        border-color: var(--edge);
+        box-shadow: none;
+      }
+    }
+    &:enabled:is(:active, [data-touch])::before {
+      background: var(--hit-bg, var(--selection));
+    }
+    @media (hover: hover) and (pointer: fine) {
+      &:enabled:hover {
+        border-color: transparent;
+        background: transparent;
+      }
+      &:enabled:not(:active, [data-touch]):hover::before {
+        background: var(--hit-bg, var(--cap));
+        border-color: var(--hit-hover-border, var(--muted));
+      }
+    }
+  }
+  :is(
+    button.primary:not(.admission .primary),
+    dialog button.end:has(+ .primary),
+    .draft-preview-close,
+    .action-set button,
+    .space-actions button,
+    .sign-outs button,
+    .organization button.destructive
+  ) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding-block: 0;
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+  }
+  .order > button {
+    --hit-x: -4px;
+    --hit-border: transparent;
+    --hit-hover-border: transparent;
+  }
+  button.primary:not(.admission .primary) {
+    --hit-bg: var(--primary-bg);
+    --hit-border: var(--primary-border);
+    --hit-hover-border: var(--primary-border);
+    --hit-shadow: var(--primary-shadow);
+    &:enabled:is(:active, [data-touch]) {
+      filter: none;
+      &::before {
+        filter: brightness(0.96);
+      }
+    }
+    @media (hover: hover) and (pointer: fine) {
+      &:enabled:hover {
+        filter: none;
+      }
+      &:enabled:not(:active, [data-touch]):hover::before {
+        filter: brightness(1.08);
+      }
+    }
   }
 }

@@ -2,28 +2,23 @@ import { useState } from "react";
 import { call, useLoad, useTask } from "./api.ts";
 import { Confirm, ErrorText, Loading } from "./Controls.tsx";
 import { Glyph } from "./media.tsx";
-import type { Summary } from "./ui.tsx";
+import { formatDate, Icon, type Summary } from "./ui.tsx";
 
 function KindGlyph({ kind }: { kind: "post" | "entry" | "folder" | "file" }) {
   if (kind === "folder" || kind === "file") return <Glyph folder={kind === "folder"} />;
   return (
-    <svg
+    <Icon
       className="glyph trash-glyph"
-      aria-hidden="true"
-      width="17"
-      height="17"
-      viewBox="0 0 18 18"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.35"
-      strokeLinejoin="round"
-    >
-      {kind === "post" ? (
-        <path d="M4 2.5h10v13H4zM6.5 6h5M6.5 9h5M6.5 12h3" />
-      ) : (
-        <path d="M3 4h12v8.5H7.5L4 15v-2.5H3z" />
-      )}
-    </svg>
+      d={
+        kind === "post"
+          ? "M4 2.5h10v13H4zM6.5 6h5M6.5 9h5M6.5 12h3"
+          : "M3 4h12v8.5H7.5L4 15v-2.5H3z"
+      }
+      size={17}
+      view={18}
+      width={1.35}
+      round
+    />
   );
 }
 
@@ -65,7 +60,7 @@ export default function Trash({ space }: { space: Summary }) {
               <small className="trash-expiry">
                 将于{" "}
                 <time className="time" dateTime={new Date(row.expires).toISOString()}>
-                  {new Date(row.expires).toLocaleString("zh-CN")}
+                  {formatDate(row.expires)}
                 </time>{" "}
                 永久删除
               </small>

@@ -2,7 +2,7 @@ import { useEffectEvent, useLayoutEffect, useState } from "react";
 import type { Calls } from "../http.ts";
 import { matches } from "../recognition.ts";
 import { call, HttpError, useLoad, useTask } from "./api.ts";
-import { Dialog, ErrorText } from "./Controls.tsx";
+import { Dialog, DialogFooter, ErrorText, MemberSearch } from "./Controls.tsx";
 import { memberLabel, type Person } from "./Picker.tsx";
 import { Identity } from "./Profiles.tsx";
 
@@ -133,22 +133,22 @@ function Roster({
           </div>
           <ErrorText message={task.error || refusal} />
           {directoryError}
-          <div className="row wrap review-actions">
-            <button type="button" disabled={task.busy || !!pending} onClick={() => warn(undefined)}>
-              调整名单
-            </button>
-            <button type="button" className="end" onClick={close}>
-              取消
-            </button>
-            <button
-              className="primary"
-              type="button"
-              disabled={task.busy || !!pending}
-              onClick={() => task.run(() => confirm(excluded))}
-            >
-              确认改为私密空间
-            </button>
-          </div>
+          <DialogFooter
+            className="row wrap review-actions"
+            close={close}
+            submit="确认改为私密空间"
+            disabled={task.busy || !!pending}
+            onConfirm={() => task.run(() => confirm(excluded))}
+            prefix={
+              <button
+                type="button"
+                disabled={task.busy || !!pending}
+                onClick={() => warn(undefined)}
+              >
+                调整名单
+              </button>
+            }
+          />
         </div>
       </Dialog>
     );
@@ -161,13 +161,7 @@ function Roster({
         ) : (
           <p>选择可继续访问“{name}”的成员。已勾选空间负责人、关注者和贡献过内容的成员。</p>
         )}
-        <input
-          type="search"
-          aria-label="查找成员"
-          placeholder="姓名、显示名或拼音"
-          value={query}
-          onChange={(e) => search(e.target.value)}
-        />
+        <MemberSearch value={query} onChange={search} />
         <div className="picker">
           {!results.length && <p className="empty">没有找到成员，请换个姓名或清空搜索。</p>}
           {results.map((p) => (
@@ -200,26 +194,19 @@ function Roster({
         </div>
         {!managers.length && <p className="muted">请至少指定一位空间负责人。</p>}
         {directoryError}
-        <div className="row">
-          <small>已选 {members.length} 人</small>
-          <button type="button" className="end" onClick={close}>
-            取消
-          </button>
-          <button
-            type="button"
-            disabled={!managers.length}
-            className="primary"
-            onClick={() =>
-              warn(
-                [...new Set([...options.contributors, ...(changed ?? [])])].filter(
-                  (m) => !members.includes(m) && people.some((person) => person.id === m),
-                ),
-              )
-            }
-          >
-            核对名单
-          </button>
-        </div>
+        <DialogFooter
+          close={close}
+          submit="核对名单"
+          disabled={!managers.length}
+          prefix={<small>已选 {members.length} 人</small>}
+          onConfirm={() =>
+            warn(
+              [...new Set([...options.contributors, ...(changed ?? [])])].filter(
+                (m) => !members.includes(m) && people.some((person) => person.id === m),
+              ),
+            )
+          }
+        />
       </div>
     </Dialog>
   );

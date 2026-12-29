@@ -83,31 +83,21 @@ function initialRequest(url: URL) {
   return null;
 }
 
+const INITIAL_LOADERS: Record<string, (env: Env, token: string, input: never) => Promise<unknown>> =
+  {
+    posts,
+    readPost,
+    drive,
+    directory,
+    activity: (env, token) => activity(env, token),
+    myPosts: (env, token) => myPosts(env, token),
+  };
+
 async function runInitial(env: Env, token: string, url: URL) {
   const plan = initialRequest(url);
   if (!plan) return undefined;
   try {
-    let data: unknown;
-    switch (plan.name) {
-      case "posts":
-        data = await posts(env, token, plan.input);
-        break;
-      case "readPost":
-        data = await readPost(env, token, plan.input);
-        break;
-      case "drive":
-        data = await drive(env, token, plan.input);
-        break;
-      case "directory":
-        data = await directory(env, token, {});
-        break;
-      case "activity":
-        data = await activity(env, token);
-        break;
-      case "myPosts":
-        data = await myPosts(env, token);
-        break;
-    }
+    const data = await INITIAL_LOADERS[plan.name](env, token, plan.input as never);
     return { name: plan.name, key: JSON.stringify(plan.input), data };
   } catch (error) {
     // Propagate 401/503 fail-closed; signal 403/404 so home() re-verifies Space access.
@@ -145,11 +135,16 @@ async function hydrateSession(request: Request, env: Env, start: Start, id?: str
     ]);
     const denied = !!initial && "denied" in initial;
     const initialRev = initial && !denied ? getRevision(initial.data) : 0;
-    start.home =
+    const refreshedHome =
       denied || initialRev > loadedHome.revision
         ? await home(env, token, { descriptions: url.pathname === "/spaces" })
         : loadedHome;
-    if (initial && !denied) start.initial = initial;
+    start.home = refreshedHome;
+    // Fail closed on any revision skew: never embed older pre-revocation initial data
+    // alongside a newer home snapshot (or vice versa).
+    if (initial && !denied && initialRev > 0 && initialRev === refreshedHome.revision) {
+      start.initial = initial;
+    }
   } catch (error) {
     if (error instanceof Refusal && error.status === 503) return unavailable(request.method);
     if (!(error instanceof Refusal && error.status === 401)) throw error;

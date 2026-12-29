@@ -25,6 +25,10 @@ export function fileSize(bytes: number) {
   return `${number.format(size)} ${units[unit]}`;
 }
 
+export function formatDate(time: number) {
+  return new Date(time).toLocaleString("zh-CN");
+}
+
 export function stamp(time: number) {
   const date = new Date(time);
   const now = new Date();
@@ -41,6 +45,41 @@ export function stamp(time: number) {
     " 月 " +
     date.getDate() +
     " 日"
+  );
+}
+
+export function Icon({
+  d,
+  size = 16,
+  view = size,
+  width = 1.5,
+  className,
+  round,
+  transform,
+}: {
+  d: string;
+  size?: number;
+  view?: number;
+  width?: number;
+  className?: string;
+  round?: boolean;
+  transform?: string;
+}) {
+  return (
+    <svg
+      aria-hidden="true"
+      className={className}
+      width={size}
+      height={size}
+      viewBox={`0 0 ${view} ${view}`}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={width}
+      strokeLinecap={round ? "round" : undefined}
+      strokeLinejoin={round ? "round" : undefined}
+    >
+      <path d={d} transform={transform} />
+    </svg>
   );
 }
 

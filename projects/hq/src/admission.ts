@@ -1,16 +1,8 @@
 import type { Env } from "../cloudflare.config.ts";
 import { unreadCountSql } from "./activity.ts";
-import {
-  actorStmt,
-  type Change,
-  parseRows,
-  readBatch,
-  requireActor,
-  requireThat,
-  transact,
-} from "./database.ts";
-import type { Invitation, Space } from "./records.ts";
-import { canRead, newSpace, summary } from "./scope.ts";
+import { type Change, readConsistent, requireThat, transact } from "./database.ts";
+import type { Invitation } from "./records.ts";
+import { newSpace, readAccess, summary } from "./scope.ts";
 import { digest, opaque, same } from "./secrets.ts";
 
 const minute = 60_000;
@@ -259,24 +251,25 @@ export async function home(
   token: string,
   { descriptions }: { descriptions?: boolean } = {},
 ) {
-  const { results, revision } = await readBatch(env, (db, now) => [
-    actorStmt(db, token, now),
-    db.prepare("SELECT data FROM current WHERE kind='space'"),
-    unreadCountSql(db, token, now),
-  ]);
-  const me = requireActor(results[0] as D1Result<{ data: string }>);
-  const all = parseRows<Space>(results[1] as D1Result<{ data: string }>);
-  const unread = (results[2].results[0] as { n: number } | undefined)?.n ?? 0;
-  const spaces = all
-    .filter((space) => canRead(space, me))
-    .sort((a, b) => Number(b.commons) - Number(a.commons) || a.created - b.created);
-  return {
-    me,
-    unread,
-    revision,
-    spaces: spaces.map((space) => ({
-      ...summary(space, me),
-      ...(descriptions && { description: space.description }),
-    })),
-  };
+  return readConsistent(env, async (r) => {
+    const [actorRes, spacesRes, unreadRes] = await r.batch([
+      r.actor(token),
+      r.listStmt("space"),
+      unreadCountSql(r.db, token, r.now),
+    ]);
+    const { me, visible } = readAccess(actorRes, spacesRes);
+    const unread = (unreadRes.results[0] as { n: number } | undefined)?.n ?? 0;
+    const spaces = visible.sort(
+      (a, b) => Number(b.commons) - Number(a.commons) || a.created - b.created,
+    );
+    return {
+      me,
+      unread,
+      revision: r.revision,
+      spaces: spaces.map((space) => ({
+        ...summary(space, me),
+        ...(descriptions && { description: space.description }),
+      })),
+    };
+  });
 }

@@ -2,7 +2,18 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { Asset } from "../handles.ts";
 import type { DriveItem } from "../records.ts";
 import { call, useLoad, useTask } from "./api.ts";
-import { Confirm, Dialog, ErrorText, Loading, MoreIcon, Popover, Switch } from "./Controls.tsx";
+import {
+  Confirm,
+  Dialog,
+  DialogFooter,
+  ErrorText,
+  FormDialog,
+  hidePopover,
+  Loading,
+  MoreIcon,
+  Popover,
+  Switch,
+} from "./Controls.tsx";
 import { Copy } from "./Copy.tsx";
 import { DriveUploads } from "./DriveUploads.tsx";
 import { driveFile, Folders, Glyph, Thumb } from "./media.tsx";
@@ -10,8 +21,7 @@ import { Inspect } from "./Page.tsx";
 import { NewPostDialog } from "./PostList.tsx";
 import { navigate, useLocation } from "./router.ts";
 import { restoreScroll } from "./session.ts";
-import type { Summary } from "./ui.tsx";
-import { fileSize, glideHandlers } from "./ui.tsx";
+import { fileSize, glideHandlers, Icon, type Summary } from "./ui.tsx";
 import "./drive.css";
 
 const layouts = { list: "列表", grid: "网格" };
@@ -45,34 +55,27 @@ function Name({
 }) {
   const task = useTask();
   return (
-    <Dialog title={item ? "重命名" : "新建文件夹"} close={close}>
-      <form
-        className="stack"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const name = String(new FormData(e.currentTarget).get("name")).trim();
-          task.run(async () => {
-            if (item) await call("organize", { id: item.id, name, version: item.version, parent });
-            else await call("folder", { space, parent, name });
-            done();
-          });
-        }}
-      >
-        <label>
-          {item ? "新名称" : "文件夹名称"}
-          <input name="name" required maxLength={240} defaultValue={item?.name} />
-        </label>
-        <ErrorText message={blocked || task.error} />
-        <div className="row">
-          <button type="button" className="end" onClick={close}>
-            取消
-          </button>
-          <button type="submit" className="primary" disabled={task.busy || !!blocked}>
-            {item ? "保存" : "创建"}
-          </button>
-        </div>
-      </form>
-    </Dialog>
+    <FormDialog
+      title={item ? "重命名" : "新建文件夹"}
+      submit={item ? "保存" : "创建"}
+      busy={task.busy}
+      blocked={blocked}
+      error={task.error}
+      close={close}
+      onSubmit={(_, data) => {
+        const name = String(data.get("name")).trim();
+        task.run(async () => {
+          if (item) await call("organize", { id: item.id, name, version: item.version, parent });
+          else await call("folder", { space, parent, name });
+          done();
+        });
+      }}
+    >
+      <label>
+        {item ? "新名称" : "文件夹名称"}
+        <input name="name" required maxLength={240} defaultValue={item?.name} />
+      </label>
+    </FormDialog>
   );
 }
 
@@ -94,29 +97,22 @@ function Move({
       <div className="stack">
         <Folders key={parent} parent={parent} open={open} space={item.space} omit={item.id} />
         <ErrorText message={blocked || task.error} />
-        <div className="row">
-          <button type="button" className="end" onClick={close}>
-            取消
-          </button>
-          <button
-            type="button"
-            disabled={task.busy || !!blocked || item.parent === parent}
-            className="primary"
-            onClick={() =>
-              task.run(async () => {
-                await call("organize", {
-                  id: item.id,
-                  name: item.name,
-                  version: item.version,
-                  parent,
-                });
-                done();
-              })
-            }
-          >
-            移到这里
-          </button>
-        </div>
+        <DialogFooter
+          close={close}
+          submit="移到这里"
+          disabled={task.busy || !!blocked || item.parent === parent}
+          onConfirm={() =>
+            task.run(async () => {
+              await call("organize", {
+                id: item.id,
+                name: item.name,
+                version: item.version,
+                parent,
+              });
+              done();
+            })
+          }
+        />
       </div>
     </Dialog>
   );
@@ -164,7 +160,7 @@ function Tools({
           <button
             type="button"
             onClick={(event) => {
-              event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+              hidePopover(event);
               share();
             }}
           >
@@ -179,7 +175,7 @@ function Tools({
               className={action === "立即永久删除" ? "warn" : undefined}
               type="button"
               onClick={(event) => {
-                event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+                hidePopover(event);
                 set({ action, item, steward });
               }}
             >
@@ -321,17 +317,7 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
                 else navigate(back.href, { transition: "drill-out" });
               }}
             >
-              <svg
-                aria-hidden="true"
-                width="14"
-                height="14"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-              >
-                <path d="M10 3 5 8l5 5" />
-              </svg>
+              <Icon d="M10 3 5 8l5 5" size={14} view={16} />
               {back.label}
             </button>
           </div>

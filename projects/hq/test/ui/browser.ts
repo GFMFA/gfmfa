@@ -5,7 +5,25 @@ import type { TestContext } from "node:test";
 import { type Browser, chromium, type Locator, type Page } from "playwright";
 import { generate } from "selfsigned";
 import worker from "../../src/index.ts";
-import { site } from "../site.ts";
+import { bootstrap, site } from "../site.ts";
+
+let certPromise: ReturnType<typeof generate> | undefined;
+function localCert() {
+  certPromise ??= generate([{ name: "commonName", value: "app.hq.localhost" }], {
+    keySize: 2048,
+    algorithm: "sha256",
+    extensions: [
+      {
+        name: "subjectAltName",
+        altNames: [
+          { type: 2, value: "app.hq.localhost" },
+          { type: 2, value: "media.hq.localhost" },
+        ],
+      },
+    ],
+  });
+  return certPromise;
+}
 
 export async function capture(page: Page, name: string) {
   if (process.env.HQ_SCREENSHOTS)
@@ -46,19 +64,7 @@ export async function colorsAt(item: Locator, offset: number, width = 1, vertica
 
 export async function visit(t: TestContext, phone = false) {
   const { env, messages } = await site(resolve(".cloudflare/output/v1/workers/default/assets"));
-  const pair = await generate([{ name: "commonName", value: "app.hq.localhost" }], {
-    keySize: 2048,
-    algorithm: "sha256",
-    extensions: [
-      {
-        name: "subjectAltName",
-        altNames: [
-          { type: 2, value: "app.hq.localhost" },
-          { type: 2, value: "media.hq.localhost" },
-        ],
-      },
-    ],
-  });
+  const pair = await localCert();
   const active = new Set<Promise<void>>();
   const server = createServer({ key: pair.private, cert: pair.cert }, async (req, res) => {
     const pending = Promise.withResolvers<void>();
@@ -134,4 +140,11 @@ export async function session(page: Page, origin: string, token: string) {
       sameSite: "Lax",
     },
   ]);
+}
+
+export async function open(t: TestContext, phone = false) {
+  const setup = await visit(t, phone);
+  const me = await bootstrap(setup.env, setup.messages);
+  await session(setup.page, setup.env.ORIGIN, me);
+  return { ...setup, me };
 }

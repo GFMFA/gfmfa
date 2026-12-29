@@ -5,7 +5,6 @@
   min-width: 0;
   scroll-margin-bottom: max(16px, env(safe-area-inset-bottom));
 }
-
 .reply-box {
   margin-top: 16px;
   padding: 0 var(--inset) 12px;
@@ -28,7 +27,8 @@ dialog:has(.compose) {
   width: min(740px, calc(100% - 32px));
   max-height: calc(100dvh - 32px);
 }
-.draft-fields {
+.draft-fields,
+.format-tools :where(.format-wide, .extra-formats) {
   display: contents;
 }
 .reply-box > .draft-fields > :first-child:not(.format-tools) {
@@ -45,11 +45,14 @@ dialog:has(.compose) {
   flex: 1 1 9em;
   min-width: 0;
   color: var(--secondary);
+}
+.reply-context span,
+.target .popover button span:last-child,
+.arrange-list .grow {
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
-
 /* The controls and all passages belong to one page. */
 .format-tools {
   position: sticky;
@@ -71,9 +74,13 @@ dialog:has(.compose) {
 .compose .format-tools {
   margin-inline: -4px;
 }
-.format-tools > button,
-.format-wide > button,
-.target > button {
+.extra-formats > button {
+  text-align: left;
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+}
+:is(.format-tools, .format-wide, .target) > button {
   display: inline-grid;
   place-items: center;
   padding: 0;
@@ -94,8 +101,7 @@ dialog:has(.compose) {
   opacity: 0.55;
   background: transparent;
 }
-.format-tools :where(button)[aria-pressed="true"],
-.format-tools :where(button):has(+ :popover-open) {
+.format-tools :where(button):is([aria-pressed="true"], :has(+ :popover-open)) {
   color: var(--selected);
   background: var(--selection);
 }
@@ -108,25 +114,14 @@ dialog:has(.compose) {
     border-bottom: 2px solid currentColor;
   }
 }
-.format-tools :where(.format-wide, .extra-formats) {
-  display: contents;
-}
-.extra-formats > button {
-  text-align: left;
-  display: block;
-  width: 100%;
-  padding: 6px 10px;
-}
 .format-tools > .divider {
   width: 1px;
   height: 16px;
   background: var(--edge);
   margin-inline: 6px;
 }
-.format-tools .target {
-  margin: 0;
-  padding: 0;
-  border: 0;
+.format-tools .target,
+.mention-group {
   min-width: 0;
 }
 .format-tools .target .popover {
@@ -146,33 +141,19 @@ dialog:has(.compose) {
   color: var(--link);
   font-family: var(--mono);
 }
-.target .popover button span:last-child {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.format-tools .popover button[aria-pressed] {
+  position: relative;
+  padding-inline-end: 32px;
 }
-
-@container (min-width: 560px) {
-  .format-tools .extra-formats {
-    display: none;
-  }
-}
-@container (max-width: 559.99px) {
-  .format-tools .format-wide {
-    display: none;
-  }
-}
-@container (max-width: 315px) {
-  .format-tools > .divider {
-    margin-inline: 1px;
-  }
-  .format-tools > button,
-  .target > button {
-    min-width: 30px;
-  }
-  .format-tools > .check-draft {
-    padding-inline: 3px;
-  }
+.format-tools .popover button[aria-pressed="true"]::after {
+  content: "✓" / "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 10px;
+  display: grid;
+  place-items: center;
+  color: var(--selected);
+  font-size: 16px;
 }
 .draft-body {
   display: grid;
@@ -273,8 +254,17 @@ dialog:has(.compose) {
 .draft-details :where(.row) > .grow {
   min-width: min(100%, 90px);
 }
-.draft-details :where(.row) > :where(button) {
+.draft-details :where(.row) > :where(button),
+.draft-details .source-action,
+.draft-details .error,
+.draft-audience,
+.draft-insert :where(button),
+.mention-group legend,
+.draft-preview-bar,
+.reply-target-preview {
   font-size: 13px;
+}
+.draft-details :where(.row) > :where(button) {
   padding-inline: 6px;
 }
 .draft-details :where(.row) > :where(button):last-child {
@@ -291,10 +281,139 @@ dialog:has(.compose) {
 .draft-details .source-action {
   justify-self: start;
   padding-inline: 2px;
-  font-size: 13px;
 }
-.draft-details .error {
-  font-size: 13px;
+.draft-footer {
+  border-top: 1px solid var(--rule);
+  padding-top: 10px;
+  gap: 6px 12px;
+}
+.draft-actions {
+  margin-left: auto;
+  max-width: 100%;
+  justify-content: flex-end;
+}
+.draft-audience,
+.draft-preview-bar,
+.mention-group legend {
+  color: var(--secondary);
+}
+.draft-insert {
+  gap: 6px;
+  margin-inline-start: -4px;
+}
+.draft-insert :where(button) {
+  padding-inline: 5px;
+}
+.draft-insert :where(button):has(> svg) {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+}
+.mention-group + .mention-group {
+  margin-top: 12px;
+}
+.mention-group legend {
+  padding-bottom: 2px;
+}
+.arrange-list {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.arrange-list li {
+  padding-block: 8px;
+  border-bottom: 1px solid var(--rule);
+  gap: 4px;
+}
+.arrange-list :is(img, .thumb-placeholder) {
+  width: 46px;
+  height: 38px;
+  object-fit: cover;
+  border-radius: 2px;
+  margin-inline-end: 4px;
+}
+.arrange-list small {
+  display: block;
+  color: var(--secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.arrange-list :where(button) {
+  width: 40px;
+  padding: 0;
+  flex: none;
+}
+.arrange-list button:disabled {
+  background: none;
+  border-color: transparent;
+  opacity: 0.38;
+}
+dialog:has(.draft-reading) {
+  width: min(720px, calc(100vw - 24px));
+  padding: 18px 24px 20px;
+}
+.draft-reading {
+  container-type: inline-size;
+}
+.draft-preview-bar {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--rule);
+}
+.draft-preview-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.draft-preview-title strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.draft-entry {
+  padding-top: 16px;
+}
+.draft-reading h1 + .draft-entry {
+  padding-top: 4px;
+}
+.draft-byline {
+  color: var(--text);
+}
+.reply-target-preview {
+  display: inline-block;
+  color: var(--muted);
+}
+.draft-preview-footer {
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid var(--rule);
+}
+@container (min-width: 560px) {
+  .format-tools .extra-formats {
+    display: none;
+  }
+}
+@container (max-width: 559.99px) {
+  .format-tools .format-wide {
+    display: none;
+  }
+  .draft-actions {
+    border-top: 1px solid var(--rule);
+    padding-top: 6px;
+    width: 100%;
+    gap: 4px;
+  }
+  .draft-actions > div {
+    margin-inline-start: auto;
+    gap: 4px;
+  }
+  .draft-actions .primary {
+    padding-inline: 11px;
+  }
+  .draft-audience {
+    font-size: 12px;
+  }
+  .draft-insert {
+    gap: 2px;
+  }
 }
 @container (max-width: 500px) {
   .draft-file,
@@ -329,46 +448,21 @@ dialog:has(.compose) {
     min-width: 44px;
   }
 }
-.draft-footer {
-  border-top: 1px solid var(--rule);
-  padding-top: 10px;
-  gap: 6px 12px;
+@container (max-width: 315px) {
+  .format-tools > .divider {
+    margin-inline: 1px;
+  }
+  :is(.format-tools, .target) > button {
+    min-width: 30px;
+  }
+  .format-tools > .check-draft {
+    padding-inline: 3px;
+  }
 }
-.draft-actions {
-  margin-left: auto;
-  max-width: 100%;
-  justify-content: flex-end;
-}
-.draft-audience {
-  font-size: 13px;
-  color: var(--secondary);
-}
-.draft-insert {
-  gap: 6px;
-  margin-inline-start: -4px;
-}
-.draft-insert :where(button) {
-  padding-inline: 5px;
-  font-size: 13px;
-}
-.draft-insert :where(button):has(> svg) {
-  display: inline-flex;
-  gap: 5px;
-  align-items: center;
-}
-.format-tools .popover button[aria-pressed] {
-  position: relative;
-  padding-inline-end: 32px;
-}
-.format-tools .popover button[aria-pressed="true"]::after {
-  content: "✓" / "";
-  position: absolute;
-  inset-block: 0;
-  inset-inline-end: 10px;
-  display: grid;
-  place-items: center;
-  color: var(--selected);
-  font-size: 16px;
+@media (max-width: 767px) {
+  dialog:has(.draft-reading) {
+    padding: 14px 16px 16px;
+  }
 }
 @media (max-width: 767px), (pointer: coarse) {
   .compose,
@@ -389,9 +483,7 @@ dialog:has(.compose) {
   .format-tools {
     padding-block: 2px;
   }
-  .format-tools > button,
-  .target > button,
-  .format-wide > button {
+  :is(.format-tools, .target, .format-wide) > button {
     min-height: 44px;
     min-width: clamp(30px, 11cqi, 40px);
   }
@@ -401,132 +493,6 @@ dialog:has(.compose) {
   }
   .arrange-list :where(button) {
     width: 44px;
-  }
-}
-@container (max-width: 560px) {
-  .draft-actions {
-    border-top: 1px solid var(--rule);
-    padding-top: 6px;
-    width: 100%;
-    gap: 4px;
-  }
-  .draft-actions > div {
-    margin-inline-start: auto;
-    gap: 4px;
-  }
-  .draft-actions .primary {
-    padding-inline: 11px;
-  }
-  .draft-audience {
-    font-size: 12px;
-  }
-  .draft-insert {
-    gap: 2px;
-  }
-}
-.mention-group {
-  min-width: 0;
-}
-.mention-group + .mention-group {
-  margin-top: 12px;
-}
-.mention-group legend {
-  font-size: 13px;
-  color: var(--secondary);
-  padding-bottom: 2px;
-}
-.arrange-list {
-  padding: 0;
-  margin: 0;
-  list-style: none;
-}
-.arrange-list li {
-  padding-block: 8px;
-  border-bottom: 1px solid var(--rule);
-  gap: 4px;
-}
-.arrange-list img,
-.arrange-list .thumb-placeholder {
-  width: 46px;
-  height: 38px;
-  object-fit: cover;
-  border-radius: 2px;
-  margin-inline-end: 4px;
-}
-.arrange-list .grow {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.arrange-list small {
-  display: block;
-  color: var(--secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.arrange-list :where(button) {
-  width: 40px;
-  padding: 0;
-  flex: none;
-}
-.arrange-list button:disabled {
-  background: none;
-  border-color: transparent;
-  opacity: 0.38;
-}
-
-dialog:has(.draft-reading) {
-  width: min(720px, calc(100vw - 24px));
-  padding: 18px 24px 20px;
-}
-dialog:has(.draft-reading) > h2 {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-.draft-reading {
-  container-type: inline-size;
-}
-.draft-preview-bar {
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--rule);
-  font-size: 13px;
-  color: var(--secondary);
-}
-.draft-preview-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.draft-preview-title strong {
-  color: var(--text);
-  font-weight: 600;
-}
-.draft-entry {
-  padding-top: 16px;
-}
-.draft-reading h1 + .draft-entry {
-  padding-top: 4px;
-}
-.draft-byline {
-  color: var(--text);
-}
-.reply-target-preview {
-  display: inline-block;
-  color: var(--muted);
-  font-size: 13px;
-}
-.draft-preview-footer {
-  margin-top: 20px;
-  padding-top: 14px;
-  border-top: 1px solid var(--rule);
-}
-@media (max-width: 767px) {
-  dialog:has(.draft-reading) {
-    padding: 14px 16px 16px;
   }
 }
 @media (max-width: 359px) {

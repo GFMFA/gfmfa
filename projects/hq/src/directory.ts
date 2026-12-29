@@ -1,12 +1,5 @@
 import type { Env } from "../cloudflare.config.ts";
-import {
-  actorStmt,
-  parseRows,
-  readBatch,
-  requireActor,
-  requireThat,
-  tagRevision,
-} from "./database.ts";
+import { parseRows, readConsistent, requireActor, requireThat, tagRevision } from "./database.ts";
 import { matches } from "./recognition.ts";
 import type { Member } from "./records.ts";
 import { memberTx } from "./scope.ts";
@@ -31,20 +24,18 @@ export async function directory(
   token: string,
   { member, query = "" }: { member?: string; query?: string } = {},
 ) {
-  const { results, revision } = await readBatch(env, (db, now) => [
-    actorStmt(db, token, now),
-    member
-      ? db
-          .prepare("SELECT data FROM current WHERE kind='member' AND id=? AND active=1")
-          .bind(member)
-      : db.prepare("SELECT data FROM current WHERE kind='member' AND active=1"),
-  ]);
-  requireActor(results[0] as D1Result<{ data: string }>);
-  const members = parseRows<Member>(results[1] as D1Result<{ data: string }>);
-  return tagRevision(
-    (await people(members)).filter((m) => matches(m, query)),
-    revision,
-  );
+  return readConsistent(env, async (r) => {
+    const [actorRes, membersRes] = await r.batch([
+      r.actor(token),
+      member ? r.listStmt("member", "id=? AND active=1", member) : r.listStmt("member", "active=1"),
+    ]);
+    requireActor(actorRes);
+    const members = parseRows<Member>(membersRes);
+    return tagRevision(
+      (await people(members)).filter((m) => matches(m, query)),
+      r.revision,
+    );
+  });
 }
 
 export async function editProfile(
@@ -74,17 +65,15 @@ export async function editProfile(
 }
 
 export async function roster(env: Env, token: string) {
-  const { results } = await readBatch(env, (db, now) => [
-    actorStmt(db, token, now),
-    db.prepare("SELECT data FROM current WHERE kind='member'"),
-  ]);
-  requireThat(requireActor(results[0] as D1Result<{ data: string }>).orgAdmin);
-  const members = parseRows<Member>(results[1] as D1Result<{ data: string }>);
-  return members.map(({ id, displayName, realName, orgAdmin, active }) => ({
-    id,
-    displayName,
-    realName,
-    orgAdmin,
-    active,
-  }));
+  return readConsistent(env, async (r) => {
+    const [actorRes, membersRes] = await r.batch([r.actor(token), r.listStmt("member")]);
+    requireThat(requireActor(actorRes).orgAdmin);
+    return parseRows<Member>(membersRes).map(({ id, displayName, realName, orgAdmin, active }) => ({
+      id,
+      displayName,
+      realName,
+      orgAdmin,
+      active,
+    }));
+  });
 }

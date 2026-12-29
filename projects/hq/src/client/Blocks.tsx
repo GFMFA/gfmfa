@@ -4,7 +4,7 @@ import type { Asset } from "../handles.ts";
 import type { Calls } from "../http.ts";
 import { attachment, pack, pictures, prose, reference, sourceParagraphs } from "../projections.ts";
 import type { DriveItem, Entry } from "../records.ts";
-import { Popover } from "./Controls.tsx";
+import { hidePopover, Popover } from "./Controls.tsx";
 import { Copy } from "./Copy.tsx";
 import { Glyph } from "./media.tsx";
 import { Viewer } from "./Page.tsx";
@@ -39,7 +39,7 @@ export function EntryPreview({ id, reply = false }: { id: string; reply?: boolea
           type="button"
           className="link"
           onClick={(e) => {
-            e.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+            hidePopover(e);
             reading.jump(entry.id);
           }}
         >

@@ -3,8 +3,9 @@ import { type Change, requireThat, transact } from "./database.ts";
 import { ancestors, uniqueName } from "./drive.ts";
 import { redact } from "./handles.ts";
 import type { Effect } from "./ledger.ts";
+import { COLLAB_SQL } from "./page.ts";
 import type { DriveItem, Entry, Member, Post, Removal } from "./records.ts";
-import { access, memberTx, spaceTx, steward, writable } from "./scope.ts";
+import { access, memberTx, readableSpaces, spaceTx, steward, writable } from "./scope.ts";
 import { opaque } from "./secrets.ts";
 import { labelReferences, staticSummary } from "./view-index.ts";
 
@@ -17,17 +18,7 @@ async function contribution(tx: Change, target: Target) {
 }
 
 export async function collaborative(tx: Change, post: Post, opening: Entry) {
-  const result = await tx
-    .sql(
-      `SELECT 1 FROM current e LEFT JOIN current t ON t.kind='trash' AND t.id=e.id
-  WHERE e.kind='entry' AND e.post=?
-    AND e.author!=? AND (t.id IS NULL OR t.expires>?) LIMIT 1`,
-      post.id,
-      opening.author,
-      tx.now,
-    )
-    .first();
-  return !!result;
+  return !!(await tx.sql(COLLAB_SQL, post.id, opening.author, tx.now).first());
 }
 
 async function authorize(tx: Change, me: Member, target: Target) {
@@ -210,7 +201,7 @@ export async function bin(env: Env, token: string, { space }: { space: string })
         summary: string;
         hidden: number | null;
       }>();
-    await labelReferences(tx, me, results);
+    await labelReferences(tx, await readableSpaces(tx, me), results);
     const entriesById = new Map(results.map((row) => [row.id, row]));
     const openings = new Map(
       results.filter((row) => row.seq === 1 && !row.hidden).map((row) => [row.post, row]),
@@ -324,6 +315,25 @@ export async function scrub(tx: Change, plan: Erasure) {
   );
 }
 
+async function erasePostTarget(
+  tx: Change,
+  subject: string,
+  post: string,
+  space: string,
+  whole: boolean,
+) {
+  const targets = whole
+    ? (
+        await tx
+          .sql("SELECT id FROM current WHERE kind='entry' AND post=?", post)
+          .all<{ id: string }>()
+      ).results.map((r) => r.id)
+    : [subject];
+  const plan: Erasure = { kind: "erase", subject, space, targets, whole, post };
+  tx.effects.push(plan);
+  await scrub(tx, plan);
+}
+
 export async function erase(env: Env, token: string, input: Permanent) {
   return memberTx(env, token, async (tx, me) => {
     requireThat(input.confirm, "请确认永久删除。", 400);
@@ -346,23 +356,7 @@ export async function erase(env: Env, token: string, input: Permanent) {
       requireThat(!moderated, "有回复已由空间负责人移除，请联系空间负责人。", 403);
     }
     if (input.fromTrash) requireThat(!post.locked || manages);
-    const targets = whole
-      ? (
-          await tx
-            .sql("SELECT id FROM current WHERE kind='entry' AND post=?", post.id)
-            .all<{ id: string }>()
-        ).results.map((r) => r.id)
-      : [input.id];
-    const plan: Erasure = {
-      kind: "erase",
-      subject: input.id,
-      space: post.space,
-      targets,
-      whole,
-      post: post.id,
-    };
-    tx.effects.push(plan);
-    await scrub(tx, plan);
+    await erasePostTarget(tx, input.id, post.id, post.space, whole);
     if (whole && post.pinned) tx.audit(me.id, "unpin", post.id, post.space);
     if (moderation) {
       tx.audit(me.id, "purge", input.id, post.space);
@@ -384,24 +378,7 @@ export async function expireTrash(env: Env, time: number, offline = false) {
     async (tx) => {
       const due = await tx.list("trash", "expires<=? ORDER BY since LIMIT 20", time);
       for (const row of due) {
-        const whole = row.kind === "post";
-        const targets = whole
-          ? (
-              await tx
-                .sql("SELECT id FROM current WHERE kind='entry' AND post=?", row.post)
-                .all<{ id: string }>()
-            ).results.map((r) => r.id)
-          : [row.id];
-        const plan: Erasure = {
-          kind: "erase",
-          subject: row.id,
-          space: row.space,
-          targets,
-          whole,
-          post: row.post,
-        };
-        tx.effects.push(plan);
-        await scrub(tx, plan);
+        await erasePostTarget(tx, row.id, row.post, row.space, row.kind === "post");
       }
       const items = await tx.list("recycled", "expires<=? ORDER BY since LIMIT 20", time);
       for (const item of items) {

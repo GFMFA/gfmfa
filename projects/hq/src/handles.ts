@@ -55,23 +55,16 @@ export function redact(tx: Change, owners: string[]) {
   );
 }
 
-export async function usage(tx: Change, space: string) {
-  return (
-    (await tx
-      .sql(
-        `SELECT coalesce(sum(json_extract(h.data,'$.bytes')),0) AS bytes FROM current h
+export const USAGE_SQL = `SELECT coalesce(sum(json_extract(h.data,'$.bytes')),0) AS bytes FROM current h
    LEFT JOIN current i ON i.kind='item' AND i.id=h.owner
    LEFT JOIN current r ON r.kind='recycled' AND r.id=i.removed
    WHERE h.kind='handle' AND h.sub_kind IN ('attachment','file') AND h.space=?
     AND (r.id IS NULL OR r.expires>?)
     AND NOT EXISTS (SELECT 1 FROM current t WHERE t.kind='trash'
-     AND t.id IN (h.owner,h.post) AND t.expires<=?)`,
-        space,
-        tx.now,
-        tx.now,
-      )
-      .first<number>("bytes")) ?? 0
-  );
+     AND t.id IN (h.owner,h.post) AND t.expires<=?)`;
+
+export async function usage(tx: Change, space: string) {
+  return (await tx.sql(USAGE_SQL, space, tx.now, tx.now).first<number>("bytes")) ?? 0;
 }
 
 export async function claimAttachments(tx: Change, entry: Entry) {
@@ -100,19 +93,3 @@ export async function claimAttachments(tx: Change, entry: Entry) {
 }
 
 export type Asset = Pick<Handle, "id" | "name" | "bytes" | "mime">;
-export async function assets(tx: Change, entries: Entry[]): Promise<Record<string, Asset>> {
-  const ids = entries.flatMap((e) =>
-    e.blocks.filter(isAttachment).map((block) => block.data.handle),
-  );
-  if (!ids.length) return {};
-  const handles = await tx.list(
-    "handle",
-    "id IN (SELECT value FROM json_each(?))",
-    JSON.stringify(ids),
-  );
-  return Object.fromEntries(
-    handles
-      .filter((h) => h.kind === "attachment" && entries.some((e) => e.id === h.owner))
-      .map(({ id, name, bytes, mime }) => [id, { id, name, bytes, mime }]),
-  );
-}

@@ -10,7 +10,7 @@ import { trash, trashItem } from "../../src/trash.ts";
 import { opening } from "../post-data.ts";
 import { google, png, stored } from "../provider.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { capture, session, visit } from "./browser.ts";
+import { capture, open, session, visit } from "./browser.ts";
 
 // #107 stories 31 and 35. An author's only writing may be the caption and the source.
 test("copying a frozen photo draft keeps the name, caption and full source", async (t) => {
@@ -113,11 +113,9 @@ test("reopening an unsent reply identifies who was mentioned and which reply was
 
 // #102, ADR 0018–0019. Read a mixed Entry in its authored order, even after a sibling edit.
 test("interleaved images, writing and a Drive link survive editing the second passage", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const member = await bootstrap(env, messages);
+  const { page, env, me: member } = await open(t, true);
   await folder(env, member, { space: "commons", name: "展签资料" });
   google(t);
-  await session(page, env.ORIGIN, member);
   await page.goto(env.ORIGIN);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const write = page.getByRole("textbox", { name: /^正文/ }).last();
@@ -195,11 +193,9 @@ test("a restored draft copies both passages and their links in reading order", a
 
 // #107, inline writing and local drafts. A quick citation should follow the author's caret.
 test("resuming a mixed reply keeps typing and quick citations in the passage being edited", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const author = await bootstrap(env, messages);
+  const { page, env, me: author } = await open(t, true);
   const head = await publish(env, author, opening("展厅图纸"));
   await folder(env, author, { space: "commons", name: "现场图" });
-  await session(page, env.ORIGIN, author);
   await page.goto(`${env.ORIGIN}/?post=${head.post}`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const fields = page.getByRole("textbox", { name: /^正文/ });
@@ -347,10 +343,8 @@ test("withdrawing an off-page target removes its name and text from the reply fo
 
 // #107. The audience still matters when the writing surface covers the Space header.
 test("new Posts and edits identify the private destination beside the action", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const writer = await bootstrap(env, messages);
+  const { page, env, me: writer } = await open(t, true);
   const room = await createSpace(env, writer, { name: "总图会审", private: true });
-  await session(page, env.ORIGIN, writer);
   await page.goto(`${env.ORIGIN}/s/${room.id}`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const editor = page.getByRole("textbox", { name: "正文", exact: true });
@@ -369,18 +363,17 @@ test("new Posts and edits identify the private destination beside the action", a
 
 // #107 and ADR 0013. A Reference retains the visibility of its own Space.
 test("same-named Drive links identify their own Space and audience before removal", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const writer = await bootstrap(env, messages);
-  const open = await createSpace(env, writer, { name: "图纸发布" });
+  const { page, env, me: writer } = await open(t, true);
+  const publicSpace = await createSpace(env, writer, { name: "图纸发布" });
   const privateSpace = await createSpace(env, writer, { name: "内部校对", private: true });
   google(t);
-  for (const space of [open, privateSpace]) await stored(env, writer, "展签.png", png, space.id);
-  await session(page, env.ORIGIN, writer);
+  for (const space of [publicSpace, privateSpace])
+    await stored(env, writer, "展签.png", png, space.id);
   await page.goto(env.ORIGIN);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("发新帖").tap();
   const dialog = page.getByRole("dialog", { name: "发新帖" });
-  for (const space of [open, privateSpace]) {
+  for (const space of [publicSpace, privateSpace]) {
     await button("插入网盘链接").tap();
     await page.getByLabel("所在空间").selectOption({ value: space.id });
     await button("插入展签.png").tap();
@@ -453,12 +446,10 @@ test("copying a reply resolves current Drive names and omits revoked details and
 
 // ADR 0019. Sharing again requests the selected File even if its first link was removed.
 test("sharing again restores the chosen File once alongside the saved writing", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const writer = await bootstrap(env, messages);
+  const { page, env, me: writer } = await open(t, true);
   const privateSpace = await createSpace(env, writer, { name: "展览预审", private: true });
   google(t);
   await stored(env, writer, "展厅.png", png, privateSpace.id);
-  await session(page, env.ORIGIN, writer);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(`${env.ORIGIN}/s/${privateSpace.id}?tab=drive`);
   const dialog = page.getByRole("dialog", { name: "发新帖" });
@@ -492,11 +483,9 @@ test("sharing again restores the chosen File once alongside the saved writing", 
 
 // ADR 0013. An older response may finish after a copy has discovered removal.
 test("a delayed refresh cannot bring back a removed Drive name after copying", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const writer = await bootstrap(env, messages);
+  const { page, env, me: writer } = await open(t);
   const head = await publish(env, writer, opening("总图"));
   const item = await folder(env, writer, { space: "commons", name: "已作废的旧版" });
-  await session(page, env.ORIGIN, writer);
   await page
     .context()
     .grantPermissions(["clipboard-read", "clipboard-write"], { origin: env.ORIGIN });

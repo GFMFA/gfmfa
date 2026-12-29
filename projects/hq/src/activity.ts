@@ -1,17 +1,17 @@
 import type { Env } from "../cloudflare.config.ts";
 import { elements } from "./content.ts";
 import {
-  actorStmt,
+  batchMap,
   type Change,
   parseRows,
-  readBatch,
+  type ReadSession,
   readConsistent,
   requireActor,
   requireThat,
 } from "./database.ts";
-import type { Entry, Member, Notice, Space } from "./records.ts";
-import { access, canRead, memberTx } from "./scope.ts";
-import { attribution, labelReferencesBatch, staticSummary } from "./view-index.ts";
+import type { Entry, Notice, Space } from "./records.ts";
+import { access, canRead, memberTx, readAccess } from "./scope.ts";
+import { attribution, labelReferences, staticSummary } from "./view-index.ts";
 
 function mentions(entry: Entry) {
   return new Set(
@@ -161,60 +161,52 @@ type Item = Omit<Signal, "authorAvatar"> & {
 };
 
 async function loadActivitySupplement(
-  r: Parameters<Parameters<typeof readConsistent>[1]>[0],
-  member: Member,
+  r: ReadSession,
   visibleIds: string[],
   current: Notice[],
   results: Item[],
 ) {
   const postIds = [...new Set(results.filter((row) => row.seq > 1).map((row) => row.post))];
   const needsExpired = current.some((row) => row.reason);
-  const emptySummaries = results.filter((row) => !row.summary);
+  const emptySummaries = results.some((row) => !row.summary);
   const subjects: Record<string, string> = {};
-  if (!needsExpired && !postIds.length && !emptySummaries.length) return subjects;
+  if (!needsExpired && !postIds.length && !emptySummaries) return subjects;
 
-  const wave2Stmts: D1PreparedStatement[] = [];
-  const expiredIdx = needsExpired ? wave2Stmts.length : -1;
-  if (needsExpired) {
-    wave2Stmts.push(
-      r.sql(
-        `WITH expired AS (
-          SELECT id FROM current WHERE kind IN ('trash','recycled') AND expires<=?
-        ) SELECT id FROM expired
-        UNION SELECT id FROM current WHERE kind='entry' AND post IN expired
-        UNION SELECT post FROM current WHERE kind='entry' AND seq_num=1 AND id IN expired
-        UNION SELECT id FROM current WHERE kind='item' AND removed IN expired`,
-        r.now,
-      ),
-    );
-  }
-  const headsIdx = postIds.length ? wave2Stmts.length : -1;
-  if (postIds.length) {
-    wave2Stmts.push(
-      r.sql(
-        `SELECT id AS entry, post,
-         coalesce(nullif(title,''),${staticSummary}) AS summary
-         FROM current e WHERE kind='entry' AND seq_num=1
-         AND post IN (SELECT value FROM json_each(?))
-         AND trashed=0`,
-        JSON.stringify(postIds),
-      ),
-    );
-  }
-  let heads: { entry: string; post: string; summary: string }[] = [];
-  if (wave2Stmts.length) {
-    const wave2 = await r.batch(wave2Stmts, {
-      verify: !emptySummaries.length && !postIds.length,
-    });
-    if (expiredIdx >= 0) {
-      const hidden = new Set((wave2[expiredIdx].results as { id: string }[]).map((row) => row.id));
-      for (const notice of current) {
-        if (notice.target && hidden.has(notice.target)) delete notice.reason;
-      }
+  const wave2 = await batchMap(
+    r,
+    {
+      expired: needsExpired
+        ? r.sql(
+            `WITH expired AS (
+              SELECT id FROM current WHERE kind IN ('trash','recycled') AND expires<=?
+            ) SELECT id FROM expired
+            UNION SELECT id FROM current WHERE kind='entry' AND post IN expired
+            UNION SELECT post FROM current WHERE kind='entry' AND seq_num=1 AND id IN expired
+            UNION SELECT id FROM current WHERE kind='item' AND removed IN expired`,
+            r.now,
+          )
+        : undefined,
+      heads: postIds.length
+        ? r.sql(
+            `SELECT id AS entry, post,
+             coalesce(nullif(title,''),${staticSummary}) AS summary
+             FROM current e WHERE kind='entry' AND seq_num=1
+             AND post IN (SELECT value FROM json_each(?))
+             AND trashed=0`,
+            JSON.stringify(postIds),
+          )
+        : undefined,
+    },
+    !emptySummaries && !postIds.length,
+  );
+  if (wave2.expired) {
+    const hidden = new Set((wave2.expired.results as { id: string }[]).map((row) => row.id));
+    for (const notice of current) {
+      if (notice.target && hidden.has(notice.target)) delete notice.reason;
     }
-    if (headsIdx >= 0) heads = wave2[headsIdx].results as typeof heads;
   }
-  await labelReferencesBatch(r, member, visibleIds, [...heads, ...results], true);
+  const heads = (wave2.heads?.results ?? []) as { entry: string; post: string; summary: string }[];
+  await labelReferences(r, visibleIds, [...heads, ...results], true);
   for (const row of heads) subjects[row.post] = row.summary;
   return subjects;
 }
@@ -257,23 +249,15 @@ export async function activity(env: Env, token: string) {
       ),
       inboxDetailsStmt(r.db, token, r.now),
     ]);
-    const member = requireActor(actorRes as D1Result<{ data: string }>);
-    const allSpaces = parseRows<Space>(spacesRes as D1Result<{ data: string }>);
-    const visible = allSpaces.filter((space) => canRead(space, member));
-    const notices = parseRows<Notice>(noticesRes as D1Result<{ data: string }>);
+    const { me: member, visible, visibleSpaces } = readAccess(actorRes, spacesRes);
+    const notices = parseRows<Notice>(noticesRes);
     const current = notices.filter((row) => {
       if (!row.space) return true;
       const space = visible.find((s) => s.id === row.space);
       return space && (!space.private || row.revision >= space.joined[member.id]);
     });
     const results = itemsRes.results as Item[];
-    const subjects = await loadActivitySupplement(
-      r,
-      member,
-      visible.map((s) => s.id),
-      current,
-      results,
-    );
+    const subjects = await loadActivitySupplement(r, visibleSpaces, current, results);
     const direct = results
       .filter((item) => item.direct)
       .sort((a, b) => b.revision - a.revision)
@@ -317,15 +301,17 @@ export async function acknowledge(
 }
 
 export async function unreadWithRevision(env: Env, token: string) {
-  const { results, revision } = await readBatch(env, (db, now) => [
-    actorStmt(db, token, now),
-    unreadCountSql(db, token, now),
-  ]);
-  requireActor(results[0] as D1Result<{ data: string }>);
-  return {
-    count: (results[1].results[0] as { n: number } | undefined)?.n ?? 0,
-    revision,
-  };
+  return readConsistent(env, async (r) => {
+    const [actorRes, countRes] = await r.batch([
+      r.actor(token),
+      unreadCountSql(r.db, token, r.now),
+    ]);
+    requireActor(actorRes);
+    return {
+      count: (countRes.results[0] as { n: number } | undefined)?.n ?? 0,
+      revision: r.revision,
+    };
+  });
 }
 
 export async function unread(env: Env, token: string) {

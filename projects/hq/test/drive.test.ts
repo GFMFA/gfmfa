@@ -18,8 +18,8 @@ import {
 } from "../src/spaces.ts";
 import { begin, chunk } from "../src/transfer.ts";
 import { bin, erase, eraseItem, restore, trashItem } from "../src/trash.ts";
-import { opening } from "./post-data.ts";
-import { google, png, stored, upload } from "./provider.ts";
+import { attachmentBlock, opening } from "./post-data.ts";
+import { google, png, sendUpload, stored, upload } from "./provider.ts";
 import { bootstrap, colleague, login, site } from "./site.ts";
 
 // ADR 0013 and #107. Physical provider availability is irrelevant to Folder organization.
@@ -259,29 +259,10 @@ test("copying a locked attachment and erasing its Post releases only the origina
   const { env, messages } = await site();
   const writer = await bootstrap(env, messages);
   google(t);
-  const input = { ...upload("纸样.png", png), kind: "attachment" as const };
-  await begin(env, writer, input);
-  const file = await chunk(
-    env,
-    writer,
-    input.id,
-    new Request(`${env.ORIGIN}/upload/${input.id}`, {
-      method: "PUT",
-      headers: { "Content-Range": `bytes 0-${png.length - 1}/${png.length}` },
-      body: png,
-    }),
-  );
-  assert.ok(file.handle);
+  const file = await sendUpload(env, writer, "纸样.png", png, { kind: "attachment" });
   const head = await publish(env, writer, {
     ...opening(""),
-    blocks: [
-      {
-        id: crypto.randomUUID(),
-        schemaVersion: 1,
-        type: "attachment",
-        data: { handle: file.handle },
-      },
-    ],
+    blocks: [attachmentBlock(file.handle)],
   });
   await lock(env, writer, { id: head.post, locked: true });
   const source = { space: "commons", handle: file.handle };

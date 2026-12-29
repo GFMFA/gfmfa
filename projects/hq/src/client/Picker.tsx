@@ -2,7 +2,7 @@ import { type ReactNode, useState } from "react";
 import type { Calls } from "../http.ts";
 import { matches } from "../recognition.ts";
 import { useLoad } from "./api.ts";
-import { Dialog, ErrorText } from "./Controls.tsx";
+import { Dialog, ErrorText, MemberSearch } from "./Controls.tsx";
 import { Identity } from "./Profiles.tsx";
 import "./identity.css";
 
@@ -69,13 +69,7 @@ export function Picker({
   return (
     <Dialog title={title} close={close}>
       <div className="stack">
-        <input
-          type="search"
-          aria-label="查找成员"
-          placeholder="姓名、显示名或拼音"
-          value={query}
-          onChange={(e) => search(e.target.value)}
-        />
+        <MemberSearch value={query} onChange={search} />
         <div className="picker">
           {mentionSpace ? (
             <PrivateMentions space={mentionSpace} people={results} choice={choice} />

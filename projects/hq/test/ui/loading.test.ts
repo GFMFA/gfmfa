@@ -5,14 +5,12 @@ import worker from "../../src/index.ts";
 import { publish } from "../../src/posts.ts";
 import { createSpace } from "../../src/spaces.ts";
 import { opening } from "../post-data.ts";
-import { bootstrap, colleague } from "../site.ts";
-import { capture, session, visit } from "./browser.ts";
+import { colleague } from "../site.ts";
+import { capture, open, visit } from "./browser.ts";
 
 // #107: a failed attempt to open a cold composer must not strand the Member.
 test("an offline cold composer keeps its escape path and the last saved draft", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const me = await bootstrap(env, messages);
-  await session(page, env.ORIGIN, me);
+  const { page, env } = await open(t, true);
   await page.goto(env.ORIGIN);
   const create = page.getByRole("button", { name: "发新帖", exact: true });
   const editor = page.getByRole("textbox", { name: "正文", exact: true });
@@ -43,10 +41,8 @@ test("an offline cold composer keeps its escape path and the last saved draft", 
 
 // Cold document navigation hydrates the initial Space/Post from HTML without a CSR POST waterfall.
 test("a cold document hydrates the initial Post without redundant API POSTs", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { page, env, me: owner } = await open(t);
   const heading = await publish(env, owner, { ...opening("先看这段"), title: "首屏直出" });
-  await session(page, env.ORIGIN, owner);
   const apis: string[] = [];
   page.on("request", (req) => {
     if (req.url().includes("/api/")) apis.push(new URL(req.url()).pathname);
@@ -62,10 +58,8 @@ test("a cold document hydrates the initial Post without redundant API POSTs", as
 // #107. Delay only delivery of a genuine cold read, without fabricating its result.
 // https://playwright.dev/docs/clock
 test("a cold Post waits 180 ms for a skeleton and replaces it with the authorized reading", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { page, env, me: owner } = await open(t);
   await publish(env, owner, { ...opening("先看这段"), title: "照片安排" });
-  await session(page, env.ORIGIN, owner);
   await page.goto(env.ORIGIN);
   const link = page.getByRole("link", { name: /照片安排/ });
   await link.waitFor();
@@ -102,12 +96,10 @@ test("a cold Post waits 180 ms for a skeleton and replaces it with the authorize
 
 // #107. Only a cold list needs placeholder geometry.
 test("the slow list indicates a cold load and retains its rows on reordering", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const orgAdmin = await bootstrap(env, messages);
+  const { page, env, me: orgAdmin } = await open(t);
   const room = await createSpace(env, orgAdmin, { name: "外景组", private: true });
   const { post } = await publish(env, orgAdmin, { ...opening("集合地点"), space: room.id });
   await publish(env, orgAdmin, { ...opening("桥头见"), space: room.id, post });
-  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(env.ORIGIN);
   const spaceLink = page.getByRole("link", { name: "外景组" });
   await spaceLink.waitFor();
@@ -148,10 +140,8 @@ test("the slow list indicates a cold load and retains its rows on reordering", a
 
 // #107 stories 55 and 57. https://playwright.dev/docs/api/class-route#route-abort
 test("an interrupted application load offers a way back to the original Post", async (t) => {
-  const { env, messages, page } = await visit(t, true);
-  const me = await bootstrap(env, messages);
+  const { env, page, me } = await open(t, true);
   const { post } = await publish(env, me, opening("南岸集合点"));
-  await session(page, env.ORIGIN, me);
   await page.route("**/*", (route) =>
     route.request().resourceType() === "script" ? route.abort("connectionreset") : route.continue(),
   );
@@ -165,11 +155,9 @@ test("an interrupted application load offers a way back to the original Post", a
 
 // #107 stories 33 and 57. Only one of two replies mentions the market.
 test("a pending Table filter never labels the previous count as matches", async (t) => {
-  const { env, page, messages } = await visit(t, true);
-  const member = await bootstrap(env, messages);
+  const { env, page, me: member } = await open(t, true);
   const { post } = await publish(env, member, opening("周六去哪里？"));
   for (const text of ["早市", "码头"]) await publish(env, member, { ...opening(text), post });
-  await session(page, env.ORIGIN, member);
   await page.goto(`${env.ORIGIN}/?post=${post}&view=table`);
   const results = page.getByRole("table", { name: "本帖回复" });
   await results.getByText("码头").waitFor();
@@ -200,11 +188,9 @@ test("a pending Table filter never labels the previous count as matches", async 
 
 // #107. Failure after a previous empty search must not claim there are no matches.
 test("a failed Table filter keeps its input without reporting an empty result", async (t) => {
-  const { env, page, messages } = await visit(t, true);
-  const member = await bootstrap(env, messages);
+  const { env, page, me: member } = await open(t, true);
   const { post } = await publish(env, member, opening("想去哪儿？"));
   await publish(env, member, { ...opening("早市"), post });
-  await session(page, env.ORIGIN, member);
   await page.goto(`${env.ORIGIN}/?post=${post}&view=table`);
   const filter = page.getByRole("searchbox", { name: "筛选本帖回复" });
   const empty = page.getByText(/没有匹配的回复/);
@@ -266,8 +252,7 @@ test("a slow application start gives feedback before offering a reload", async (
 
 // #107. One click starts one wait, even if page code and records arrive separately.
 test("the Drive placeholder stays visible until the first listing arrives", async (t) => {
-  const { page, env, messages } = await visit(t);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { page, env } = await open(t);
   const now = Date.now();
   await page.clock.install({ time: now });
   await page.clock.pauseAt(now + 10000);
@@ -299,10 +284,8 @@ test("the Drive placeholder stays visible until the first listing arrives", asyn
 
 // #107. Once startup is visible, a slow chunk or hydrated read must not return to a blank page.
 test("a slow startup hands off to the pending Post without a second blank interval", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const author = await bootstrap(env, messages);
+  const { page, env, me: author } = await open(t);
   const { post } = await publish(env, author, opening("渡口拍摄清单"));
-  await session(page, env.ORIGIN, author);
   const releaseReader = Promise.withResolvers<void>();
   const readerRequested = Promise.withResolvers<void>();
   await page.route("**/assets/Reader-*.js", async (route) => {
@@ -326,8 +309,7 @@ test("a slow startup hands off to the pending Post without a second blank interv
 
 // #107. Two columns of photo tiles take more space than a phone's compact file rows.
 test("the pending Drive follows a phone user's switch between list and grid", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { page, env } = await open(t, true);
   const release = await hold(page, "drive");
   await page.goto(env.ORIGIN);
   const pending = page.getByRole("status", { name: "正在加载列表" });
@@ -349,14 +331,12 @@ test("the pending Drive follows a phone user's switch between list and grid", as
   assert.equal(await pending.count(), 0);
 });
 
-// Reloading a filtered Table view must discard unused default SSR hydration and never replay it.
+// Reloading a filtered Table view must discard unused default SSR hydration and carry X-HQ-Scope.
 test("reloading a filtered Table view discards default SSR hydration", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { page, env, me: owner } = await open(t);
   const { post } = await publish(env, owner, { ...opening("过滤基线"), title: "表格重载" });
   await publish(env, owner, { ...opening("包含暗号苹果"), post });
   await publish(env, owner, { ...opening("另一条香蕉"), post });
-  await session(page, env.ORIGIN, owner);
   await page.goto(`${env.ORIGIN}/?post=${post}&view=table`);
   const filterBox = page.getByRole("searchbox", { name: "筛选本帖回复" });
   await filterBox.waitFor();
@@ -365,34 +345,39 @@ test("reloading a filtered Table view discards default SSR hydration", async (t)
   await page.getByText("包含暗号苹果").waitFor();
   assert.equal(await page.getByText("另一条香蕉").count(), 0);
 
-  // Publish a third reply before reload, then reload with the persisted Table filter.
-  await publish(env, owner, { ...opening("新增柑橘"), post });
+  // Reload with the persisted Table filter; verify first unhydrated readPost sends X-HQ-Scope.
+  const scopes: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().endsWith("/api/readPost")) scopes.push(req.headers()["x-hq-scope"] ?? "");
+  });
   await page.reload();
   await page.getByText("1 条回复", { exact: true }).waitFor();
   await page.getByText("包含暗号苹果").waitFor();
   assert.equal(await page.getByText("另一条香蕉").count(), 0);
+  assert.ok(scopes[0] && scopes[0].length > 0, "First unhydrated readPost must send X-HQ-Scope");
 
-  // Clearing the filter must fetch live rows (including 新增柑橘), not replay stale SSR hydration.
+  // Publish AFTER reload so default SSR HTML from reload definitely did not contain 新增柑橘;
+  // clearing the filter must fetch live rows rather than replaying stale SSR hydration.
+  await publish(env, owner, { ...opening("新增柑橘"), post });
   await page.getByRole("searchbox", { name: "筛选本帖回复" }).fill("");
   await page.getByText("新增柑橘").waitFor();
 });
 
 // An out-of-order older X-HQ-Rev response must never regress the unread badge after acknowledge.
 test("a delayed response with an older X-HQ-Rev cannot regress the unread badge", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { page, env, messages, me: owner } = await open(t);
   const member = await colleague({ env, messages }, owner);
   await publish(env, member, { ...opening("未读测试"), title: "徽章单调性" });
-  await session(page, env.ORIGIN, owner);
   await page.goto(env.ORIGIN);
   const attention = page.getByRole("link", { name: /动态/ });
   await attention.waitFor();
   assert.match((await attention.getAttribute("aria-label")) ?? "", /1 条未读/);
 
-  // Intercept a background /api/posts call, capture its real worker response (rev R, unread=1),
-  // hold delivery until after opening & acknowledging the Post (rev R+1, unread=0),
-  // then release the older response and confirm the badge stays at 0.
+  // Capture a real /api/posts response BEFORE opening the Post (rev R, X-HQ-Unread: 1),
+  // hold delivery until after acknowledge clears unread (rev R+1), then deliver and confirm badge stays 0.
+  const captured = Promise.withResolvers<void>();
   const holdPosts = Promise.withResolvers<void>();
+  const delivered = Promise.withResolvers<void>();
   let held = false;
   await page.route("**/api/posts", async (route) => {
     if (held) return route.continue();
@@ -412,21 +397,31 @@ test("a delayed response with an older X-HQ-Rev cannot regress the unread badge"
     );
     const body = Buffer.from(await res.arrayBuffer());
     const headers = Object.fromEntries(res.headers.entries());
+    assert.equal(headers["x-hq-unread"], "1");
+    assert.ok(Number(headers["x-hq-rev"]) > 0);
+    captured.resolve();
     await holdPosts.promise;
     await route.fulfill({ status: res.status, headers, body });
+    delivered.resolve();
   });
 
-  // Trigger a /api/posts call via sort toggle while unread=1, then open the Post to acknowledge it.
+  // Trigger /api/posts via sort toggle and wait until the stale unread=1 response is captured.
   await page.getByRole("button", { name: "帖子排列" }).click();
   await page.getByRole("button", { name: "最新发布" }).click();
+  await captured.promise;
+
+  // Open the Post and wait for acknowledge to clear unread to 0.
   await page.getByRole("link", { name: /徽章单调性/ }).click();
   await page.getByRole("heading", { name: "徽章单调性" }).waitFor();
   await page.waitForFunction(
     () => document.querySelector("a.attention")?.getAttribute("aria-label") === "动态",
   );
 
-  // Release the stale /api/posts response carrying X-HQ-Unread: 1 and an older X-HQ-Rev.
+  // Release the stale unread=1 response and wait for browser delivery + microtask flush.
+  const finished = page.waitForResponse((res) => res.url().endsWith("/api/posts"));
   holdPosts.resolve();
-  await page.waitForTimeout(150);
+  await delivered.promise;
+  await finished;
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(undefined))));
   assert.equal(await attention.getAttribute("aria-label"), "动态");
 });

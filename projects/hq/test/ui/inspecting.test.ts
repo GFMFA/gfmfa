@@ -4,10 +4,10 @@ import type { Request } from "playwright";
 import { folder } from "../../src/drive.ts";
 import { publish } from "../../src/posts.ts";
 import { eraseItem, restore, trashItem } from "../../src/trash.ts";
-import { opening, prose } from "../post-data.ts";
+import { opening, prose, referenceBlock } from "../post-data.ts";
 import { google, png, stored } from "../provider.ts";
 import { bootstrap } from "../site.ts";
-import { capture, session, visit } from "./browser.ts";
+import { capture, open, session, visit } from "./browser.ts";
 
 // #104 and #107. Inspecting a File should leave the original keyboard target intact.
 test("clicking outside a photo returns to the original File", async (t) => {
@@ -27,10 +27,6 @@ test("clicking outside a photo returns to the original File", async (t) => {
   assert.ok(await file.evaluate((element) => document.activeElement === element));
 });
 
-function reference(target: string, kind = "file") {
-  return { type: "reference", id: crypto.randomUUID(), schemaVersion: 1, data: { kind, target } };
-}
-
 async function filePost(t: TestContext, name: string, intro = "") {
   const { env, page, messages } = await visit(t);
   const owner = await bootstrap(env, messages);
@@ -38,7 +34,7 @@ async function filePost(t: TestContext, name: string, intro = "") {
   const photo = await stored(env, owner, name, png);
   const head = await publish(env, owner, {
     ...opening(""),
-    blocks: [...(intro ? [prose(intro)] : []), reference(photo.file)],
+    blocks: [...(intro ? [prose(intro)] : []), referenceBlock(photo.file)],
   });
   await session(page, env.ORIGIN, owner);
   return {
@@ -56,7 +52,7 @@ async function fileReply(t: TestContext, name: string) {
   await publish(input.env, input.owner, {
     ...opening(""),
     post: input.post,
-    blocks: [reference(input.file)],
+    blocks: [referenceBlock(input.file)],
   });
   return input;
 }
@@ -110,17 +106,15 @@ test("scrolling over a preview preserves the reading position", async (t) => {
 
 // #107. A Folder Reference previews the current contents, without starting a second Drive.
 test("tapping a Folder Reference shows its live contents before opening Drive", async (t) => {
-  const { env, page, messages } = await visit(t, true);
-  const owner = await bootstrap(env, messages);
+  const { env, page, me: owner } = await open(t, true);
   const space = "commons";
   const dir = await folder(env, owner, { space, name: "工作台" });
   const head = await publish(env, owner, {
     ...opening(""),
-    blocks: [reference(dir.id, "folder")],
+    blocks: [referenceBlock(dir.id, "folder")],
   });
   await folder(env, owner, { space, parent: dir.id, name: "素材" });
   await folder(env, owner, { space, name: "外部资料" });
-  await session(page, env.ORIGIN, owner);
   await page.goto(`${env.ORIGIN}/?post=${head.post}`);
   await page.getByRole("article").first().waitFor();
   // A colleague adds this after the reader opens the Post.
@@ -223,12 +217,10 @@ test("Gallery keeps the reply and Drive destinations with a referenced photo", a
 // A delayed media response may not take over the next photo. Only delay the actual request.
 // https://playwright.dev/docs/api/class-route
 test("a slow photo shows a waiting state without blocking the next photo", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { env, page, me: owner } = await open(t);
   google(t);
   const first = await stored(env, owner, "01.png", png);
   await stored(env, owner, "02.png", png);
-  await session(page, env.ORIGIN, owner);
   const release = Promise.withResolvers<void>();
   t.after(() => release.resolve());
   const held = Promise.withResolvers<Request>();
@@ -255,8 +247,7 @@ test("a slow photo shows a waiting state without blocking the next photo", async
 });
 
 test("the narrowest phone keeps the photo actions together under its filename", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const owner = await bootstrap(env, messages);
+  const { page, env, me: owner } = await open(t, true);
   google(t);
   const first = await stored(env, owner, "甲.png", png);
   const second = await stored(env, owner, "乙.png", png);
@@ -264,9 +255,8 @@ test("the narrowest phone keeps the photo actions together under its filename", 
   await publish(env, owner, {
     ...opening(""),
     post,
-    blocks: [reference(first.file), reference(second.file)],
+    blocks: [referenceBlock(first.file), referenceBlock(second.file)],
   });
-  await session(page, env.ORIGIN, owner);
   await page.setViewportSize({ width: 320, height: 580 });
   await page.goto(`${env.ORIGIN}/?post=${post}&view=gallery`);
   await page.getByRole("button", { name: "预览甲.png" }).tap();
@@ -293,11 +283,9 @@ test("Gallery rechecks a withdrawn Drive photo before showing its details", asyn
 
 // #107. Unsupported types remain downloads. Identify the object before the Member commits.
 test("a download-only file shows its name and size before download", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { env, page, me: owner } = await open(t);
   google(t);
   await stored(env, owner, "清单.txt", new TextEncoder().encode("abc"));
-  await session(page, env.ORIGIN, owner);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   await page.getByRole("button", { name: "预览清单.txt" }).click();
   const dialog = page.getByRole("dialog");
@@ -307,11 +295,9 @@ test("a download-only file shows its name and size before download", async (t) =
 });
 
 test("withdrawal from an already open Drive listing leaves no stale download preview", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { env, page, me: owner } = await open(t);
   google(t);
   const first = await stored(env, owner, "清单.txt", new TextEncoder().encode("abc"));
-  await session(page, env.ORIGIN, owner);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   const preview = page.getByRole("button", { name: "预览清单.txt" });
   await preview.waitFor();
@@ -324,11 +310,9 @@ test("withdrawal from an already open Drive listing leaves no stale download pre
 });
 
 test("readers can step past a photo while its current Drive access is still loading", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { env, page, me: owner } = await open(t);
   google(t);
   for (const name of ["01.png", "02.png", "03.png"]) await stored(env, owner, name, png);
-  await session(page, env.ORIGIN, owner);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   await page.getByRole("button", { name: "预览01.png" }).click();
   const dialog = page.getByRole("dialog");

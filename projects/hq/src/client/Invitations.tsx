@@ -5,6 +5,7 @@ import { Confirm, ErrorText, Loading } from "./Controls.tsx";
 import { memberLabel } from "./Picker.tsx";
 import { historicalName } from "./Profiles.tsx";
 import { useReturnScroll } from "./session.ts";
+import { formatDate } from "./ui.tsx";
 
 type Invitation = Calls["invitations"]["output"][number];
 
@@ -81,7 +82,7 @@ export function Invitations() {
             已用 {item.redeemed.length} / {item.uses} 个名额
           </small>
           <small>
-            <time className="time">{new Date(item.expires).toLocaleString("zh-CN")}</time> 到期
+            <time className="time">{formatDate(item.expires)}</time> 到期
           </small>
         </div>
       </div>

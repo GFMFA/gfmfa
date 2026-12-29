@@ -3,7 +3,7 @@ import type { Asset } from "../handles.ts";
 import type { DriveItem } from "../records.ts";
 import { call, useLoad } from "./api.ts";
 import { ErrorText } from "./Controls.tsx";
-import { spacePath } from "./ui.tsx";
+import { Icon, spacePath } from "./ui.tsx";
 
 export interface Picture extends Asset {
   drive?: DriveItem;
@@ -153,44 +153,26 @@ export function DriveLink({ item }: { item: DriveItem }) {
       title="在网盘中打开"
     >
       网盘
-      <svg
-        width="12"
-        height="12"
-        aria-hidden="true"
-        viewBox="0 0 12 12"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.4"
-      >
-        <path d="m4 2 4 4-4 4" />
-      </svg>
+      <Icon d="m4 2 4 4-4 4" size={12} width={1.4} />
     </a>
   );
 }
 
 export function Glyph({ folder, image }: { folder: boolean; image?: boolean }) {
+  const d = folder
+    ? "M1.5 3h5L8 4.75h6.5V13h-13z"
+    : image
+      ? "M2 3h12v10H2zM2 11l3.2-3.2L8 10.6l2.2-2.2L14 12M5.5 6.2h.01"
+      : "M4 1.5h5l3.5 4v9H4zM9 2v4h4";
   return (
-    <svg
+    <Icon
       className={folder ? "glyph folder-glyph" : "glyph"}
-      viewBox="0 0 16 16"
-      width="15"
-      height="15"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.2"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path
-        d={
-          folder
-            ? "M1.5 3h5L8 4.75h6.5V13h-13z"
-            : image
-              ? "M2 3h12v10H2zM2 11l3.2-3.2L8 10.6l2.2-2.2L14 12M5.5 6.2h.01"
-              : "M4 1.5h5l3.5 4v9H4zM9 2v4h4"
-        }
-      />
-    </svg>
+      d={d}
+      size={15}
+      view={16}
+      width={1.2}
+      round
+    />
   );
 }
 

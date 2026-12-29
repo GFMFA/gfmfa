@@ -6,10 +6,10 @@ import { deactivate, forceSignOut } from "../../src/members.ts";
 import { lock, publish, react } from "../../src/posts.ts";
 import { archive, createSpace, manager, membership } from "../../src/spaces.ts";
 import { erase, eraseItem, restore, trash } from "../../src/trash.ts";
-import { opening } from "../post-data.ts";
-import { app, google, png, stored, upload } from "../provider.ts";
+import { attachmentBlock, opening, referenceBlock } from "../post-data.ts";
+import { google, png, sendUpload, stored } from "../provider.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { capture, colorsAt, session, visit } from "./browser.ts";
+import { capture, colorsAt, open, session, visit } from "./browser.ts";
 
 // #107 private removal, case 3. Test the visible page and the draft after readmission.
 // The delivery decision sets a 30 s foreground freshness budget. Playwright advances browser time.
@@ -175,24 +175,15 @@ test("a purged reply disappears from the open lightbox while the new reply stays
   const guest = await colleague(setup, orgAdmin);
   const head = await publish(env, orgAdmin, opening("场地照片"));
   google(t);
-  const client = app(env, orgAdmin);
   const add = async (name: string) => {
-    const data = { ...upload(name, png), post: head.post, kind: "attachment" };
-    await client.post("begin", data);
-    const { handle } = await (await client.put(data.id, "bytes 0-67/68", png)).json<{
-      handle: string;
-    }>();
+    const { handle } = await sendUpload(env, orgAdmin, name, png, {
+      kind: "attachment",
+      post: head.post,
+    });
     return publish(env, orgAdmin, {
       ...opening(""),
       post: head.post,
-      blocks: [
-        {
-          type: "attachment",
-          id: crypto.randomUUID(),
-          schemaVersion: 1,
-          data: { handle, caption: name },
-        },
-      ],
+      blocks: [attachmentBlock(handle, { caption: name })],
     });
   };
   const initial = await add("旧角度.png");
@@ -214,22 +205,10 @@ test("a purged reply disappears from the open lightbox while the new reply stays
 
 // #107. A Reference contains no durable presentation data of its own.
 test("an open discussion follows a Drive rename and removes a revoked link label", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, page, me: orgAdmin } = await open(t);
   google(t);
   const { file } = await stored(env, orgAdmin, "待选.png", png);
-  const head = await publish(env, orgAdmin, {
-    ...opening(""),
-    blocks: [
-      {
-        type: "reference",
-        schemaVersion: 1,
-        id: crypto.randomUUID(),
-        data: { kind: "file", target: file },
-      },
-    ],
-  });
-  await session(page, env.ORIGIN, orgAdmin);
+  const head = await publish(env, orgAdmin, { ...opening(""), blocks: [referenceBlock(file)] });
   await page.clock.install();
   await page.goto(`${env.ORIGIN}/?post=${head.post}`);
   await page.getByRole("link", { name: "待选.png" }).waitFor();
@@ -244,8 +223,7 @@ test("an open discussion follows a Drive rename and removes a revoked link label
 
 // #107. Restore the reading position after an actual document navigation, not just a view switch.
 test("Back from a Drive folder restores the mobile discussion's reading position", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const orgAdmin = await bootstrap(env, messages);
+  const { page, env, me: orgAdmin } = await open(t, true);
   const { post } = await publish(env, orgAdmin, opening("展陈清单"));
   const dir = await folder(env, orgAdmin, { space: "commons", name: "参考资料" });
   const add = () =>
@@ -254,17 +232,9 @@ test("Back from a Drive folder restores the mobile discussion's reading position
   await publish(env, orgAdmin, {
     ...opening(""),
     post,
-    blocks: [
-      {
-        type: "reference",
-        schemaVersion: 1,
-        id: crypto.randomUUID(),
-        data: { kind: "folder", target: dir.id },
-      },
-    ],
+    blocks: [referenceBlock(dir.id, "folder")],
   });
   for (let i = 0; i < 5; i++) await add();
-  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/?post=${post}`);
   const target = page.getByRole("link", { name: "参考资料" });
   await target.evaluate((el) => el.scrollIntoView({ block: "center" }));
@@ -279,12 +249,10 @@ test("Back from a Drive folder restores the mobile discussion's reading position
 
 // #107. Losing one file must clear its open preview even when the Space stays readable.
 test("a removed Drive image clears the preview without switching to its neighbor", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const lead = await bootstrap(env, messages);
+  const { env, page, me: lead } = await open(t);
   google(t);
   const selected = await stored(env, lead, "原始布展图.png", png);
   await stored(env, lead, "公示版.png", png);
-  await session(page, env.ORIGIN, lead);
   await page.clock.install();
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   const other = page.getByRole("button", { name: "预览公示版.png" });
@@ -301,13 +269,11 @@ test("a removed Drive image clears the preview without switching to its neighbor
 
 // #104. Keep the image the reader moved to, even when the list gets shorter.
 test("a lightbox keeps the selected photo when an earlier photo disappears", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const lead = await bootstrap(env, messages);
+  const { env, page, me: lead } = await open(t);
   google(t);
   const first = await stored(env, lead, "1.png", png);
   await stored(env, lead, "2.png", png);
   await stored(env, lead, "3.png", png);
-  await session(page, env.ORIGIN, lead);
   await page.clock.install();
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   const before = page.getByRole("button", { name: "预览1.png" });
@@ -325,10 +291,8 @@ test("a lightbox keeps the selected photo when an earlier photo disappears", asy
 
 // #107. A later intent on another device supersedes a confirmed optimistic reaction.
 test("an open Post follows reaction changes on a second device", async (t) => {
-  const { env, messages, page } = await visit(t);
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, page, me: orgAdmin } = await open(t);
   const head = await publish(env, orgAdmin, opening("集合地点"));
-  await session(page, env.ORIGIN, orgAdmin);
   await page.clock.install();
   await page.goto(`${env.ORIGIN}/?post=${head.post}`);
   await page.getByRole("button", { name: "表情回应" }).click();
@@ -369,12 +333,10 @@ test("an open profile closes on deactivation and the byline keeps the historical
 
 // #107. The open confirmation shares the lifetime of the Trash event.
 test("purging elsewhere dismisses a stale Trash confirmation and its label", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const lead = await bootstrap(env, messages);
+  const { env, page, me: lead } = await open(t);
   const head = await publish(env, lead, opening("作废的方案"));
   const target = { kind: "post" as const, id: head.post };
   const receipt = await trash(env, lead, target);
-  await session(page, env.ORIGIN, lead);
   await page.clock.install();
   await page.goto(`${env.ORIGIN}/?tab=manage&trash=1`);
   await page.getByRole("button", { name: "永久删除", exact: true }).click();
@@ -510,9 +472,7 @@ test("a browser storage denial cannot strand a forced sign-out on a hidden page"
 
 // #107 and https://developer.mozilla.org/en-US/docs/Web/API/Window/localStorage#exceptions
 test("a storage-restricted reader can still publish with an explicit draft warning", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const member = await bootstrap(env, messages);
-  await session(page, env.ORIGIN, member);
+  const { env, page } = await open(t);
   await page.addInitScript(() => {
     for (const name of ["localStorage", "sessionStorage"])
       Object.defineProperty(window, name, {
@@ -531,12 +491,10 @@ test("a storage-restricted reader can still publish with an explicit draft warni
 
 // #107: losing the selected reply does not revoke the Post or an unrelated draft.
 test("removing the deep-linked reply keeps the discussion and an independent draft open", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const member = await bootstrap(env, messages);
+  const { env, page, me: member } = await open(t);
   const { post } = await publish(env, member, opening("查阅往来"));
   const target = await publish(env, member, { ...opening("旧版注释"), post });
   await publish(env, member, { ...opening("可以继续讨论"), post });
-  await session(page, env.ORIGIN, member);
   await page.clock.install();
   await page.goto(`${env.ORIGIN}/?post=${post}&target=${target.entry}`);
   const old = page.getByText("旧版注释", { exact: true });

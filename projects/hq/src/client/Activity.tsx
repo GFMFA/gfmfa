@@ -4,6 +4,7 @@ import { ErrorText, Loading } from "./Controls.tsx";
 import { Avatar, historicalName } from "./Profiles.tsx";
 import { useReturnScroll } from "./session.ts";
 import { glideHandlers, type Summary, spacePath, stamp } from "./ui.tsx";
+import "./activity.css";
 
 function MarkRead({
   post,

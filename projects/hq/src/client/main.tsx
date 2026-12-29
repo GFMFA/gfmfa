@@ -1,7 +1,8 @@
 import "./theme.css";
 import { createRoot } from "react-dom/client";
 import type { Start } from "../index.ts";
-import { seedInitial } from "./api.ts";
+import { scopeDigest } from "../recognition.ts";
+import { seedInitial, setScopeDigest } from "./api.ts";
 import { installRouter } from "./router.ts";
 import Shell from "./Shell.tsx";
 import { cleanDrafts, deviceStorage } from "./session.ts";
@@ -22,6 +23,7 @@ const start: Start = JSON.parse(seed.textContent);
 seed.remove();
 cleanDrafts(start.home);
 seedInitial(start.initial, start.home?.revision ?? 0);
+if (start.home) setScopeDigest(scopeDigest(start.home.me, start.home.spaces));
 const app = createRoot(root);
 async function render(start: Start) {
   if (start.home) {

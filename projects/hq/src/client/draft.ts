@@ -2,8 +2,9 @@ import type { Node as EditorDocument } from "prosemirror-model";
 import { Selection } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Prose } from "../content.ts";
+import type { Prose, Reference } from "../content.ts";
 import type { Asset } from "../handles.ts";
+import type { Calls } from "../http.ts";
 import { prose, reference, sourceParagraphs } from "../projections.ts";
 import type { DriveItem, Entry } from "../records.ts";
 import { attached, type DraftFile, existingFiles, type Part } from "./Attachments.tsx";
@@ -17,9 +18,22 @@ import {
   splitAtCaret,
 } from "./editor.ts";
 import { driveHref } from "./media.tsx";
-import { pointer, type ResolvedLinks, type useDriveLinks } from "./References.tsx";
 import { canSave, deviceStorage, forgetPost } from "./session.ts";
 import type { Summary } from "./ui.tsx";
+
+export type ResolvedLinks = Record<string, DriveItem>;
+export type LinkResolver = (
+  destination?: Calls["links"]["input"]["destination"],
+) => Promise<ResolvedLinks | undefined>;
+
+export function pointer(item: DriveItem): Reference {
+  return {
+    id: crypto.randomUUID(),
+    type: "reference",
+    schemaVersion: 1,
+    data: { kind: item.kind, target: item.id },
+  };
+}
 
 export interface Destination {
   space: Summary;
@@ -156,6 +170,8 @@ export function useReturnToWriting(editor: RefObject<EditorView | null>, open: b
     wasOpen.current = open;
   }, [editor, open]);
 }
+
+export type DraftState = ReturnType<typeof useDraft>;
 
 export function useDraft(destination: Destination) {
   const { space, post, assets = {} } = destination;
@@ -371,7 +387,7 @@ export function useDraft(destination: Destination) {
     const ordered = current(parts, views.current).filter((part) => !blank(part));
     return attached(uploads, ordered, assets, draft.sourceGroup);
   }
-  async function copy(resolve: ReturnType<typeof useDriveLinks>["resolve"]) {
+  async function copy(resolve: LinkResolver) {
     try {
       const current = await resolve({
         member: destination.me,

@@ -5,7 +5,7 @@ import { lock, publish } from "../../src/posts.ts";
 import { trash } from "../../src/trash.ts";
 import { opening } from "../post-data.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { session, visit } from "./browser.ts";
+import { open, session, visit } from "./browser.ts";
 
 async function journal(t: TestContext) {
   const setup = await visit(t, true);
@@ -95,10 +95,8 @@ test("a reply sent from the first page of a long discussion is visible at its ow
 
 // #107: a text reply is a real contribution even when Gallery can't display it.
 test("a text-only reply sent from Gallery has a way back to the exact contribution", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const me = await bootstrap(env, messages);
+  const { page, env, me } = await open(t, true);
   const { post } = await publish(env, me, opening("桥西"));
-  await session(page, env.ORIGIN, me);
   await page.goto(`${env.ORIGIN}/?post=${post}&view=gallery`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("写回复").tap();
@@ -112,8 +110,7 @@ test("a text-only reply sent from Gallery has a way back to the exact contributi
 
 // #107: a short first line doesn't make a multi-paragraph opening short.
 test("a long opening with a short first line folds independently of the view", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const me = await bootstrap(env, messages);
+  const { page, env, me } = await open(t, true);
   const paragraphs = [
     "序言",
     "先从江面开始。",
@@ -136,7 +133,6 @@ test("a long opening with a short first line folds independently of the view", a
     ],
   });
   await publish(env, me, { ...opening("就按这个顺序来。"), post });
-  await session(page, env.ORIGIN, me);
   await page.goto(`${env.ORIGIN}/?post=${post}`);
   const end = page.getByText("最后留下两秒钟。");
   await end.waitFor();
@@ -163,11 +159,9 @@ test("a long opening with a short first line folds independently of the view", a
 
 // #107: an empty view must not suggest work that a lock forbids.
 test("a locked empty Gallery offers a readable destination instead of a reply", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const author = await bootstrap(env, messages);
+  const { page, env, me: author } = await open(t, true);
   const { post } = await publish(env, author, opening("路线存档"));
   await lock(env, author, { id: post, locked: true });
-  await session(page, env.ORIGIN, author);
   await page.goto(`${env.ORIGIN}/?post=${post}&view=gallery`);
   await page.getByText(/帖子已锁定/).waitFor();
   assert.doesNotMatch(await page.getByRole("main").innerText(), /回复中添加/);
@@ -177,10 +171,8 @@ test("a locked empty Gallery offers a readable destination instead of a reply", 
 
 // #92, #98: identify the object before deciding how to moderate it.
 test("a steward can identify the Post before confirming a lock", async (t) => {
-  const { env, messages, page } = await visit(t, true);
-  const me = await bootstrap(env, messages);
+  const { env, page, me } = await open(t, true);
   const { post } = await publish(env, me, { ...opening("先留两秒空白。"), title: "江边的空镜" });
-  await session(page, env.ORIGIN, me);
   await page.goto(`${env.ORIGIN}/?post=${post}`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("帖子操作").tap();
@@ -193,14 +185,12 @@ test("a steward can identify the Post before confirming a lock", async (t) => {
 
 // #92 and #107: preserve the disambiguating context through destructive confirmation.
 test("Trash confirmation keeps the selected reply tied to its Post", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const me = await bootstrap(env, messages);
+  const { page, env, me } = await open(t, true);
   for (const title of ["早市", "渡口"]) {
     const { post } = await publish(env, me, { ...opening("六点见"), title });
     const { entry } = await publish(env, me, { ...opening("收到"), post });
     await trash(env, me, { kind: "entry", id: entry });
   }
-  await session(page, env.ORIGIN, me);
   await page.goto(`${env.ORIGIN}/?tab=manage&trash=1`);
   const remove = page.getByRole("button", { name: "永久删除", exact: true });
   await remove.last().waitFor();
@@ -220,11 +210,9 @@ test("Trash confirmation keeps the selected reply tied to its Post", async (t) =
 
 // #107 uses a 2 px ring with a 2 px offset. Layout may round by half a pixel.
 test("Tab to Send keeps its full focus ring within a short viewport", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { page, env, me: owner } = await open(t);
   const { post } = await publish(env, owner, opening("最后再核对一遍。"));
   await publish(env, owner, { ...opening("“东口”改成“江边入口”。"), post });
-  await session(page, env.ORIGIN, owner);
   await page.setViewportSize({ width: 960, height: 480 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(`${env.ORIGIN}/?post=${post}`);
@@ -242,8 +230,7 @@ test("Tab to Send keeps its full focus ring within a short viewport", async (t) 
 
 // #107: a punctuation mark closing the preceding phrase stays off the left margin.
 test("Chinese punctuation after a long mobile link stays with the sentence", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const owner = await bootstrap(env, messages);
+  const { page, env, me: owner } = await open(t, true);
   const url = `https://press.example.org/archive/2026/${"edition03".repeat(9)}`;
   const { post } = await publish(env, owner, {
     ...opening(""),
@@ -265,7 +252,6 @@ test("Chinese punctuation after a long mobile link stays with the sentence", asy
       },
     ],
   });
-  await session(page, env.ORIGIN, owner);
   await page.goto(`${env.ORIGIN}/?post=${post}`);
   const link = page.getByRole("link", { name: url, exact: true });
   assert.equal(await link.getAttribute("href"), url);
@@ -283,11 +269,9 @@ test("Chinese punctuation after a long mobile link stays with the sentence", asy
 
 // #107 and #104: a reply target in the Table isn't the discussion itself.
 test("a Table deep link still returns to that reply in Discussion", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const me = await bootstrap(env, messages);
+  const { page, env, me } = await open(t, true);
   const { post } = await publish(env, me, opening("借一只话筒"));
   const { entry } = await publish(env, me, { ...opening("小厅里有一只。"), post });
-  await session(page, env.ORIGIN, me);
   await page.goto(`${env.ORIGIN}/?post=${post}&view=table&target=${entry}`);
   await page.getByRole("button", { name: "回到 #2", exact: true }).tap();
   await page
@@ -318,10 +302,8 @@ test("Back from a short last page restores the end of the long page", async (t) 
 
 // #107. An empty discussion has finished loading and the author can start a reply.
 test("an empty discussion explains its state until the Member starts writing", async (t) => {
-  const { env, messages, page } = await visit(t, true);
-  const me = await bootstrap(env, messages);
+  const { env, page, me } = await open(t, true);
   const { post } = await publish(env, me, opening("第一张照片"));
-  await session(page, env.ORIGIN, me);
   await page.goto(`${env.ORIGIN}/?post=${post}`);
   const start = page.getByRole("button", { name: "写回复", exact: true });
   await start.waitFor();
@@ -367,8 +349,7 @@ function folderReply(post: string, target: string) {
 
 // #107. A visit to Drive must leave a reader's place in a collapsed discussion intact.
 test("Back to a collapsed opening resumes the exact Drive link in its reply", async (t) => {
-  const { env, page, messages } = await visit(t, true);
-  const me = await bootstrap(env, messages);
+  const { env, page, me } = await open(t, true);
   const title = "周末采集手册";
   const dir = await folder(env, me, { space: "commons", name: "录音底稿" });
   const { post } = await publish(env, me, {
@@ -378,7 +359,6 @@ test("Back to a collapsed opening resumes the exact Drive link in its reply", as
   await publish(env, me, { ...opening("东岸那一排请大家现场核对后再补上。".repeat(64)), post });
   await publish(env, me, folderReply(post, dir.id));
   await publish(env, me, { ...opening("西岸要等下周。".repeat(80)), post });
-  await session(page, env.ORIGIN, me);
   await page.goto(env.ORIGIN);
   const subject = page.getByRole("link", { name: title });
   await subject.press("Enter");
@@ -406,13 +386,11 @@ test("Back to a collapsed opening resumes the exact Drive link in its reply", as
 
 // #107. A matching address in a different reply is not a replacement for a removed origin.
 test("Back never focuses another reply linking to the same Folder", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const me = await bootstrap(env, messages);
+  const { page, env, me } = await open(t);
   const dir = await folder(env, me, { space: "commons", name: "备用录音" });
   const { post } = await publish(env, me, opening("核对来源"));
   await publish(env, me, folderReply(post, dir.id));
   const original = await publish(env, me, folderReply(post, dir.id));
-  await session(page, env.ORIGIN, me);
   await page.goto(`${env.ORIGIN}/?post=${post}`);
   const links = page.getByRole("link", { name: "在网盘中打开备用录音" });
   await links.nth(1).press("Enter");
@@ -426,13 +404,11 @@ test("Back never focuses another reply linking to the same Folder", async (t) =>
 
 // The source can move below the viewport while a Member is looking at Drive.
 test("Back restores a reply's position even when new replies move it", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const me = await bootstrap(env, messages);
+  const { page, env, me } = await open(t, true);
   const dir = await folder(env, me, { space: "commons", name: "南岸样片" });
   const { post } = await publish(env, me, opening("两种构图"));
   await publish(env, me, { ...opening("先说下我在船上看到的景色。".repeat(65)), post });
   await publish(env, me, folderReply(post, dir.id));
-  await session(page, env.ORIGIN, me);
   await page.goto(`${env.ORIGIN}/?post=${post}&order=newest`);
   const link = page.getByRole("link", { name: "在网盘中打开南岸样片" });
   const top = await link.evaluate((el) => el.getBoundingClientRect().top);

@@ -3,16 +3,16 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react"
 import type { Prose } from "../content.ts";
 import { reference } from "../projections.ts";
 import type { Entry } from "../records.ts";
-import { useAttachments } from "./Attachments.tsx";
+import { type AttachmentState, useAttachments } from "./Attachments.tsx";
 import { call, HttpError, useLoad, useTask } from "./api.ts";
 import { ReadContext } from "./Blocks.tsx";
 import { Confirm, ErrorText } from "./Controls.tsx";
-import { Arrange, DraftPreview } from "./DraftViews.tsx";
-import { type Destination, text, useDraft } from "./draft.ts";
+import { Arrange, Browse, DraftPreview, Link, useDriveLinks } from "./DraftViews.tsx";
+import { type Destination, type DraftState, type ResolvedLinks, text, useDraft } from "./draft.ts";
 import { blankParagraph, createEditor } from "./editor.ts";
 import { DraftTargets, Insert } from "./Insert.tsx";
 import { historicalName } from "./Profiles.tsx";
-import { Browse, Link, type ResolvedLinks, useDriveLinks } from "./References.tsx";
+import { Icon } from "./ui.tsx";
 import "./composer.css";
 
 interface Props extends Destination {
@@ -57,7 +57,7 @@ function Passage({
   number,
 }: {
   part: Prose;
-  passages: ReturnType<typeof useDraft>["passages"];
+  passages: DraftState["passages"];
   picker: (key: "@" | "#" | "") => void;
   post?: string;
   frozen: boolean;
@@ -114,10 +114,7 @@ export default function Composer(props: Props) {
   return <Writing key={generation} {...props} restart={() => restart(generation + 1)} />;
 }
 
-async function save(
-  { space, post, edit, refresh, replyTo, sent }: Props,
-  draft: ReturnType<typeof useDraft>,
-) {
+async function save({ space, post, edit, refresh, replyTo, sent }: Props, draft: DraftState) {
   const { title, forget } = draft;
   const blocks = draft.blocks();
   if (edit) {
@@ -159,13 +156,13 @@ function Contents({
   links,
   files,
 }: {
-  draft: ReturnType<typeof useDraft>;
+  draft: DraftState;
   current: string;
   post?: string;
   setPicker: (key: "@" | "#" | "") => void;
   frozen: boolean;
   links?: ResolvedLinks;
-  files: ReturnType<typeof useAttachments>;
+  files: AttachmentState;
 }) {
   const { passages, uploads } = draft;
   let passage = 0;
@@ -214,23 +211,6 @@ function Contents({
   );
 }
 
-function ReplyCaption({
-  target,
-  author,
-}: {
-  target: Pick<Entry, "seq" | "summary">;
-  author: { name: string; active: boolean };
-}) {
-  return (
-    <div className="reply-context">
-      <strong>
-        回复 {historicalName(author.name, author.active)} · #{target.seq}
-      </strong>
-      <span>{target.summary}</span>
-    </div>
-  );
-}
-
 function ReplyOnAnotherPage({ post, id }: { post: string; id: string }) {
   const { data, error, reload } = useLoad("readPost", { id: post, target: id });
   // The reader refreshes its current page only, never this second page.
@@ -239,7 +219,17 @@ function ReplyOnAnotherPage({ post, id }: { post: string; id: string }) {
     return () => window.removeEventListener("hq-refresh", reload);
   }, [reload]);
   const target = data?.replies.find((row) => row.id === id && !row.unavailable);
-  if (data && target) return <ReplyCaption target={target} author={data.bylines[target.author]} />;
+  if (data && target) {
+    const author = data.bylines[target.author];
+    return (
+      <div className="reply-context">
+        <strong>
+          回复 {historicalName(author.name, author.active)} · #{target.seq}
+        </strong>
+        <span>{target.summary}</span>
+      </div>
+    );
+  }
   if (error && error !== "此内容不可用") return <ErrorText message={error} retry={reload} />;
   return <span>{data || error ? "回复 此内容不可用" : "正在读取回复对象"}</span>;
 }
@@ -249,8 +239,17 @@ function ReplyContext({ edit, replyTo, entries }: Props) {
   if (edit) return <span className="pin">编辑 #{edit.seq}</span>;
   if (!replyTo) return null;
   const target = entries?.find((row) => row.id === replyTo.id) ?? reading?.targets[replyTo.id];
-  if (target && reading)
-    return <ReplyCaption target={target} author={reading.bylines[target.author]} />;
+  if (target && reading) {
+    const author = reading.bylines[target.author];
+    return (
+      <div className="reply-context">
+        <strong>
+          回复 {historicalName(author.name, author.active)} · #{target.seq}
+        </strong>
+        <span>{target.summary}</span>
+      </div>
+    );
+  }
   return <ReplyOnAnotherPage post={replyTo.post} id={replyTo.id} />;
 }
 
@@ -259,7 +258,7 @@ function DraftNotice({
   frozen,
   post,
 }: {
-  draft: ReturnType<typeof useDraft>;
+  draft: DraftState;
   frozen: boolean;
   post?: string;
 }) {
@@ -420,18 +419,13 @@ function Writing(props: Props & { restart: () => void }) {
                 aria-label="插入网盘链接"
                 onClick={() => pick(true)}
               >
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 18 18"
-                  width="16"
-                  height="16"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.55"
-                  strokeLinejoin="round"
-                >
-                  <path d="M2 10l2-6h10l2 6v4H2zm0 0h14M12 12h2" />
-                </svg>
+                <Icon
+                  d="M2 10l2-6h10l2 6v4H2zm0 0h14M12 12h2"
+                  size={16}
+                  view={18}
+                  width={1.55}
+                  round
+                />
                 网盘链接
               </button>
               {draft.written + ids.length + uploads.length > 1 && (

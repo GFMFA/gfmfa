@@ -6,6 +6,7 @@ import { attachment, sourceParagraphs } from "../projections.ts";
 import { call } from "./api.ts";
 import { ErrorText } from "./Controls.tsx";
 import { Thumb } from "./media.tsx";
+import { Icon } from "./ui.tsx";
 import { hash, type Input, relay } from "./upload.ts";
 
 export interface DraftFile {
@@ -158,6 +159,8 @@ interface Props {
   change: (rows: DraftFile[]) => void;
 }
 
+export type AttachmentState = ReturnType<typeof useAttachments>;
+
 export function useAttachments({
   assets,
   space,
@@ -265,19 +268,13 @@ export function useAttachments({
         }}
       />
       <button className="link" type="button" onClick={() => input.current?.click()}>
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 18 18"
-          width="16"
-          height="16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.55"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        >
-          <path d="M15.5 8l-7 7a4.2 4.2 0 0 1-6-6L9 2.5a3 3 0 0 1 4.2 4.2L7 13a1.65 1.65 0 0 1-2.3-2.3l5.5-5.5" />
-        </svg>
+        <Icon
+          d="M15.5 8l-7 7a4.2 4.2 0 0 1-6-6L9 2.5a3 3 0 0 1 4.2 4.2L7 13a1.65 1.65 0 0 1-2.3-2.3l5.5-5.5"
+          size={16}
+          view={18}
+          width={1.55}
+          round
+        />
         添加附件
       </button>
     </div>
@@ -329,17 +326,7 @@ export function useAttachments({
                 title="移除"
                 onClick={() => remove(row.id)}
               >
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 16 16"
-                  width="16"
-                  height="16"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                >
-                  <path d="M3 3l10 10M3 13L13 3" />
-                </svg>
+                <Icon d="M3 3l10 10M3 13L13 3" round />
               </button>
             )}
           </div>

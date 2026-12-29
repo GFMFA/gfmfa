@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { home } from "../../src/admission.ts";
+import { deactivate } from "../../src/members.ts";
 import { publish } from "../../src/posts.ts";
 import { opening } from "../post-data.ts";
 import { google, png } from "../provider.ts";
 import { bootstrap, codeFor, colleague } from "../site.ts";
-import { capture, session, visit } from "./browser.ts";
+import { capture, open, session, visit } from "./browser.ts";
 
 // #98 personal settings, #107 sign-out, #103 theme.
 test("a Member can edit a profile, find it by pinyin and sign out without history exposure", async (t) => {
@@ -40,8 +42,7 @@ test("a Member can edit a profile, find it by pinyin and sign out without histor
 
 // #103 dark sheet and primary text must render even on a light desktop.
 test("manual dark overrides the OS for the rendered reading sheet", async (t) => {
-  const { page, env, messages } = await visit(t);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { page, env } = await open(t);
   await page.goto(`${env.ORIGIN}/me`);
   await page.getByLabel("深色").check();
   await page.getByRole("link", { name: "成员", exact: true }).click();
@@ -89,8 +90,7 @@ test("administration identifies the Member and explains deactivation before comm
 
 // #100. Two labeled verification fields, distinct from recovery.
 test("personal settings distinguish both inboxes and explain lost email", async (t) => {
-  const { env, messages, page } = await visit(t, true);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { env, messages, page } = await open(t, true);
   await page.goto(`${env.ORIGIN}/me`);
   await page.getByRole("button", { name: "更换邮箱", exact: true }).tap();
   await page.getByText(/联系组织管理员.*原邮箱|原邮箱.*联系组织管理员/).waitFor();
@@ -106,10 +106,8 @@ test("personal settings distinguish both inboxes and explain lost email", async 
 
 // #107. Personal includes the limits of operator access and original storage.
 test("personal explains access and backup and links My Posts to their Space", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const member = await bootstrap(env, messages);
+  const { page, env, me: member } = await open(t);
   await publish(env, member, { ...opening("一楼集合"), title: "出发时间" });
-  await session(page, env.ORIGIN, member);
   await page.goto(`${env.ORIGIN}/me`);
   await page.getByText("访问与备份", { exact: true }).click();
   const text = await page.locator("main").innerText();
@@ -177,8 +175,7 @@ test("the 375 px header shows a short display name without cutting off a charact
 
 // #107: one persistent header, including secondary destinations.
 test("top navigation identifies the current destination as the Member moves", async (t) => {
-  const { page, env, messages } = await visit(t);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { page, env } = await open(t);
   await page.goto(`${env.ORIGIN}/activity`);
   const bar = page.getByRole("banner");
   const feed = bar.getByRole("link", { name: /动态/ });
@@ -198,10 +195,8 @@ test("top navigation identifies the current destination as the Member moves", as
 
 // #107: a secondary destination is a full mobile page with its own reading position.
 test("Back to my Posts restores the selected title in place", async (t) => {
-  const { env, page, messages } = await visit(t, true);
-  const author = await bootstrap(env, messages);
+  const { env, page, me: author } = await open(t, true);
   for (let day = 10; day < 26; day++) await publish(env, author, opening(`记录第 ${day} 天`));
-  await session(page, env.ORIGIN, author);
   await page.setViewportSize({ width: 375, height: 520 });
   await page.goto(`${env.ORIGIN}/me/posts`);
   const target = page.getByRole("link", { name: /记录第 17 天/ });
@@ -212,4 +207,45 @@ test("Back to my Posts restores the selected title in place", async (t) => {
   await page.getByRole("article").getByText("记录第 17 天").waitFor();
   await page.goBack();
   assert.ok(Math.abs((await top()) - before) < 2);
+});
+
+// ADR 0016 & #107: deactivated authors remain historically attributed across list, activity,
+// reply context, reply preview, and invitation history without leaking emails.
+test("deactivated authors remain attributed across Space list, Activity, replies, and invitation history", async (t) => {
+  const setup = await visit(t, true);
+  const { env, messages, page } = setup;
+  const orgAdmin = await bootstrap(env, messages);
+  const author = await colleague(setup, orgAdmin);
+  const { post } = await publish(env, author, opening("录音时间表"));
+  const second = await publish(env, author, { ...opening("周六加一场"), post });
+  await deactivate(env, orgAdmin, { id: (await home(env, author)).me.id });
+  await session(page, env.ORIGIN, orgAdmin);
+
+  await page.goto(env.ORIGIN);
+  assert.match(await page.getByRole("link", { name: /录音时间表/ }).innerText(), /李澄.*已停用/);
+
+  await page.goto(`${env.ORIGIN}/activity`);
+  for (const title of ["录音时间表", "周六加一场"]) {
+    assert.match(
+      await page.getByRole("link", { name: new RegExp(title) }).innerText(),
+      /李澄.*已停用/,
+    );
+  }
+  assert.doesNotMatch(await page.getByRole("main").innerText(), /@example.org/);
+
+  await page.goto(`${env.ORIGIN}/?post=${post}`);
+  const source = page.getByRole("article").filter({ hasText: "周六加一场" });
+  await source.getByRole("button", { name: "回复", exact: true }).tap();
+  await page.getByRole("textbox", { name: "正文", exact: true }).waitFor();
+  assert.equal(await page.getByText(/回复 李澄.*已停用.*#2/).count(), 1);
+
+  await publish(env, orgAdmin, { ...opening("收到"), post, replyTo: second.entry });
+  await page.goto(`${env.ORIGIN}/?post=${post}`);
+  await page.getByRole("button", { name: "查看回复对象 #2" }).tap();
+  await page.getByRole("button", { name: "跳到 #2" }).waitFor();
+  assert.ok(await page.getByText("李澄（已停用） · #2", { exact: true }).isVisible());
+
+  await page.goto(`${env.ORIGIN}/admin`);
+  await page.getByText(/已失效的邀请/).tap();
+  assert.match(await page.getByText(/已加入.*李澄/).innerText(), /李澄.*已停用/);
 });

@@ -2,10 +2,11 @@ import type { EditorView } from "prosemirror-view";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import type { Entry } from "../records.ts";
 import { call, useLoad } from "./api.ts";
-import { Dialog, ErrorText, MoreIcon, Popover } from "./Controls.tsx";
+import { ErrorText, FormDialog, hidePopover, MoreIcon, Popover } from "./Controls.tsx";
 import { useReturnToWriting } from "./draft.ts";
 import { type EditorStyles, format, insert, plainTextOnly, relabel, tokens } from "./editor.ts";
 import { Picker } from "./Picker.tsx";
+import { Icon } from "./ui.tsx";
 
 type Trigger = "" | "@" | "#" | "link";
 
@@ -87,40 +88,29 @@ function Web({
 }) {
   const [error, setError] = useState("");
   return (
-    <Dialog title="网页链接" close={close}>
-      <form
-        className="stack"
-        onSubmit={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          const data = new FormData(event.currentTarget);
-          const url = URL.parse(String(data.get("url")));
-          if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) {
-            setError("请输入不含登录信息的 HTTP 或 HTTPS 网址。");
-            return;
-          }
-          select(url.href, String(data.get("label")).trim() || url.host);
-        }}
-      >
-        <label>
-          网址
-          <input name="url" type="url" required />
-        </label>
-        <label>
-          链接文字 <small>选填</small>
-          <input name="label" />
-        </label>
-        <ErrorText message={error} />
-        <div className="row">
-          <button type="button" className="end" onClick={close}>
-            取消
-          </button>
-          <button type="submit" className="primary">
-            插入链接
-          </button>
-        </div>
-      </form>
-    </Dialog>
+    <FormDialog
+      title="网页链接"
+      submit="插入链接"
+      error={error}
+      close={close}
+      onSubmit={(_, data) => {
+        const url = URL.parse(String(data.get("url")));
+        if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) {
+          setError("请输入不含登录信息的 HTTP 或 HTTPS 网址。");
+          return;
+        }
+        select(url.href, String(data.get("label")).trim() || url.host);
+      }}
+    >
+      <label>
+        网址
+        <input name="url" type="url" required />
+      </label>
+      <label>
+        链接文字 <small>选填</small>
+        <input name="label" />
+      </label>
+    </FormDialog>
   );
 }
 
@@ -192,26 +182,14 @@ function Formatting({ editor, styles }: Pick<Options, "editor"> & { styles: Edit
         disabled={losesTarget || (mark ? plainTextOnly(styles.block) : styles.block === "cell")}
         onMouseDown={(event) => event.preventDefault()}
         onClick={(event) => {
-          event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+          hidePopover(event);
           if (editor.current) format(editor.current, name);
         }}
       >
         {menu ? (
           label
         ) : (
-          <svg
-            width="18"
-            height="18"
-            aria-hidden="true"
-            viewBox="0 0 20 20"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={name === "bold" ? 2.4 : 1.65}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d={icon} />
-          </svg>
+          <Icon d={icon} size={18} view={20} width={name === "bold" ? 2.4 : 1.65} round />
         )}
       </button>
     );
@@ -259,18 +237,13 @@ export function Insert(
           title="网页链接"
           onClick={() => setPicker("link")}
         >
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 20 20"
-            width="18"
-            height="18"
-            stroke="currentColor"
-            fill="none"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-          >
-            <path d="M8 6l2-2a4.24 4.24 0 0 1 6 6l-2 2M12 14l-2 2a4.24 4.24 0 1 1-6-6l2-2M7.5 12.5l5-5" />
-          </svg>
+          <Icon
+            d="M8 6l2-2a4.24 4.24 0 0 1 6 6l-2 2M12 14l-2 2a4.24 4.24 0 1 1-6-6l2-2M7.5 12.5l5-5"
+            size={18}
+            view={20}
+            width={1.6}
+            round
+          />
         </button>
         {post && before !== 1 && !plain && (
           <fieldset className="target" aria-label="帖内引用">

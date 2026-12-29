@@ -2,12 +2,12 @@ import { useState } from "react";
 import type { Calls } from "../http.ts";
 import { matches } from "../recognition.ts";
 import { call, useLoad, useTask } from "./api.ts";
-import { Confirm, Dialog, ErrorText, Loading } from "./Controls.tsx";
+import { Confirm, ErrorText, FormDialog, Loading, MemberSearch } from "./Controls.tsx";
 import { Invitations } from "./Invitations.tsx";
 import { Identity } from "./Profiles.tsx";
 import { useLocation } from "./router.ts";
 import { useReturnScroll } from "./session.ts";
-import { fileSize, glideHandlers } from "./ui.tsx";
+import { fileSize, formatDate, glideHandlers } from "./ui.tsx";
 import "./governance.css";
 import "./identity.css";
 import { memberLabel, type Person as Profile } from "./Picker.tsx";
@@ -36,74 +36,65 @@ function Restore({ person, close, done }: Settings) {
   const [sent, setSent] = useState(false);
   const id = person.id;
   return (
-    <Dialog title="重新启用成员" close={close}>
-      <form
-        className="stack"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const fields = new FormData(event.currentTarget);
-          task.run(async () => {
-            if (!lost) await call("reactivate", { id });
-            else if (sent) await call("finishRecovery", { id, code: String(fields.get("code")) });
-            else {
-              await call("startRecovery", {
-                id,
-                confirmed: checked,
-                email: String(fields.get("email")),
-              });
-              setSent(true);
-              return;
-            }
-            done();
-          });
-        }}
-      >
-        <Subject person={person} />
-        <p>默认继续使用原邮箱。{reset}</p>
-        <label className="choice">
-          <input
-            type="checkbox"
-            disabled={sent}
-            checked={lost}
-            onChange={(e) => setLost(e.target.checked)}
-          />
-          更换已丢失的邮箱
-        </label>
-        {lost && (
-          <>
+    <FormDialog
+      title="重新启用成员"
+      submit={lost && !sent ? "发送重新启用码" : "确认重新启用"}
+      busy={task.busy || (lost && !checked)}
+      error={task.error}
+      close={close}
+      onSubmit={(_, fields) =>
+        task.run(async () => {
+          if (!lost) await call("reactivate", { id });
+          else if (sent) await call("finishRecovery", { id, code: String(fields.get("code")) });
+          else {
+            await call("startRecovery", {
+              id,
+              confirmed: checked,
+              email: String(fields.get("email")),
+            });
+            setSent(true);
+            return;
+          }
+          done();
+        })
+      }
+    >
+      <Subject person={person} />
+      <p>默认继续使用原邮箱。{reset}</p>
+      <label className="choice">
+        <input
+          type="checkbox"
+          disabled={sent}
+          checked={lost}
+          onChange={(e) => setLost(e.target.checked)}
+        />
+        更换已丢失的邮箱
+      </label>
+      {lost && (
+        <>
+          <label>
+            新邮箱
+            <input name="email" type="email" required readOnly={sent} />
+          </label>
+          <label className="choice">
+            <input
+              type="checkbox"
+              checked={checked}
+              disabled={sent}
+              onChange={(e) => setChecked(e.target.checked)}
+              required
+            />
+            我已通过新邮箱以外的原有可信渠道核实本人身份
+          </label>
+          {sent && (
             <label>
-              新邮箱
-              <input name="email" type="email" required readOnly={sent} />
+              重新启用码 <small>向本人确认，请勿索取登录验证码。</small>
+              <input inputMode="numeric" name="code" pattern="[0-9]{6}" required />
             </label>
-            <label className="choice">
-              <input
-                type="checkbox"
-                checked={checked}
-                disabled={sent}
-                onChange={(e) => setChecked(e.target.checked)}
-                required
-              />
-              我已通过新邮箱以外的原有可信渠道核实本人身份
-            </label>
-            {sent && (
-              <label>
-                重新启用码 <small>向本人确认，请勿索取登录验证码。</small>
-                <input inputMode="numeric" name="code" pattern="[0-9]{6}" required />
-              </label>
-            )}
-          </>
-        )}
-        <ErrorText message={task.error} />
-        <div className="row">
-          <button type="button" className="end" onClick={close}>
-            取消
-          </button>
-          <button type="submit" disabled={task.busy || (lost && !checked)} className="primary">
-            {lost && !sent ? "发送重新启用码" : "确认重新启用"}
-          </button>
-        </div>
-      </form>
-    </Dialog>
+          )}
+        </>
+      )}
+    </FormDialog>
   );
 }
 
@@ -270,14 +261,11 @@ function Members({ self }: { self: string }) {
   }
   return (
     <section className="stack">
-      <input
-        type="search"
-        aria-label="查找成员"
+      <MemberSearch
         className="short"
-        placeholder="姓名、显示名或拼音"
         value={query}
-        onChange={(event) => {
-          search(event.target.value);
+        onChange={(value) => {
+          search(value);
           select("");
         }}
       />
@@ -352,11 +340,10 @@ function Orphans() {
       <code>{row.id}</code>
       <div>
         <p>
-          创建时间 <time className="time">{new Date(row.created).toLocaleString("zh-CN")}</time>
+          创建时间 <time className="time">{formatDate(row.created)}</time>
         </p>
         <p>
-          最后一人离开{" "}
-          <time className="time">{new Date(row.orphaned).toLocaleString("zh-CN")}</time>
+          最后一人离开 <time className="time">{formatDate(row.orphaned)}</time>
         </p>
         <p>
           占用空间 <span className="time">{fileSize(row.bytes)}</span>

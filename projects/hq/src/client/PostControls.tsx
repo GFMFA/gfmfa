@@ -4,9 +4,9 @@ import type { Calls } from "../http.ts";
 import type { Entry } from "../records.ts";
 import { call, useLoad, useTask } from "./api.ts";
 import { Blocks, ReadContext, Text } from "./Blocks.tsx";
-import { Confirm, Dialog, ErrorText, MoreIcon, Popover } from "./Controls.tsx";
+import { Confirm, Dialog, ErrorText, hidePopover, MoreIcon, Popover } from "./Controls.tsx";
 import { historicalName } from "./Profiles.tsx";
-import type { Summary } from "./ui.tsx";
+import { formatDate, Icon, type Summary } from "./ui.tsx";
 
 const choices = ["👍", "👀", "❤", "🎉", "🤔"];
 const Toggle = createContext((symbol: string) => {
@@ -82,18 +82,11 @@ export function ReactionPicker() {
       label="表情回应"
       className="reaction-pick"
       caption={
-        <svg
-          width="18"
-          height="18"
-          strokeWidth="1.15"
-          viewBox="0 0 16 16"
-          stroke="currentColor"
-          fill="none"
-          aria-hidden="true"
-        >
-          <circle cx="8" cy="8" r="6.5" />
-          <path d="M6 5v2m4-2v2M5 9q3 4 6 0" />
-        </svg>
+        <Icon
+          d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13M6 5v2m4-2v2M5 9q3 4 6 0"
+          size={18}
+          width={1.15}
+        />
       }
     >
       <span className="reactions row">
@@ -102,7 +95,7 @@ export function ReactionPicker() {
             key={symbol}
             type="button"
             onClick={(e) => {
-              e.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+              hidePopover(e);
               toggle(symbol);
             }}
           >
@@ -201,7 +194,7 @@ export function Versions({
                   <section key={row.version}>
                     <small>
                       {row === data.versions.at(-1) ? "当前版本" : `第 ${row.version} 版`} ·{" "}
-                      {new Date(row.edited ?? row.created).toLocaleString("zh-CN")}
+                      {formatDate(row.edited ?? row.created)}
                     </small>
                     {row.title && <h3>{row.title}</h3>}
                     <Blocks
@@ -261,34 +254,59 @@ export function Actions(props: ActionProps) {
   return <Menu key={key} {...props} actions={actions} />;
 }
 
+function dialogCopy(action: "lock" | Removal, entry: Entry, actions: Options) {
+  const { post, opening, whole, label, remove, change } = actions;
+  const heading = entry.title || entry.summary;
+  if (action === "lock") {
+    return {
+      destructive: false,
+      title: change,
+      confirm: post.locked ? "确认解锁" : "确认锁定",
+      subject: heading || (entry.unavailable ? "主帖内容不可用" : "当前帖子"),
+      body: post.locked
+        ? "解锁后成员可以继续回复和编辑。"
+        : "锁定后仍可阅读和引用，暂时不能回复、编辑或添加表情回应。",
+    };
+  }
+  const permanent = action === "erase";
+  return {
+    destructive: permanent,
+    title: permanent ? "立即永久删除" : remove,
+    confirm: permanent ? "确认永久删除" : remove === "撤回主帖内容" ? "确认撤回" : "确认移入",
+    subject: heading ? `${label} · ${heading}` : label,
+    body: permanent
+      ? `${whole ? "帖子和全部回复（包括回收站中的回复）" : "此内容"}及其历史版本将永久删除，无法恢复。独立副本会保留。`
+      : `${whole ? "帖子和回复将一同移入回收站。" : opening ? "标题、正文和编辑记录将隐藏，已有回复会保留。" : "其他回复会保留。"}30 天内可在回收站恢复。`,
+  };
+}
+
 function Menu({ entry, space, edit, reload, govern, actions }: ActionProps & { actions: Options }) {
   const [action, choose] = useState<"lock" | Removal>();
   const [reason, setReason] = useState("");
   const task = useTask();
-  const { post, opening, author, owns, remove, change } = actions;
+  const { post, opening, author, whole, owns, target, remove, change } = actions;
   const pin = () =>
     task.run(async () => {
       await call("pin", { id: post.id, pinned: !post.pinned });
       reload();
     });
-  function close() {
+  const close = () => {
     choose(undefined);
     setReason("");
-  }
-  function option(name: string, apply: () => void, danger = false) {
-    return (
-      <button
-        type="button"
-        className={danger ? "warn" : undefined}
-        onClick={(event) => {
-          event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
-          apply();
-        }}
-      >
-        {name}
-      </button>
-    );
-  }
+  };
+  const option = (name: string, apply: () => void, danger = false) => (
+    <button
+      type="button"
+      className={danger ? "warn" : undefined}
+      onClick={(e) => {
+        hidePopover(e);
+        apply();
+      }}
+    >
+      {name}
+    </button>
+  );
+  const copy = action ? dialogCopy(action, entry, actions) : null;
   return (
     <>
       <Popover
@@ -313,92 +331,32 @@ function Menu({ entry, space, edit, reload, govern, actions }: ActionProps & { a
         {(govern || owns) && option("立即永久删除", () => choose("erase"), true)}
       </Popover>
       <ErrorText message={task.error} retry={pin} />
-      {action === "lock" ? (
+      {action && copy && (
         <Confirm
-          title={change}
-          confirm={post.locked ? "确认解锁" : "确认锁定"}
+          destructive={copy.destructive}
+          title={copy.title}
+          confirm={copy.confirm}
           close={close}
           accept={async () => {
-            await call("lock", { id: post.id, locked: !post.locked, reason });
-            reload();
+            if (action === "lock")
+              await call("lock", { id: post.id, locked: !post.locked, reason });
+            else if (action === "erase")
+              await call("erase", { ...target, fromTrash: false, confirm: true });
+            else await call("trash", { ...target, reason });
+            if (action !== "lock" && whole) location.assign(location.pathname);
+            else reload();
           }}
         >
-          <strong className="decision-subject">
-            {entry.title || entry.summary || (entry.unavailable ? "主帖内容不可用" : "当前帖子")}
-          </strong>
-          <p>
-            {post.locked
-              ? "解锁后成员可以继续回复和编辑。"
-              : "锁定后仍可阅读和引用，暂时不能回复、编辑或添加表情回应。"}
-          </p>
-          <label>
-            原因 <small>选填</small>
-            <input value={reason} maxLength={160} onChange={(e) => setReason(e.target.value)} />
-          </label>
+          <strong className="decision-subject">{copy.subject}</strong>
+          <p>{copy.body}</p>
+          {(action === "lock" || (action === "trash" && !author)) && (
+            <label>
+              原因 <small>{action === "lock" ? "选填" : "选填，仅通知受影响的作者"}</small>
+              <input value={reason} maxLength={160} onChange={(e) => setReason(e.target.value)} />
+            </label>
+          )}
         </Confirm>
-      ) : (
-        action && (
-          <Remove entry={entry} action={action} actions={actions} close={close} reload={reload} />
-        )
       )}
     </>
-  );
-}
-
-function Remove({
-  action,
-  entry,
-  actions,
-  close,
-  reload,
-}: {
-  action: Removal;
-  entry: Entry;
-  actions: Options;
-  close: () => void;
-  reload: () => void;
-}) {
-  const [reason, setReason] = useState("");
-  const permanent = action === "erase";
-  const { author, whole, target, opening, label, remove } = actions;
-  return (
-    <Confirm
-      destructive={permanent}
-      title={permanent ? "立即永久删除" : remove}
-      confirm={permanent ? "确认永久删除" : remove === "撤回主帖内容" ? "确认撤回" : "确认移入"}
-      close={close}
-      accept={async () => {
-        if (permanent) await call("erase", { ...target, fromTrash: false, confirm: true });
-        else await call("trash", { ...target, reason });
-        if (whole) location.assign(location.pathname);
-        else reload();
-      }}
-    >
-      <strong className="decision-subject">
-        {label}
-        {(entry.title || entry.summary) && ` · ${entry.title || entry.summary}`}
-      </strong>
-      {permanent ? (
-        <p>
-          {whole ? "帖子和全部回复（包括回收站中的回复）" : "此内容"}
-          及其历史版本将永久删除，无法恢复。独立副本会保留。
-        </p>
-      ) : (
-        <p>
-          {whole
-            ? "帖子和回复将一同移入回收站。"
-            : opening
-              ? "标题、正文和编辑记录将隐藏，已有回复会保留。"
-              : "其他回复会保留。"}
-          30 天内可在回收站恢复。
-        </p>
-      )}
-      {!permanent && !author && (
-        <label>
-          原因 <small>选填，仅通知受影响的作者</small>
-          <input maxLength={160} value={reason} onChange={(e) => setReason(e.target.value)} />
-        </label>
-      )}
-    </Confirm>
   );
 }

@@ -1,13 +1,12 @@
 import { type Block, elements, type Lead } from "./content.ts";
-import { type Change, parseRows, type ReadSession } from "./database.ts";
-import { resolveItems } from "./drive.ts";
+import { type BatchReader, batchMap, parseRows } from "./database.ts";
 import {
   attachment as isAttachment,
   prose as isProse,
   reference as isReference,
 } from "./projections.ts";
 import type { Link, Position } from "./reading.ts";
-import type { DriveItem, Entry, EntryMeta, Handle, Member } from "./records.ts";
+import type { DriveItem, EntryMeta, Handle, Member } from "./records.ts";
 
 export function sentence(
   lead: Lead,
@@ -33,21 +32,42 @@ export const attribution = `${authorName} AS author, m.active AS authorActive, C
 export const staticSummary = `CASE WHEN json_extract(e.data,'$.lead') IS NULL
   THEN json_extract(e.data,'$.summary') ELSE '' END`;
 
-function collectWebUrls(block: Extract<Block, { type: "prose" }>, urls: string[]) {
-  for (const row of block.data) {
-    const items = "content" in row ? row.content : row.kind === "table" ? row.rows.flat(2) : [];
-    for (const item of items) if (item.kind === "web") urls.push(item.url);
-  }
+// Compact precomputed meta with fallback to blocks only for pre-migration rows.
+export function metaCols(col: string, patterns: string[], blocksAlias = "blocks") {
+  const cond = patterns.map((p) => `instr(${col},'"${p}"')>0`).join(" OR ");
+  return `json_extract(${col},'$.meta') AS meta, CASE WHEN json_extract(${col},'$.meta') IS NULL AND (${cond}) THEN json_extract(${col},'$.blocks') END AS ${blocksAlias}`;
 }
 
-export function extractBlockMeta(blocks: Block[], includeSources: boolean) {
+export function bylinesOf(members: Iterable<Member>) {
+  return Object.fromEntries(
+    [...members].map((m) => [
+      m.id,
+      { name: m.displayName || m.realName, active: m.active, avatar: m.avatar },
+    ]),
+  );
+}
+
+export function leadRefs(lead: Lead) {
+  const mentions: string[] = [];
+  const citations: string[] = [];
+  for (const part of lead) {
+    if (typeof part === "string") continue;
+    if (part.kind === "mention") mentions.push(part.member);
+    else citations.push(part.entry);
+  }
+  return { mentions, citations };
+}
+
+function extractBlockMeta(blocks: Block[], includeSources: boolean) {
   const attachments: string[] = [];
   const links: string[] = [];
   const urls: string[] = [];
   for (const block of blocks) {
     if (isAttachment(block)) attachments.push(block.data.handle);
     else if (isReference(block)) links.push(block.data.target);
-    else if (includeSources && isProse(block)) collectWebUrls(block, urls);
+    else if (includeSources && isProse(block)) {
+      for (const item of elements([block])) if (item.kind === "web") urls.push(item.url);
+    }
   }
   return { attachments, links, urls };
 }
@@ -74,15 +94,13 @@ export function parseEntryMeta(
       urls: includeUrls ? (m.urls ?? []) : [],
     };
   }
-  if (!rawBlocks)
-    return { attachments: [] as string[], links: [] as string[], urls: [] as string[] };
-  return extractBlockMeta(JSON.parse(rawBlocks) as Block[], includeUrls);
+  return rawBlocks
+    ? extractBlockMeta(JSON.parse(rawBlocks) as Block[], includeUrls)
+    : { attachments: [] as string[], links: [] as string[], urls: [] as string[] };
 }
 
 const ENTRY_REF_SQL = `SELECT id, post, json_extract(data,'$.lead') AS lead,
-  json_extract(data,'$.meta') AS meta,
-  CASE WHEN json_extract(data,'$.meta') IS NULL AND instr(data,'"reference"')>0
-    THEN json_extract(data,'$.blocks') END AS blocks
+  ${metaCols("data", ["reference"])}
   FROM current WHERE kind='entry' AND id IN (SELECT value FROM json_each(?))`;
 
 type RawRefRow = {
@@ -93,50 +111,80 @@ type RawRefRow = {
   blocks: string | null;
 };
 
-function parseRefRows(rows: RawRefRow[]) {
-  const parsed = rows.map((row) => {
-    const lead = row.lead ? (JSON.parse(row.lead) as Lead) : ([] as Lead);
-    const target = parseEntryMeta(row.meta, row.blocks, false).links[0] ?? null;
-    return { id: row.id, post: row.post, lead, target };
-  });
-  const targetIds = [...new Set(parsed.flatMap((r) => (r.target ? [r.target] : [])))];
-  const memberIds = [
-    ...new Set(
-      parsed.flatMap((r) =>
-        r.lead.flatMap((p) => (typeof p !== "string" && p.kind === "mention" ? [p.member] : [])),
-      ),
-    ),
-  ];
-  const citationIds = [
-    ...new Set(
-      parsed.flatMap((r) =>
-        r.lead.flatMap((p) => (typeof p !== "string" && p.kind === "citation" ? [p.entry] : [])),
-      ),
-    ),
-  ];
-  return { parsed, targetIds, memberIds, citationIds };
-}
-
-function applyLabels(
-  needed: { entry: string; row: { summary: string } }[],
-  parsed: ReturnType<typeof parseRefRows>["parsed"],
-  targets: Record<string, DriveItem>,
-  names: Record<string, { name: string }>,
-  cited: { id: string; post: string; seq: number }[],
+// Unified batched reference labeling for both ReadSession and Change.
+// Resolves Drive item names and member mentions at read time without copying.
+export async function labelReferences(
+  r: BatchReader,
+  visibleSpaces: string[],
+  rows: ({ entry: string | null; summary: string } | { id: string; summary: string })[],
+  verifyFinal = false,
 ) {
-  const versions: Record<string, number> = {};
+  const needed = rows.flatMap((row) => {
+    const entry = "entry" in row ? row.entry : row.id;
+    return entry && !row.summary ? [{ entry, row }] : [];
+  });
+  if (!needed.length) return {} as Record<string, number>;
+  const [entriesRes] = await r.batch([
+    r.sql(ENTRY_REF_SQL, JSON.stringify([...new Set(needed.map((n) => n.entry))])),
+  ]);
+  const parsed = (entriesRes.results as RawRefRow[]).map((row) => {
+    const lead = row.lead ? (JSON.parse(row.lead) as Lead) : ([] as Lead);
+    return {
+      id: row.id,
+      post: row.post,
+      lead,
+      refs: leadRefs(lead),
+      target: parseEntryMeta(row.meta, row.blocks, false).links[0] ?? null,
+    };
+  });
+  const targetIds = [...new Set(parsed.flatMap((row) => (row.target ? [row.target] : [])))];
+  const memberIds = [...new Set(parsed.flatMap((row) => row.refs.mentions))];
+  const citationIds = [...new Set(parsed.flatMap((row) => row.refs.citations))];
+
+  const wave = await batchMap(
+    r,
+    {
+      items: targetIds.length
+        ? r.sql(
+            `SELECT data FROM current WHERE kind='item' AND removed IS NULL
+             AND id IN (SELECT value FROM json_each(?)) AND space IN (SELECT value FROM json_each(?))`,
+            JSON.stringify(targetIds),
+            JSON.stringify(visibleSpaces),
+          )
+        : undefined,
+      members: memberIds.length
+        ? r.sql(
+            "SELECT data FROM current WHERE kind='member' AND id IN (SELECT value FROM json_each(?))",
+            JSON.stringify(memberIds),
+          )
+        : undefined,
+      citations: citationIds.length
+        ? r.sql(
+            `SELECT id, post, seq_num AS seq FROM current
+             WHERE kind='entry' AND id IN (SELECT value FROM json_each(?)) AND trashed=0`,
+            JSON.stringify(citationIds),
+          )
+        : undefined,
+    },
+    verifyFinal,
+  );
+  const targets = wave.items
+    ? Object.fromEntries(parseRows<DriveItem>(wave.items).map((i) => [i.id, i]))
+    : {};
+  const names = wave.members ? bylinesOf(parseRows<Member>(wave.members)) : {};
+  const cited = (wave.citations?.results ?? []) as { id: string; post: string; seq: number }[];
   const byPost = new Map(
     Array.from(
       Map.groupBy(cited, (e) => e.post),
       ([post, list]) => [post, Object.fromEntries(list.map((e) => [e.id, e]))],
     ),
   );
+  const versions: Record<string, number> = {};
   const labels = new Map(
     parsed.map((row) => {
-      const numbers = byPost.get(row.post) ?? {};
       if (!row.lead.length && row.target) versions[row.target] = targets[row.target]?.version ?? 0;
       const label = row.lead.length
-        ? sentence(row.lead, names, numbers)
+        ? sentence(row.lead, names, byPost.get(row.post) ?? {})
         : row.target
           ? (targets[row.target]?.name ?? "此内容不可用")
           : "";
@@ -145,114 +193,6 @@ function applyLabels(
   );
   for (const { entry, row } of needed) row.summary = labels.get(entry) ?? "";
   return versions;
-}
-
-function missingSummaryRows(
-  rows: ({ entry: string | null; summary: string } | { id: string; summary: string })[],
-) {
-  return rows.flatMap((row) => {
-    const entry = "entry" in row ? row.entry : row.id;
-    return entry && !row.summary ? [{ entry, row }] : [];
-  });
-}
-
-// Batched version for ReadSession (1-2 D1 RTTs total, zero blocks scan when meta exists).
-export async function labelReferencesBatch(
-  r: ReadSession,
-  _me: Member,
-  visibleSpaces: string[],
-  rows: ({ entry: string | null; summary: string } | { id: string; summary: string })[],
-  verifyFinal = false,
-) {
-  const needed = missingSummaryRows(rows);
-  if (!needed.length) return {} as Record<string, number>;
-  const entryIds = [...new Set(needed.map((n) => n.entry))];
-  const [entriesRes] = await r.batch([r.sql(ENTRY_REF_SQL, JSON.stringify(entryIds))]);
-  const { parsed, targetIds, memberIds, citationIds } = parseRefRows(
-    entriesRes.results as RawRefRow[],
-  );
-  const stmts: D1PreparedStatement[] = [];
-  const itemIdx = targetIds.length ? stmts.length : -1;
-  if (targetIds.length) {
-    stmts.push(
-      r.sql(
-        `SELECT data FROM current WHERE kind='item' AND removed IS NULL
-         AND id IN (SELECT value FROM json_each(?)) AND space IN (SELECT value FROM json_each(?))`,
-        JSON.stringify(targetIds),
-        JSON.stringify(visibleSpaces),
-      ),
-    );
-  }
-  const memIdx = memberIds.length ? stmts.length : -1;
-  if (memberIds.length) {
-    stmts.push(
-      r.sql(
-        "SELECT data FROM current WHERE kind='member' AND id IN (SELECT value FROM json_each(?))",
-        JSON.stringify(memberIds),
-      ),
-    );
-  }
-  const citIdx = citationIds.length ? stmts.length : -1;
-  if (citationIds.length) {
-    stmts.push(
-      r.sql(
-        `SELECT id, post, seq_num AS seq FROM current
-         WHERE kind='entry' AND id IN (SELECT value FROM json_each(?)) AND trashed=0`,
-        JSON.stringify(citationIds),
-      ),
-    );
-  }
-  const wave = stmts.length ? await r.batch(stmts, { verify: verifyFinal }) : [];
-  const targets =
-    itemIdx >= 0
-      ? Object.fromEntries(
-          parseRows<DriveItem>(wave[itemIdx] as D1Result<{ data: string }>).map((i) => [i.id, i]),
-        )
-      : {};
-  const names =
-    memIdx >= 0
-      ? Object.fromEntries(
-          parseRows<Member>(wave[memIdx] as D1Result<{ data: string }>).map((m) => [
-            m.id,
-            { name: m.displayName || m.realName },
-          ]),
-        )
-      : {};
-  const cited =
-    citIdx >= 0 ? (wave[citIdx].results as { id: string; post: string; seq: number }[]) : [];
-  return applyLabels(needed, parsed, targets, names, cited);
-}
-
-// Operate only on authorized, live excerpts. Resolve references at read time,
-// never copy another Space's names into a Post or a notification.
-export async function labelReferences(
-  tx: Change,
-  me: Member,
-  rows: ({ entry: string | null; summary: string } | { id: string; summary: string })[],
-) {
-  const needed = missingSummaryRows(rows);
-  if (!needed.length) return {} as Record<string, number>;
-  const { results } = await tx
-    .sql(ENTRY_REF_SQL, JSON.stringify([...new Set(needed.map((n) => n.entry))]))
-    .all<RawRefRow>();
-  const { parsed, targetIds, memberIds, citationIds } = parseRefRows(results);
-  const targets = await resolveItems(tx, me, targetIds);
-  const members = memberIds.length ? await tx.getMany("member", memberIds) : [];
-  const names = Object.fromEntries(
-    members.map((m) => [m.id, { name: m.displayName || m.realName }]),
-  );
-  const cited = citationIds.length
-    ? (
-        await tx
-          .sql(
-            `SELECT id, post, seq_num AS seq FROM current
-             WHERE kind='entry' AND id IN (SELECT value FROM json_each(?)) AND trashed=0`,
-            JSON.stringify(citationIds),
-          )
-          .all<{ id: string; post: string; seq: number }>()
-      ).results
-    : [];
-  return applyLabels(needed, parsed, targets, names, cited);
 }
 
 export interface ReplyCardRow {
@@ -265,16 +205,16 @@ export interface ReplyCardRow {
   blocks: string | null;
 }
 
-// Pulls compact precomputed meta (omitting full prose blocks) so 500-reply
-// Gallery/Table views stay well inside Workers' 128 MB isolate memory budget.
-export function replyCardsSql(post: string) {
+// Pulls compact precomputed meta (omitting full prose blocks, and omitting
+// source URLs for Gallery) so 500-reply views stay inside Workers' memory budget.
+export function replyCardsSql(post: string, includeUrls = true) {
+  const metaExpr = includeUrls
+    ? metaCols("e.data", ["attachment", "reference", "web"])
+    : `json_remove(json_extract(e.data,'$.meta'),'$.urls') AS meta, CASE WHEN json_extract(e.data,'$.meta') IS NULL AND (instr(e.data,'"attachment"')>0 OR instr(e.data,'"reference"')>0) THEN json_extract(e.data,'$.blocks') END AS blocks`;
   return {
     sql: `SELECT e.id, e.created_at AS created,
       json_extract(e.data,'$.summary') AS summary, json_extract(e.data,'$.lead') AS lead,
-      json_extract(e.data,'$.meta') AS meta,
-      CASE WHEN json_extract(e.data,'$.meta') IS NULL AND (
-        instr(e.data,'"attachment"')>0 OR instr(e.data,'"reference"')>0 OR instr(e.data,'"web"')>0
-      ) THEN json_extract(e.data,'$.blocks') END AS blocks,
+      ${metaExpr},
       ${authorName} AS author
       FROM current e JOIN current m ON m.kind='member' AND m.id=e.author
       WHERE e.kind='entry' AND e.post=? AND e.seq_num>1 AND e.trashed=0`,
@@ -293,13 +233,12 @@ export function filterCards(
   filter: string,
 ) {
   const term = filter.trim().toLowerCase();
-  const isTable = view === "table";
   const targetsById = Object.fromEntries(
     entries.filter((e) => !e.unavailable).map((e) => [e.id, e]),
   );
   const parsed = new Map(
     cards.map((card) => {
-      const meta = parseEntryMeta(card.meta, card.blocks, isTable);
+      const meta = parseEntryMeta(card.meta, card.blocks, view === "table");
       const summary =
         term && card.lead
           ? sentence(JSON.parse(card.lead) as Lead, names, targetsById)
@@ -328,45 +267,4 @@ export function filterCards(
     return values.some((value) => value.toLowerCase().includes(term));
   });
   return { rows: found, withoutImages: view === "gallery" ? rows.length - found.length : 0 };
-}
-
-export async function identify(
-  tx: Change,
-  me: Member,
-  post: string,
-  entries: Entry[],
-  additional: string[] = [],
-) {
-  const ids = entries.flatMap((row) => [
-    ...(row.replyTo ? [row.replyTo] : []),
-    ...elements(row.blocks).flatMap((i) => (i.kind === "citation" ? [i.entry] : [])),
-  ]);
-  const targets: Record<string, Pick<Entry, "author" | "id" | "seq" | "summary">> = {};
-  let linkVersions: Record<string, number> = {};
-  if (ids.length) {
-    const { results } = await tx
-      .sql(
-        `SELECT id, author, seq_num AS seq, ${staticSummary} AS summary
-         FROM current e WHERE kind='entry' AND post=? AND trashed=0
-         AND id IN (SELECT value FROM json_each(?))`,
-        post,
-        JSON.stringify([...new Set(ids)]),
-      )
-      .all<Pick<Entry, "author" | "id" | "seq" | "summary">>();
-    linkVersions = await labelReferences(tx, me, results);
-    for (const row of results) targets[row.id] = row;
-  }
-  const people = entries.flatMap((row) => [
-    row.author,
-    ...elements(row.blocks).flatMap((i) => (i.kind === "mention" ? [i.member] : [])),
-  ]);
-  people.push(...additional, ...Object.values(targets).map((row) => row.author));
-  const authors = await tx.getMany("member", people);
-  const bylines = Object.fromEntries(
-    authors.map((m) => [
-      m.id,
-      { name: m.displayName || m.realName, active: m.active, avatar: m.avatar },
-    ]),
-  );
-  return { targets, bylines, linkVersions };
 }

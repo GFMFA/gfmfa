@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { copy, copyPlan } from "../src/copy.ts";
 import worker from "../src/index.ts";
 import { eraseItem, trashItem } from "../src/trash.ts";
-import { app, google, png, stored, upload } from "./provider.ts";
+import { google, png, sendUpload, stored } from "./provider.ts";
 import { bootstrap, site } from "./site.ts";
 
 // ADR 0013, ADR 0015. Quarantine lasts 24 hours. Observe only the external Drive.
@@ -91,12 +91,7 @@ test("a pinned avatar survives until the last referencing snapshot rotates", asy
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 1, 1) });
   const token = await bootstrap(env, messages);
   const remote = google(t);
-  const client = app(env, token);
-  async function avatar() {
-    const file = { ...upload("头像.png", png), kind: "avatar" };
-    await client.post("begin", file);
-    await client.put(file.id, `bytes 0-${png.length - 1}/${png.length}`, png);
-  }
+  const avatar = () => sendUpload(env, token, "头像.png", png, { kind: "avatar" });
   const tick = async (minutes: number) => {
     t.mock.timers.tick(minutes * 60000);
     await worker.scheduled({ scheduledTime: Date.now() }, env);
@@ -123,10 +118,7 @@ test("a draft upload eventually releases its bytes without touching a published 
   const remote = google(t);
   await stored(env, orgAdmin, "常用图.png", png);
   const published = [...remote.objects.keys()];
-  const client = app(env, orgAdmin);
-  const draft = { ...upload("草稿图.png", png), kind: "attachment" };
-  assert.ok((await client.post("begin", draft)).ok);
-  assert.ok((await client.put(draft.id, "bytes 0-67/68", png)).ok);
+  await sendUpload(env, orgAdmin, "草稿图.png", png, { kind: "attachment" });
   const tick = async (days: number) => {
     t.mock.timers.tick(days * 86400000);
     await worker.scheduled({ scheduledTime: Date.now() }, env);

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { matches } from "../recognition.ts";
 import { useLoad } from "./api.ts";
-import { ErrorText, Loading } from "./Controls.tsx";
+import { ErrorText, Loading, MemberSearch } from "./Controls.tsx";
 import { Identity } from "./Profiles.tsx";
 import { useReturnScroll } from "./session.ts";
 import "./identity.css";
@@ -22,14 +22,7 @@ export default function Directory({ orgAdmin }: { orgAdmin: boolean }) {
           </a>
         )}
       </div>
-      <input
-        type="search"
-        className="short"
-        aria-label="查找成员"
-        placeholder="姓名、显示名或拼音"
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-      />
+      <MemberSearch className="short" value={query} onChange={setQuery} />
       {!list.data && !list.error && <Loading layout="people" />}
       <ErrorText message={list.error} retry={list.reload} />
       {found?.length === 0 && (

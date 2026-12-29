@@ -4,7 +4,7 @@ import { lock, publish } from "../../src/posts.ts";
 import { erase } from "../../src/trash.ts";
 import { opening } from "../post-data.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { capture, colorsAt, session, visit } from "./browser.ts";
+import { capture, colorsAt, open, session, visit } from "./browser.ts";
 
 // #107. Navigate a direct signal and clear the remaining Post explicitly.
 test("activity leads to the exact reply and clears only opened or acknowledged Posts", async (t) => {
@@ -174,8 +174,7 @@ test("retrying a failed read action leaves newer replies unread", async (t) => {
 
 // #107 navigation states. A current destination remains an actionable link.
 test("the current activity link responds to a pointer entering and leaving", async (t) => {
-  const { env, page, messages } = await visit(t);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { env, page } = await open(t);
   await page.goto(`${env.ORIGIN}/activity`);
   const current = page.getByRole("link", { name: "动态", exact: true });
   await current.waitFor();

@@ -5,7 +5,7 @@ import { publish } from "../../src/posts.ts";
 import { opening } from "../post-data.ts";
 import { google, png, stored } from "../provider.ts";
 import { bootstrap } from "../site.ts";
-import { capture, colorsAt, session, visit } from "./browser.ts";
+import { capture, colorsAt, open, session, visit } from "./browser.ts";
 
 // WCAG 2.2 relative luminance, applied to painted RGB samples.
 function luminance(rgb: number[]) {
@@ -167,9 +167,8 @@ test("applying bold adds a visible mark below the icon", async (t) => {
 
 // #107. A mark in the margin identifies the active option without relying on hue alone.
 test("switching sort order moves the visible selection mark", async (t) => {
-  const { env, page, messages } = await visit(t);
+  const { env, page } = await open(t);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
   await page.goto(env.ORIGIN);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const activity = button("最近活跃");

@@ -3,27 +3,13 @@ import { test } from "node:test";
 import type { Locator } from "playwright";
 import { folder } from "../../src/drive.ts";
 import { publish, revise } from "../../src/posts.ts";
-import { opening } from "../post-data.ts";
-import { app, google, png, stored, upload } from "../provider.ts";
+import { attachmentBlock, opening } from "../post-data.ts";
+import { google, png, sendUpload, stored } from "../provider.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { session, visit } from "./browser.ts";
+import { open, session, visit } from "./browser.ts";
 
-async function sendPhoto(
-  client: ReturnType<typeof app>,
-  name: string,
-  kind: "avatar" | "attachment",
-) {
-  const file = { ...upload(name, png), kind };
-  const begin = await client.post("begin", file);
-  if (!begin.ok) throw new Error(await begin.text());
-  const sent = await client.put(file.id, `bytes 0-${png.length - 1}/${png.length}`, png);
-  if (!sent.ok) throw new Error(await sent.text());
-  return sent.json<{ handle: string }>();
-}
-
-async function attachment(client: ReturnType<typeof app>, name: string) {
-  const { handle } = await sendPhoto(client, name, "attachment");
-  return { id: crypto.randomUUID(), type: "attachment", schemaVersion: 1, data: { handle } };
+async function attachment(env: Awaited<ReturnType<typeof visit>>["env"], me: string, name: string) {
+  return attachmentBlock((await sendUpload(env, me, name, png, { kind: "attachment" })).handle);
 }
 
 async function reachPhoto(
@@ -72,7 +58,7 @@ test("a distant reply's avatar loads when the reader reaches the author", async 
   const me = await bootstrap(env, messages);
   const author = await colleague(setup, me);
   google(t);
-  await sendPhoto(app(env, author), "头像.png", "avatar");
+  await sendUpload(env, author, "头像.png", png, { kind: "avatar" });
   const { post } = await publish(env, me, opening("第一次外采"));
   await publish(env, me, { ...opening("远处是船笛，近处是桥下的脚步声。".repeat(90)), post });
   await publish(env, author, { ...opening("我听到了。"), post });
@@ -83,15 +69,12 @@ test("a distant reply's avatar loads when the reader reaches the author", async 
 
 // #107, refreshing in place. https://playwright.dev/docs/api/class-route#route-abort
 test("the Post list shows a replacement photo after the first preview failed", async (t) => {
-  const { env, messages, page } = await visit(t, true);
-  const me = await bootstrap(env, messages);
+  const { env, page, me } = await open(t, true);
   google(t);
-  const client = app(env, me);
   const { entry } = await publish(env, me, {
     ...opening(""),
-    blocks: [await attachment(client, "河面.png")],
+    blocks: [await attachment(env, me, "河面.png")],
   });
-  await session(page, env.ORIGIN, me);
   await page.clock.install();
   const media = `${env.MEDIA_ORIGIN}/**`;
   await page.route(media, (route) =>
@@ -103,7 +86,7 @@ test("the Post list shows a replacement photo after the first preview failed", a
     .getByText("暂无预览")
     .waitFor();
   await page.unroute(media);
-  await revise(env, me, { id: entry, version: 1, blocks: [await attachment(client, "船头.png")] });
+  await revise(env, me, { id: entry, version: 1, blocks: [await attachment(env, me, "船头.png")] });
   await page.clock.fastForward(30000);
   const link = page.getByRole("link", { name: /船头\.png/ });
   await link.waitFor();
@@ -114,14 +97,12 @@ test("the Post list shows a replacement photo after the first preview failed", a
 
 // #107, stable geometry while editing. Let the real media origin answer after the form opens.
 test("the filename stays in place when a photo appears in the editor", async (t) => {
-  const { env, messages, page } = await visit(t, true);
-  const me = await bootstrap(env, messages);
+  const { env, page, me } = await open(t, true);
   google(t);
   const { post } = await publish(env, me, {
     ...opening(""),
-    blocks: [await attachment(app(env, me), "河面.png")],
+    blocks: [await attachment(env, me, "河面.png")],
   });
-  await session(page, env.ORIGIN, me);
   const release = Promise.withResolvers<void>();
   await page.route(`${env.MEDIA_ORIGIN}/**`, async (route) => {
     await release.promise;

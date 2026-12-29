@@ -5,12 +5,11 @@ import { lock, pin, publish, revise } from "../../src/posts.ts";
 import { erase } from "../../src/trash.ts";
 import { opening, prose } from "../post-data.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { capture, session, visit } from "./browser.ts";
+import { capture, open, session, visit } from "./browser.ts";
 
 // #103 and #104: new Post in a dialog, reply in flow with a focused editor.
 test("a Member creates a Post then writes an inline reply and returns to the list", async (t) => {
-  const { page, env, messages } = await visit(t);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { page, env } = await open(t);
   await page.goto(env.ORIGIN);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("发新帖").click();
@@ -50,8 +49,7 @@ test("a Member creates a Post then writes an inline reply and returns to the lis
 // #96 and https://github.github.com/gfm/#tables-extension-.
 // Exercise the editor with real key and clipboard events.
 test("rich editing preserves Markdown shortcuts and a pasted GFM table", async (t) => {
-  const { env, page, messages } = await visit(t);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { env, page } = await open(t);
   await page.goto(env.ORIGIN);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("发新帖").click();
@@ -165,8 +163,7 @@ test("replying to one Entry keeps multiple citations and a mention inline", asyn
 
 // #104 and #107. The active discussion order survives a direct jump.
 test("the order menu groups surviving replies and deep links focus the target", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const author = await bootstrap(env, messages);
+  const { env, page, me: author } = await open(t);
   const head = await publish(env, author, {
     ...opening("记录展场中的自然光。"),
     title: "现场光线",
@@ -177,7 +174,6 @@ test("the order menu groups surviving replies and deep links focus the target", 
   await add("独立回复");
   const end = await add("南窗", missing.entry);
   await erase(env, author, { kind: "entry", id: missing.entry, confirm: true, fromTrash: false });
-  await session(page, env.ORIGIN, author);
   await page.goto(`${env.ORIGIN}/?post=${head.post}`);
   const order = page.getByRole("button", { name: "视图内排列" });
   await order.focus();
@@ -373,9 +369,7 @@ test("Post list order changes below a stable pinned section", async (t) => {
 
 // #104. Escape must still cancel from inside a rich-text editor.
 test("Escape from the new Post editor closes the dialog, returns focus and retains the draft", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const orgAdmin = await bootstrap(env, messages);
-  await session(page, env.ORIGIN, orgAdmin);
+  const { page, env } = await open(t);
   await page.goto(env.ORIGIN);
   const trigger = page.getByRole("button", { name: "发新帖" });
   const dialog = page.getByRole("dialog", { name: "发新帖" });
@@ -391,10 +385,8 @@ test("Escape from the new Post editor closes the dialog, returns focus and retai
 
 // #107. Only inline citations are exempt from the 44 px mobile target minimum.
 test("mobile reading gives both navigation links and actions a full touch target", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const owner = await bootstrap(env, messages);
+  const { page, env, me: owner } = await open(t, true);
   const article = await publish(env, owner, opening("我们周末见。"));
-  await session(page, env.ORIGIN, owner);
   await page.goto(`${env.ORIGIN}/?post=${article.post}`);
   await page.getByText("我们周末见。").waitFor();
   const short = await page
@@ -412,12 +404,10 @@ test("mobile reading gives both navigation links and actions a full touch target
 // https://developer.mozilla.org/en-US/docs/Web/API/VisualViewport
 // https://playwright.dev/docs/api/class-page#page-set-viewport-size
 test("the active reply caret stays visible as the mobile viewport shrinks", async (t) => {
-  const { env, messages, page } = await visit(t, true);
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, page, me: orgAdmin } = await open(t, true);
   const root = await publish(env, orgAdmin, opening("拍摄记录"));
   for (let i = 0; i < 6; i++)
     await publish(env, orgAdmin, { ...opening(`第 ${i + 1} 轮选片`), post: root.post });
-  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/?post=${root.post}`);
   const editor = page.getByRole("textbox", { name: "正文", exact: true });
   await page.getByRole("button", { name: "写回复" }).tap();
@@ -486,12 +476,10 @@ test("version comparison resolves mentions and citations used only in the old ve
 
 // #103 and #107: a two-line Chinese title must remain distinguishable by its ending.
 test("a two-line pinned title stays readable on a phone", async (t) => {
-  const { env, page, messages } = await visit(t, true);
-  const member = await bootstrap(env, messages);
+  const { env, page, me: member } = await open(t, true);
   const title = "春季联展第二轮打样意见汇总与时间安排（印刷组）";
   const head = await publish(env, member, { ...opening("南门集合"), title });
   await pin(env, member, { id: head.post, pinned: true });
-  await session(page, env.ORIGIN, member);
   await page.goto(env.ORIGIN);
   const row = page.getByRole("link").filter({ hasText: title });
   const bounds = await row.boundingBox();
@@ -505,10 +493,8 @@ test("a two-line pinned title stays readable on a phone", async (t) => {
 
 // #107: an authorized Post list must restore the previous reading position after Back.
 test("Back from a Post returns to its place in the Space list", async (t) => {
-  const { env, page, messages } = await visit(t, true);
-  const member = await bootstrap(env, messages);
+  const { env, page, me: member } = await open(t, true);
   for (let day = 10; day < 24; day++) await publish(env, member, opening(`布展第 ${day} 天`));
-  await session(page, env.ORIGIN, member);
   await page.setViewportSize({ width: 375, height: 560 });
   await page.goto(env.ORIGIN);
   const target = page.getByRole("link", { name: /布展第 16 天/ });
@@ -571,8 +557,7 @@ test("the reply relation leads to the original Entry without an inline citation"
 });
 
 test("continuing a list with Enter and leaving it at a blank item preserves the result", async (t) => {
-  const { page, env, messages } = await visit(t);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { page, env } = await open(t);
   await page.goto(env.ORIGIN);
   await page.getByRole("button", { name: "发新帖" }).click();
   const editor = page.getByRole("textbox", { name: "正文", exact: true });

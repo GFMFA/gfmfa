@@ -74,8 +74,16 @@ h1,
 h2,
 h3,
 p,
-figure {
+figure,
+fieldset {
   margin: 0;
+}
+fieldset {
+  padding: 0;
+  border: 0;
+}
+legend {
+  padding: 0 0 8px;
 }
 a {
   color: var(--link);
@@ -85,8 +93,8 @@ h1,
 h2 {
   font: bold 25px / 1.36 var(--title);
 }
-.space-title h2 {
-  font-size: 22px;
+h3 {
+  font-size: 15px;
 }
 small,
 .muted {
@@ -156,6 +164,39 @@ label :where(input:not([type="checkbox"], [type="radio"]), textarea, select) {
 .end {
   margin-inline-start: auto;
 }
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.short {
+  max-width: 32rem;
+}
+.wrap {
+  flex-wrap: wrap;
+}
+.grow {
+  min-width: 0;
+  flex: 1;
+}
+.link {
+  color: var(--link);
+}
+.clip {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.warn {
+  color: var(--danger);
+}
 .primary {
   --primary-bg: linear-gradient(
     light-dark(#1e4ec2, rgb(64 114 218 / 0.36)),
@@ -187,57 +228,6 @@ button:enabled:is(:active, [data-touch]),
 :where(.choice:has(input:enabled), .choice input:enabled) {
   cursor: pointer;
 }
-@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-  :where(
-    button,
-    a[href],
-    summary,
-    input,
-    select,
-    textarea,
-    .choice,
-    .personal .cap,
-    .object-card,
-    .drive-reference
-  ):not(:active, [data-touch], :disabled) {
-    &,
-    &::before {
-      transition-property: background-color, border-color, color, filter;
-      transition-duration: 90ms;
-      transition-timing-function: ease-out;
-    }
-    &:hover,
-    &:hover::before {
-      transition-duration: var(--motion-fast);
-      transition-timing-function: var(--ease-crisp);
-    }
-  }
-}
-@media (hover: hover) and (pointer: fine) {
-  :where(a[href]):hover {
-    color: var(--selected);
-    text-decoration-thickness: 2px;
-  }
-  button:enabled:hover,
-  :where(summary, .choice:has(input:enabled)):hover {
-    background-color: var(--hover-fill, var(--cap));
-  }
-  :where(
-    .sign-outs button,
-    .action-set button,
-    .space-actions button,
-    .organization button.destructive
-  ):enabled:hover {
-    border-color: var(--muted);
-  }
-  button.primary:enabled:hover {
-    background-color: transparent;
-    filter: brightness(1.08);
-  }
-  :where(input, textarea, select):enabled:hover {
-    border-color: var(--muted);
-  }
-}
 .panel {
   background: var(--surface-paper);
   border-radius: 3px;
@@ -258,38 +248,38 @@ button:enabled:is(:active, [data-touch]),
   position: absolute;
   inset: 0;
   pointer-events: none;
-}
-.points::before,
-.points::after {
-  content: "";
-  position: absolute;
-}
-.points::before {
-  inset: -100vh -1px;
-  border-inline: 1px solid var(--line);
-}
-.points::after {
-  inset: -1px -100vw;
-  border-block: 1px solid var(--line);
-}
-.points i {
-  position: absolute;
-  width: 5px;
-  height: 5px;
-  top: -3px;
-  left: -3px;
-  border: 1px solid var(--diamond-stroke);
-  background: var(--diamond-fill);
-  rotate: 45deg;
-  z-index: 1;
-}
-.points i:nth-child(even) {
-  left: auto;
-  right: -3px;
-}
-.points i:nth-child(n + 3) {
-  top: auto;
-  bottom: -3px;
+  &::before,
+  &::after {
+    content: "";
+    position: absolute;
+  }
+  &::before {
+    inset: -100vh -1px;
+    border-inline: 1px solid var(--line);
+  }
+  &::after {
+    inset: -1px -100vw;
+    border-block: 1px solid var(--line);
+  }
+  & i {
+    position: absolute;
+    width: 5px;
+    height: 5px;
+    top: -3px;
+    left: -3px;
+    border: 1px solid var(--diamond-stroke);
+    background: var(--diamond-fill);
+    rotate: 45deg;
+    z-index: 1;
+  }
+  & i:nth-child(even) {
+    left: auto;
+    right: -3px;
+  }
+  & i:nth-child(n + 3) {
+    top: auto;
+    bottom: -3px;
+  }
 }
 .error {
   background: light-dark(#fdf2f3, rgb(168 42 56 / 0.16));
@@ -331,43 +321,13 @@ button:enabled:is(:active, [data-touch]),
 .startup-wait i:last-child {
   width: 72%;
 }
-@keyframes startup-wait {
-  from {
-    visibility: visible;
-  }
-  to {
-    visibility: hidden;
-  }
-}
 .startup {
   animation: stalled 0s 2s forwards;
-}
-@keyframes stalled {
-  to {
-    visibility: visible;
-  }
 }
 .startup a {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
-}
-.foyer {
-  width: min(100%, 432px);
-}
-.admission {
-  display: grid;
-  gap: 20px;
-  padding: 28px;
-  font-size: 13px;
-  border-top: 2px solid var(--accent);
-}
-.admission header {
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--rule);
-}
-.admission h1 {
-  font-size: 18px;
 }
 .mark {
   flex: none;
@@ -387,12 +347,69 @@ button:enabled:is(:active, [data-touch]),
     700 13px / 1 Arial,
     sans-serif;
 }
-.admission .primary {
-  min-height: 42px;
-  font-size: 14px;
+@keyframes startup-wait {
+  from {
+    visibility: visible;
+  }
+  to {
+    visibility: hidden;
+  }
 }
-.admission input {
-  background: var(--subtle);
+@keyframes stalled {
+  to {
+    visibility: visible;
+  }
+}
+@media (hover: hover) and (pointer: fine) {
+  :where(a[href]):hover {
+    color: var(--selected);
+    text-decoration-thickness: 2px;
+  }
+  button:enabled:hover,
+  :where(summary, .choice:has(input:enabled)):hover {
+    background-color: var(--hover-fill, var(--cap));
+  }
+  :where(
+    .sign-outs button,
+    .action-set button,
+    .space-actions button,
+    .organization button.destructive,
+    input,
+    textarea,
+    select
+  ):enabled:hover {
+    border-color: var(--muted);
+  }
+  button.primary:enabled:hover {
+    background-color: transparent;
+    filter: brightness(1.08);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    :where(
+      button,
+      a[href],
+      summary,
+      input,
+      select,
+      textarea,
+      .choice,
+      .personal .cap,
+      .object-card,
+      .drive-reference
+    ):not(:active, [data-touch], :disabled) {
+      &,
+      &::before {
+        transition-property: background-color, border-color, color, filter;
+        transition-duration: 90ms;
+        transition-timing-function: ease-out;
+      }
+      &:hover,
+      &:hover::before {
+        transition-duration: var(--motion-fast);
+        transition-timing-function: var(--ease-crisp);
+      }
+    }
+  }
 }
 @media (max-width: 359px) {
   :root {
@@ -405,12 +422,6 @@ button:enabled:is(:active, [data-touch]),
   .frame {
     padding: var(--mobile-inset);
   }
-  .foyer {
-    max-width: 390px;
-  }
-  .admission {
-    padding: 20px;
-  }
   h1,
   h2 {
     font-size: 21px;
@@ -418,44 +429,9 @@ button:enabled:is(:active, [data-touch]),
 }
 @media (max-width: 767px), (pointer: coarse) {
   button,
-  .admission .primary,
-  :where(input:not([type="checkbox"], [type="radio"]), select, textarea) {
+  :where(input:not([type="checkbox"], [type="radio"]), select, textarea),
+  label:has(input:is([type="checkbox"], [type="radio"])) {
     min-height: 44px;
-  }
-  /* Decouple visual chrome (32 px painted box) from >= 44 px touch hit target. */
-  button.primary:not(.admission .primary) {
-    position: relative;
-    isolation: isolate;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding-block: 0;
-    background: transparent;
-    border-color: transparent;
-    box-shadow: none;
-  }
-  button.primary:not(.admission .primary)::before {
-    content: "";
-    position: absolute;
-    inset: 6px 0;
-    z-index: -1;
-    border-radius: 3px;
-    background: var(--primary-bg);
-    border: 1px solid var(--primary-border);
-    box-shadow: var(--primary-shadow);
-    pointer-events: none;
-  }
-  button.primary:not(.admission .primary):disabled::before {
-    background: var(--subtle);
-    border-color: var(--edge);
-    box-shadow: none;
-  }
-  button.primary:not(.admission .primary):enabled:is(:active, [data-touch]) {
-    background-color: transparent;
-    filter: none;
-  }
-  button.primary:not(.admission .primary):enabled:is(:active, [data-touch])::before {
-    filter: brightness(0.96);
   }
   input,
   textarea,
@@ -467,9 +443,6 @@ button:enabled:is(:active, [data-touch]),
     align-items: center;
     min-height: 44px;
     max-width: 100%;
-  }
-  label:has(input:is([type="checkbox"], [type="radio"])) {
-    min-height: 44px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -487,7 +460,6 @@ button:enabled:is(:active, [data-touch]) {
 button.primary:enabled:is(:active, [data-touch]) {
   filter: brightness(0.96);
 }
-
 /* Progressive-enhancement View Transitions for spatial hierarchy */
 ::view-transition,
 ::view-transition-group(*),
@@ -497,16 +469,9 @@ button.primary:enabled:is(:active, [data-touch]) {
   pointer-events: none;
 }
 @media (prefers-reduced-motion: no-preference) {
-  ::view-transition-group(root),
-  ::view-transition-old(root),
-  ::view-transition-new(root),
-  ::view-transition-group(hq-top),
-  ::view-transition-old(hq-top),
-  ::view-transition-new(hq-top),
-  ::view-transition-group(hq-rail),
-  ::view-transition-old(hq-rail),
-  ::view-transition-new(hq-rail),
-  ::view-transition-group(hq-sheet) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
     animation-duration: 0ms;
   }
   ::view-transition-old(hq-sheet),
@@ -514,58 +479,38 @@ button.primary:enabled:is(:active, [data-touch]) {
     animation-duration: var(--motion-base);
     animation-timing-function: var(--ease-out);
   }
-  :root[data-transition="drill-in"]::view-transition-old(hq-sheet) {
-    animation-name: vt-fade-out-left;
+  :root[data-transition="drill-in"] {
+    --vt-out-x: -8px;
+    --vt-in-x: 10px;
   }
-  :root[data-transition="drill-in"]::view-transition-new(hq-sheet) {
-    animation-name: vt-fade-in-right;
+  :root[data-transition="drill-out"] {
+    --vt-out-x: 8px;
+    --vt-in-x: -10px;
   }
-  :root[data-transition="drill-out"]::view-transition-old(hq-sheet) {
-    animation-name: vt-fade-out-right;
-  }
-  :root[data-transition="drill-out"]::view-transition-new(hq-sheet) {
-    animation-name: vt-fade-in-left;
+  :root[data-transition] {
+    &::view-transition-old(hq-sheet) {
+      animation-name: vt-out;
+    }
+    &::view-transition-new(hq-sheet) {
+      animation-name: vt-in;
+    }
   }
   :root[data-transition="lateral"]::view-transition-old(hq-sheet) {
     animation-duration: 120ms;
-    animation-name: vt-fade-out;
   }
   :root[data-transition="lateral"]::view-transition-new(hq-sheet) {
     animation-duration: 135ms;
-    animation-name: vt-fade-in;
   }
 }
-@keyframes vt-fade-out-left {
+@keyframes vt-out {
   to {
     opacity: 0;
-    transform: translateX(-8px);
+    transform: translateX(var(--vt-out-x, 0px));
   }
 }
-@keyframes vt-fade-in-right {
+@keyframes vt-in {
   from {
     opacity: 0;
-    transform: translateX(10px);
-  }
-}
-@keyframes vt-fade-out-right {
-  to {
-    opacity: 0;
-    transform: translateX(8px);
-  }
-}
-@keyframes vt-fade-in-left {
-  from {
-    opacity: 0;
-    transform: translateX(-10px);
-  }
-}
-@keyframes vt-fade-out {
-  to {
-    opacity: 0;
-  }
-}
-@keyframes vt-fade-in {
-  from {
-    opacity: 0;
+    transform: translateX(var(--vt-in-x, 0px));
   }
 }

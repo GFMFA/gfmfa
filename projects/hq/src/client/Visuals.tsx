@@ -5,8 +5,7 @@ import type { DriveItem, Entry } from "../records.ts";
 import { DriveLink, Glyph, type Sequence, Thumb } from "./media.tsx";
 import { Inspect, Viewer } from "./Page.tsx";
 import { Byline } from "./Profiles.tsx";
-import { stamp } from "./ui.tsx";
-import "./views.css";
+import { Icon, stamp } from "./ui.tsx";
 
 export function Chip({ item }: { item?: DriveItem }) {
   if (!item) return <span className="muted">此内容不可用</span>;
@@ -57,17 +56,7 @@ export function Host({ source, picture }: { source: URL; picture?: string }) {
       href={source.href}
     >
       <span>{parts}</span>
-      <svg
-        aria-hidden="true"
-        width="13"
-        height="13"
-        viewBox="0 0 14 14"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.3"
-      >
-        <path d="M3 11 11 3M4 3h7v7" />
-      </svg>
+      <Icon d="M3 11 11 3M4 3h7v7" size={13} view={14} width={1.3} />
     </a>
   );
 }

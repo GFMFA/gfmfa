@@ -65,18 +65,23 @@ function verified(env: Env, result: { proof?: string; session?: string }) {
 
 const byId = z.strictObject({ id: z.uuid() });
 const pin = z.string().regex(/^\d{6}$/);
+const itemName = z.string().trim().min(1).max(240);
+const reason = z.string().trim().max(160).optional();
+const version = z.int().positive();
 const spaceName = z.string().trim().min(1).max(56);
 const description = z.string().max(280).optional();
-const space = z.strictObject({ id: z.union([z.uuid(), z.literal("commons")]) });
+const spaceId = z.union([z.uuid(), z.literal("commons")]);
+const space = z.strictObject({ id: spaceId });
+const empty = z.strictObject({});
 const document = z.strictObject({
   title: z.string().trim().max(200).optional(),
   blocks: z.array(z.unknown()),
 });
 const target = byId.extend({ kind: z.enum(["post", "entry"]) });
 const group = z.array(z.uuid());
-const destination = z.strictObject({ space: space.shape.id, parent: z.uuid().optional() });
+const destination = z.strictObject({ space: spaceId, parent: z.uuid().optional() });
 const upload = destination.extend({
-  name: z.string().trim().min(1).max(240),
+  name: itemName,
   bytes: z.int().positive(),
   kind: z.enum(["file", "attachment", "avatar"]),
   post: z.uuid().optional(),
@@ -99,18 +104,18 @@ const actions = {
       confirmed: z.boolean(),
       audience: z.string(),
       operation: z.uuid(),
-      name: z.string().trim().min(1).max(240),
+      name: itemName,
     }),
     copy,
   ),
-  mediaCode: action(z.strictObject({}), mediaCode),
+  mediaCode: action(empty, mediaCode),
   links: action(
     z.strictObject({
       ids: group,
       destination: z
         .strictObject({
           member: z.uuid(),
-          space: space.shape.id,
+          space: spaceId,
           accessSince: z.int().nonnegative(),
           post: z.uuid().optional(),
         })
@@ -118,24 +123,14 @@ const actions = {
     }),
     links,
   ),
-  folder: action(destination.extend({ name: z.string().trim().min(1).max(240) }), folder),
-  organize: action(
-    byId.extend({
-      name: z.string().trim().min(1).max(240),
-      version: z.int().positive(),
-      parent: z.uuid().optional(),
-    }),
-    organize,
-  ),
+  folder: action(destination.extend({ name: itemName }), folder),
+  organize: action(byId.extend({ name: itemName, version, parent: z.uuid().optional() }), organize),
   drive: action(destination.extend({ item: z.uuid().optional() }), drive),
-  pending: action(z.strictObject({ space: space.shape.id }), pending),
-  closeBatch: action(z.strictObject({ space: space.shape.id, batch: z.uuid() }), closeBatch),
+  pending: action(z.strictObject({ space: spaceId }), pending),
+  closeBatch: action(z.strictObject({ space: spaceId, batch: z.uuid() }), closeBatch),
   begin: action(upload, begin),
   resume: action(upload, resume),
-  trashItem: action(
-    byId.extend({ version: z.int().positive(), reason: z.string().max(160).optional() }),
-    trashItem,
-  ),
+  trashItem: action(byId.extend({ version, reason: z.string().max(160).optional() }), trashItem),
   eraseItem: action(
     byId.extend({
       version: z.int().optional(),
@@ -145,8 +140,8 @@ const actions = {
     }),
     eraseItem,
   ),
-  myPosts: action(z.strictObject({}), myPosts),
-  orphans: action(z.strictObject({}), orphans),
+  myPosts: action(empty, myPosts),
+  orphans: action(empty, orphans),
   selection: action(space, selection),
   makePrivate: action(
     space.extend({ members: group, managers: group, excluded: group }),
@@ -162,30 +157,27 @@ const actions = {
   ),
   home: action(z.strictObject({ descriptions: z.boolean().optional() }), home),
   pin: action(byId.extend({ pinned: z.boolean() }), pinPost),
-  lock: action(
-    byId.extend({ locked: z.boolean(), reason: z.string().trim().max(160).optional() }),
-    lock,
-  ),
-  bin: action(z.strictObject({ space: space.shape.id }), bin),
-  trash: action(target.extend({ reason: z.string().trim().max(160).optional() }), trash),
+  lock: action(byId.extend({ locked: z.boolean(), reason }), lock),
+  bin: action(z.strictObject({ space: spaceId }), bin),
+  trash: action(target.extend({ reason }), trash),
   restore: action(byId.extend({ removal: z.uuid() }), restore),
   erase: action(
     target.extend({ removal: z.uuid().optional(), confirm: z.boolean(), fromTrash: z.boolean() }),
     erase,
   ),
   history: action(byId, history),
-  revise: action(document.extend({ id: z.uuid(), version: z.int().positive() }), revise),
+  revise: action(document.extend({ id: z.uuid(), version }), revise),
   react: action(byId.extend({ symbol: z.string().max(4), active: z.boolean() }), react),
-  unread: action(z.strictObject({}), unread),
-  activity: action(z.strictObject({}), activity),
+  unread: action(empty, unread),
+  activity: action(empty, activity),
   acknowledge: action(z.strictObject({ post: z.uuid(), through: z.int() }), acknowledge),
   posts: action(
-    z.strictObject({ space: space.shape.id, order: z.enum(["activity", "created"]).optional() }),
+    z.strictObject({ space: spaceId, order: z.enum(["activity", "created"]).optional() }),
     posts,
   ),
   publish: action(
     document.extend({
-      space: space.shape.id,
+      space: spaceId,
       post: z.uuid().optional(),
       operation: z.uuid(),
       replyTo: z.uuid().optional(),
@@ -195,37 +187,34 @@ const actions = {
   readPost: action(reading, readPost),
   citations: action(byId.extend({ before: z.int().positive().optional() }), citations),
   overview: action(space, overview),
-  editSpace: action(
-    space.extend({ name: spaceName, description, version: z.int().positive() }),
-    editSpace,
-  ),
+  editSpace: action(space.extend({ name: spaceName, description, version }), editSpace),
   archive: action(space.extend({ archive: z.boolean(), name: spaceName.optional() }), archive),
   manager: action(space.extend({ member: z.uuid(), appoint: z.boolean() }), manager),
   membership: action(space.extend({ member: z.uuid(), add: z.boolean() }), membership),
   leave: action(space.extend({ confirm: z.boolean() }), leave),
   dispose: action(space.extend({ blind: z.boolean(), confirm: z.boolean() }), dispose),
-  follow: action(z.strictObject({ id: z.uuid(), following: z.boolean() }), follow),
+  follow: action(byId.extend({ following: z.boolean() }), follow),
   createSpace: action(
     z.strictObject({ name: spaceName, description, private: z.boolean() }),
     createSpace,
   ),
   startChange: action(z.strictObject({ email }), startChange),
   changeEmail: action(z.strictObject({ oldCode: pin, newCode: pin }), changeEmail),
-  roster: action(z.strictObject({}), roster),
+  roster: action(empty, roster),
   correctName: action(byId.extend({ realName: z.string().trim().min(1).max(64) }), correctName),
   setOrgAdmin: action(byId.extend({ orgAdmin: z.boolean() }), setOrgAdmin),
   deactivate: action(byId, deactivate),
   reactivate: action(byId, reactivate),
   forceSignOut: action(byId, forceSignOut),
   startRecovery: action(byId.extend({ email, confirmed: z.boolean() }), startRecovery),
-  finishRecovery: action(byId.extend({ code: z.string().regex(/^\d{6}$/) }), finishRecovery),
+  finishRecovery: action(byId.extend({ code: pin }), finishRecovery),
   directory: action(
     z.strictObject({ member: z.uuid().optional(), query: z.string().max(128).optional() }),
     directory,
   ),
   editProfile: action(
     z.strictObject({
-      profileVersion: z.int().positive(),
+      profileVersion: version,
       displayName: z.string().trim().max(64),
       bio: z.string().trim().max(280),
       contacts: z.string().trim().max(512),
@@ -243,12 +232,11 @@ const actions = {
     }),
     invite,
   ),
-  invitations: action(z.strictObject({}), invitations),
-  revoke: action(z.strictObject({ id: z.uuid() }), (env, token, { id }) => revoke(env, token, id)),
+  invitations: action(empty, invitations),
+  revoke: action(byId, (env, token, { id }) => revoke(env, token, id)),
   requestCode: action(challenge, (env, _token, input) => requestCode(env, input)),
-  verifyCode: action(
-    challenge.extend({ code: z.string().regex(/^\d{6}$/) }),
-    async (env, _token, input) => verified(env, await verifyCode(env, input)),
+  verifyCode: action(challenge.extend({ code: pin }), async (env, _token, input) =>
+    verified(env, await verifyCode(env, input)),
   ),
   join: action(
     z.strictObject({
@@ -378,6 +366,12 @@ export async function endpoint(
     const op = actions[name as keyof Calls];
     const input = op.schema.safeParse(await json(request));
     requireThat(input.success, "请检查填写的内容后重试。", 400);
+    if (name === "unread") {
+      const state = await unreadWithRevision(env, token);
+      headers.set("X-HQ-Unread", String(state.count));
+      headers.set("X-HQ-Rev", String(state.revision));
+      return Response.json(state.count, { headers });
+    }
     // Run live scope & unread verification concurrently with navigation reads
     // so SPA transitions stay revocation-safe in a single HTTP POST.
     const checkScope = !!clientScope && !!token && NAV_READS.has(name);

@@ -7,7 +7,7 @@ import { invite, revoke } from "../../src/invitations.ts";
 import { createSpace } from "../../src/spaces.ts";
 import { google, png } from "../provider.ts";
 import { bootstrap, codeFor, colleague } from "../site.ts";
-import { session, visit } from "./browser.ts";
+import { open, session, visit } from "./browser.ts";
 
 // #98 and ADR 0016: the familiar display name leads all the way through admission.
 test("the same colleague is recognizable from the Space picker through confirmation", async (t) => {
@@ -97,9 +97,7 @@ test("a pending sign-in request keeps its submitted address", async (t) => {
 
 // #107: remote edits are visible on a clean form and cannot overwrite work in progress.
 test("personal profile follows other devices until this Member starts editing", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const me = await bootstrap(env, messages);
-  await session(page, env.ORIGIN, me);
+  const { page, env, me } = await open(t);
   await page.clock.install();
   await page.goto(`${env.ORIGIN}/me`);
   const bio = page.getByLabel("简介");
@@ -125,8 +123,7 @@ test("personal profile follows other devices until this Member starts editing", 
 
 // #107: a failed sign-out belongs with login controls, not the profile editor.
 test("an offline sign-out explains the failure next to the sign-out actions", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { page, env } = await open(t, true);
   await page.goto(`${env.ORIGIN}/me`);
   const leave = page.getByRole("button", { name: "退出当前登录" });
   await leave.waitFor();
@@ -142,8 +139,7 @@ test("an offline sign-out explains the failure next to the sign-out actions", as
 
 // #104: the keyboard follows email replacement and returns to the initiating control.
 test("changing email keeps keyboard focus in the current step", async (t) => {
-  const { page, env, messages } = await visit(t);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { page, env } = await open(t);
   await page.goto(`${env.ORIGIN}/me`);
   const start = page.getByRole("button", { name: "更换邮箱", exact: true });
   await start.press("Enter");
@@ -160,8 +156,7 @@ test("changing email keeps keyboard focus in the current step", async (t) => {
 
 // #107: a cancelled attempt cannot present its failure as a new address's error.
 test("cancelling an email change discards its previous warning", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { page, env } = await open(t, true);
   await page.goto(`${env.ORIGIN}/me`);
   const start = page.getByRole("button", { name: "更换邮箱", exact: true });
   const recipient = page.getByLabel("新邮箱", { exact: true });
@@ -178,10 +173,8 @@ test("cancelling an email change discards its previous warning", async (t) => {
 
 // #107: a completed rebind on another device makes this verification form stale.
 test("email verification fields close after a rebind on another device", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const me = await bootstrap(env, messages);
+  const { page, env, messages, me } = await open(t);
   const address = "updated@example.org";
-  await session(page, env.ORIGIN, me);
   await page.clock.install();
   await page.goto(`${env.ORIGIN}/me`);
   await page.getByRole("button", { name: "更换邮箱" }).click();
@@ -209,9 +202,8 @@ async function holdAvatar(page: Page) {
 
 // #107: completion of an earlier photo upload cannot restore an obsolete display name.
 test("a slow avatar upload preserves a later profile save", async (t) => {
-  const { page, env, messages } = await visit(t);
+  const { page, env } = await open(t);
   google(t);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
   const release = await holdAvatar(page);
   await page.goto(`${env.ORIGIN}/me`);
   const avatar = page.getByRole("button", { name: "更换头像" });
@@ -235,9 +227,8 @@ test("a slow avatar upload preserves a later profile save", async (t) => {
 
 // #107: show pending work and preserve the previous avatar on replacement failure.
 test("a failed avatar replacement retains the previous visible photo", async (t) => {
-  const { page, env, messages } = await visit(t, true);
+  const { page, env } = await open(t, true);
   google(t);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
   await page.goto(`${env.ORIGIN}/me`);
   const release = await holdAvatar(page);
   const input = page.getByLabel("上传头像");
@@ -297,8 +288,7 @@ test("an invitee can check the link again if joining is refused", async (t) => {
 
 // #107: match each code to the address that actually received it.
 test("a pending address change names both recipients beside their codes", async (t) => {
-  const { page, env, messages } = await visit(t);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { page, env } = await open(t);
   const address = "production.coordination.picture.editor@example.org";
   const release = Promise.withResolvers<void>();
   await page.route("**/api/startChange", async (route) => {
@@ -408,11 +398,9 @@ test("a Member can recover an empty search in the Space picker", async (t) => {
 
 // #107: organizers use the same two names when reviewing who issued a link.
 test("an invitation record distinguishes the issuer by display and real name", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const lead = await bootstrap(env, messages);
+  const { page, env, me: lead } = await open(t);
   await editProfile(env, lead, { profileVersion: 1, displayName: "青果", bio: "", contacts: "" });
   await invite(env, lead);
-  await session(page, env.ORIGIN, lead);
   await page.goto(`${env.ORIGIN}/admin`);
   const issuer = page.getByText(/签发$/);
   await issuer.waitFor();
@@ -421,8 +409,7 @@ test("an invitation record distinguishes the issuer by display and real name", a
 
 // #104: revealing the address field on a phone must also reveal its next action.
 test("opening email settings on a phone keeps the next step within reach", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { page, env } = await open(t, true);
   await page.goto(`${env.ORIGIN}/me`);
   await page.getByRole("button", { name: "更换邮箱" }).tap();
   const send = page.getByRole("button", { name: "获取验证码" });

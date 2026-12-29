@@ -1,17 +1,180 @@
-import { useContext, useState } from "react";
-import type { Block } from "../content.ts";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import type { Block, Reference } from "../content.ts";
 import type { Asset } from "../handles.ts";
+import type { Calls } from "../http.ts";
 import { reference } from "../projections.ts";
 import type { Entry } from "../records.ts";
-import type { useAttachments } from "./Attachments.tsx";
+import type { AttachmentState } from "./Attachments.tsx";
+import { call, HttpError, NetworkError, useLoad } from "./api.ts";
 import { Blocks, DraftLabels, ReadContext } from "./Blocks.tsx";
-import { Dialog, ErrorText } from "./Controls.tsx";
-import { type useDraft, useReturnToWriting } from "./draft.ts";
+import { Dialog, DialogFooter, ErrorText } from "./Controls.tsx";
+import { type DraftState, pointer, type ResolvedLinks, useReturnToWriting } from "./draft.ts";
 import { copyText, tokens } from "./editor.ts";
+import { Glyph } from "./media.tsx";
 import { Avatar, historicalName } from "./Profiles.tsx";
-import type { ResolvedLinks } from "./References.tsx";
-import { CurrentMember, type Summary } from "./ui.tsx";
+import { CurrentMember, Icon, type Summary, VisibleSpaces } from "./ui.tsx";
 import "./reading.css";
+
+export function Browse({
+  current,
+  choose,
+  close,
+}: {
+  current: string;
+  choose: (b: Reference) => void;
+  close: () => void;
+}) {
+  const spaces = useContext(VisibleSpaces);
+  const [space, change] = useState(current);
+  const [parent, open] = useState<string>();
+  const list = useLoad("drive", { space, parent });
+  return (
+    <Dialog title="插入网盘链接" close={close}>
+      <div className="stack">
+        <label>
+          所在空间
+          <select
+            value={space}
+            onChange={(e) => {
+              change(e.target.value);
+              open(undefined);
+            }}
+          >
+            {spaces.map((room) => (
+              <option key={room.id} value={room.id}>
+                {room.name}
+                {room.private ? "（私密）" : ""}
+                {room.archived ? "（已归档）" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="row wrap">
+          <button className="link" type="button" onClick={() => open(undefined)}>
+            网盘首页
+          </button>
+          {list.data?.path.map((p) => (
+            <button type="button" key={p.id} onClick={() => open(p.id)}>
+              {p.name}
+            </button>
+          ))}
+        </div>
+        <ErrorText message={list.error} retry={list.reload} />
+        <div className="picker">
+          {list.data?.items.map((item) => (
+            <div className="row list-row" key={item.id}>
+              <Glyph folder={item.kind === "folder"} image={item.mime?.startsWith("image/")} />
+              {item.kind === "folder" ? (
+                <button className="grow" type="button" onClick={() => open(item.id)}>
+                  {item.name}
+                </button>
+              ) : (
+                <span className="grow">{item.name}</span>
+              )}
+              <button
+                type="button"
+                className="link compact"
+                aria-label={`插入${item.name}`}
+                onClick={() => choose(pointer(item))}
+              >
+                插入
+              </button>
+            </div>
+          ))}
+          {list.data && !list.data.items.length && (
+            <p className="muted">这里没有文件，请换个位置。</p>
+          )}
+        </div>
+        <button type="button" className="end" onClick={close}>
+          取消
+        </button>
+      </div>
+    </Dialog>
+  );
+}
+
+export function useDriveLinks(ids: string[]) {
+  const key = JSON.stringify(ids);
+  const [loaded, show] = useState<{ key: string; items: ResolvedLinks }>();
+  const [error, fail] = useState("");
+  const revision = useRef(0);
+  const verified = useRef<ResolvedLinks | undefined>(undefined);
+  // Copying and foreground refreshes can race. Only the latest read can disclose a name.
+  const resolve = useCallback(
+    async (destination?: Calls["links"]["input"]["destination"]) => {
+      const current = ++revision.current;
+      verified.current = {};
+      const targets: string[] = JSON.parse(key);
+      try {
+        const items =
+          targets.length || destination ? await call("links", { ids: targets, destination }) : {};
+        if (current !== revision.current) return destination ? verified.current : undefined;
+        verified.current = items;
+        show({ key, items });
+        fail("");
+        return items;
+      } catch (e) {
+        if (destination && e instanceof HttpError && e.status === 404) throw e;
+        if (current !== revision.current) return;
+        show({ key, items: {} });
+        fail((e as Error).message);
+        if (e instanceof NetworkError || (e instanceof HttpError && e.status >= 500)) return {};
+      }
+    },
+    [key],
+  );
+  const refresh = useCallback(() => resolve(), [resolve]);
+  const active = ids.length > 0;
+  useEffect(() => {
+    void refresh();
+    if (active) window.addEventListener("hq-refresh", refresh);
+    return () => {
+      revision.current++;
+      verified.current = undefined;
+      window.removeEventListener("hq-refresh", refresh);
+    };
+  }, [active, refresh]);
+  return { items: loaded?.key === key ? loaded.items : undefined, error, refresh, resolve };
+}
+
+export function Link({
+  part,
+  current,
+  items,
+  remove,
+}: {
+  part: Reference;
+  current: string;
+  items?: ResolvedLinks;
+  remove?: () => void;
+}) {
+  const resolved = items?.[part.data.target];
+  const space = useContext(VisibleSpaces).find((row) => row.id === resolved?.space);
+  const item = space && resolved;
+  const source = space && space.id !== current ? space : undefined;
+  return (
+    <span className="chip row">
+      {item && <Glyph folder={item.kind === "folder"} image={item.mime?.startsWith("image/")} />}
+      <span>
+        <span>{item?.name ?? (items ? "此内容不可用" : "正在读取")}</span>
+        {source && (
+          <small>
+            {source.name} · {source.private ? "仅该空间成员可见" : "全员可见"}
+          </small>
+        )}
+      </span>
+      {remove && (
+        <button
+          aria-label={`移除链接${item?.name ?? ""}${source ? `，来自${source.name}` : ""}`}
+          type="button"
+          onClick={remove}
+        >
+          移除
+        </button>
+      )}
+    </span>
+  );
+}
 
 export function Arrange({
   draft,
@@ -19,8 +182,8 @@ export function Arrange({
   links,
   close,
 }: {
-  draft: ReturnType<typeof useDraft>;
-  picture: ReturnType<typeof useAttachments>["picture"];
+  draft: DraftState;
+  picture: AttachmentState["picture"];
   links?: ResolvedLinks;
   close: () => void;
 }) {
@@ -66,22 +229,12 @@ export function Arrange({
                         requestAnimationFrame(() => item?.scrollIntoView({ block: "nearest" }));
                       }}
                     >
-                      <svg
-                        aria-hidden="true"
-                        width="18"
-                        height="18"
-                        viewBox="0 0 18 18"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path
-                          d="M9 15V3M3 9l6-6 6 6"
-                          transform={step > 0 ? "rotate(180 9 9)" : undefined}
-                        />
-                      </svg>
+                      <Icon
+                        d="M9 15V3M3 9l6-6 6 6"
+                        size={18}
+                        round
+                        transform={step > 0 ? "rotate(180 9 9)" : undefined}
+                      />
                     </button>
                   );
                 })}
@@ -89,27 +242,20 @@ export function Arrange({
             );
           })}
         </ol>
-        <div className="row">
-          <button type="button" className="end" onClick={close}>
-            取消
-          </button>
-          <button
-            type="button"
-            className="primary"
-            onClick={() => {
-              draft.reorder(items.map((item) => item.id));
-              close();
-            }}
-          >
-            完成
-          </button>
-        </div>
+        <DialogFooter
+          close={close}
+          submit="完成"
+          onConfirm={() => {
+            draft.reorder(items.map((item) => item.id));
+            close();
+          }}
+        />
       </div>
     </Dialog>
   );
 }
 
-function collectPreviewState(draft: ReturnType<typeof useDraft>) {
+function collectPreviewState(draft: DraftState) {
   const labels = new Map<string, string>();
   for (const view of draft.views.current.values())
     for (const { item, label } of tokens(view))
@@ -158,9 +304,9 @@ export function DraftPreview({
   edit,
   replyTo,
 }: {
-  draft: ReturnType<typeof useDraft>;
+  draft: DraftState;
   disabled: boolean;
-  picture: ReturnType<typeof useAttachments>["picture"];
+  picture: AttachmentState["picture"];
   space: Summary;
   links?: ResolvedLinks;
   post?: string;
@@ -197,7 +343,7 @@ export function DraftPreview({
   const sequence = edit ? `#${edit.seq}` : !post ? "#1" : "预览";
   const replyTarget = replyTo?.id ?? edit?.replyTo;
   return (
-    <Dialog title="预览" dismissOnOutside close={close}>
+    <Dialog title="预览" hideTitle dismissOnOutside close={close}>
       <div className="draft-reading">
         <div className="draft-preview-bar row wrap">
           <span className="draft-preview-title">

@@ -1,13 +1,6 @@
 import type { Env } from "../cloudflare.config.ts";
 import { invitationState, retryTime } from "./admission.ts";
-import {
-  actorStmt,
-  parseRows,
-  readBatch,
-  requireActor,
-  requireThat,
-  transact,
-} from "./database.ts";
+import { parseRows, readConsistent, requireActor, requireThat, transact } from "./database.ts";
 import type { Invitation } from "./records.ts";
 import { adminTx } from "./scope.ts";
 import { opaque } from "./secrets.ts";
@@ -89,16 +82,17 @@ export async function revoke(env: Env, token: string, id: string) {
 }
 
 export async function invitations(env: Env, token: string) {
-  const { now, results } = await readBatch(env, (db, t) => [
-    actorStmt(db, token, t),
-    db.prepare("SELECT data FROM current WHERE kind='invitation' ORDER BY since DESC"),
-  ]);
-  requireThat(requireActor(results[0] as D1Result<{ data: string }>).orgAdmin);
-  const rows = parseRows<Invitation>(results[1] as D1Result<{ data: string }>);
-  return rows.map((row) => ({
-    ...row,
-    state: invitationState(row, now),
-  }));
+  return readConsistent(env, async (r) => {
+    const [actorRes, listRes] = await r.batch([
+      r.actor(token),
+      r.listStmt("invitation", "1 ORDER BY since DESC"),
+    ]);
+    requireThat(requireActor(actorRes).orgAdmin);
+    return parseRows<Invitation>(listRes).map((row) => ({
+      ...row,
+      state: invitationState(row, r.now),
+    }));
+  });
 }
 
 export async function sendInvitations(env: Env, time: number) {

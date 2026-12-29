@@ -65,7 +65,7 @@
   min-height: 42px;
   padding-block: 6px;
 }
-.drive-item .time {
+.drive-item :is(.time, .more, .copy-result) {
   flex: none;
 }
 .drive-name .glyph {
@@ -80,14 +80,12 @@
 .drive-item .more {
   width: 36px;
   padding: 0;
-  flex: none;
 }
 .drive-item .popover .link {
   color: var(--text);
 }
 .drive-item .copy-result {
   font-size: 13px;
-  flex: none;
 }
 .drive-grid .drive-item {
   background: var(--surface-object);
@@ -121,8 +119,7 @@
 .drive-grid .drive-folder + .drive-file {
   grid-column-start: 1;
 }
-.drive-grid .drive-file .drive-name,
-.drive-grid .drive-file .more {
+.drive-grid .drive-file :is(.drive-name, .more) {
   grid-area: 1 / 1;
 }
 .drive-grid .drive-file .more {
@@ -160,6 +157,50 @@
 .drive-name .tile .glyph {
   width: 30px;
   height: 30px;
+}
+.drive .skeleton.rows div {
+  min-height: 56px;
+}
+.drive .skeleton.rows i {
+  display: none;
+}
+.drive:has(> .drive-grid) .skeleton.rows {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(180px, 100%), 1fr));
+  gap: 16px;
+  @container (max-width: 560px) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  & div {
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    gap: 16px;
+    padding-bottom: 16px;
+  }
+  & p {
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    height: auto;
+  }
+  & i {
+    display: block;
+    margin-left: 10px;
+  }
+}
+.uploading {
+  flex-basis: 100%;
+  padding: 10px 12px;
+  border-radius: 3px;
+  background: var(--subtle);
+  font-size: 13px;
+  gap: 6px;
+}
+.uploading .error {
+  margin-top: 8px;
+}
+.uploading input {
+  max-width: 100%;
 }
 @media (hover: hover) and (pointer: fine) {
   .drive-grid button.drive-name:enabled:hover {
@@ -214,18 +255,4 @@
   .drive-grid .drive-folder {
     grid-column: 1 / -1;
   }
-}
-.uploading {
-  flex-basis: 100%;
-  padding: 10px 12px;
-  border-radius: 3px;
-  background: var(--subtle);
-  font-size: 13px;
-  gap: 6px;
-}
-.uploading .error {
-  margin-top: 8px;
-}
-.uploading input {
-  max-width: 100%;
 }

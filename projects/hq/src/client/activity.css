@@ -1,0 +1,82 @@
+.feed {
+  gap: 24px;
+}
+.feed h3 {
+  padding-bottom: 12px;
+}
+.post-activity.list-row {
+  padding-block: 6px 10px;
+}
+.post-activity a {
+  display: grid;
+  color: var(--text);
+  text-decoration: none;
+  align-content: center;
+  gap: 5px;
+  padding-block: 10px;
+}
+.post-activity .row {
+  align-items: baseline;
+  gap: 16px;
+}
+.post-activity .signal {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 10px;
+  line-height: 1.75;
+  color: var(--secondary);
+  font-size: 15px;
+  text-wrap: pretty;
+}
+.signal-body .post-author {
+  vertical-align: -4px;
+}
+.activity-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+.signal strong {
+  color: var(--text);
+  font-weight: 550;
+}
+.post-activity > small {
+  display: block;
+  margin-top: 8px;
+}
+.read-action {
+  text-align: right;
+  max-width: 45%;
+}
+.read-action .error {
+  text-align: left;
+}
+.post-activity button {
+  flex: none;
+  font-size: 13px;
+  padding-inline: 4px;
+  margin-inline-end: -4px;
+}
+.notice {
+  color: var(--text);
+  text-decoration: none;
+  padding-block: 14px;
+  gap: 16px;
+}
+.notice small {
+  display: block;
+  margin-top: 4px;
+}
+.notice .link {
+  font-size: 13px;
+}
+@container (max-width: 560px) {
+  .feed {
+    gap: 16px;
+  }
+  .post-activity .signal {
+    font-size: 14px;
+    gap: 8px;
+  }
+}

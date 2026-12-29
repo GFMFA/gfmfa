@@ -1,7 +1,7 @@
 import { useEffectEvent, useLayoutEffect, useState } from "react";
 import type { Calls } from "../http.ts";
 import { call, useLoad, useTask } from "./api.ts";
-import { Confirm, Dialog, ErrorText, Loading } from "./Controls.tsx";
+import { Confirm, ErrorText, FormDialog, Loading } from "./Controls.tsx";
 import Conversion from "./Conversion.tsx";
 import { memberLabel, type Person, Picker } from "./Picker.tsx";
 import { Identity } from "./Profiles.tsx";
@@ -215,37 +215,29 @@ function Lifecycle({ room, reload }: { room: Overview; reload: () => void }) {
         </Confirm>
       )}
       {dialog === "取消归档" && (
-        <Dialog title="取消归档" close={close}>
-          <form
-            className="stack"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const name = String(new FormData(event.currentTarget).get("name") ?? room.name);
-              task.run(async () => {
-                await call("archive", { id, archive: false, name });
-                close();
-                reload();
-              });
-            }}
-          >
-            {room.private && <strong className="decision-subject">{room.name}</strong>}
-            {!room.private && (
-              <label>
-                空间名称
-                <input name="name" defaultValue={room.name} required maxLength={56} />
-              </label>
-            )}
-            <ErrorText message={task.error} />
-            <div className="row">
-              <button className="end" type="button" onClick={close}>
-                取消
-              </button>
-              <button type="submit" disabled={task.busy} className="primary">
-                确认取消归档
-              </button>
-            </div>
-          </form>
-        </Dialog>
+        <FormDialog
+          title="取消归档"
+          submit="确认取消归档"
+          busy={task.busy}
+          error={task.error}
+          close={close}
+          onSubmit={(_, data) => {
+            const name = String(data.get("name") ?? room.name);
+            task.run(async () => {
+              await call("archive", { id, archive: false, name });
+              close();
+              reload();
+            });
+          }}
+        >
+          {room.private && <strong className="decision-subject">{room.name}</strong>}
+          {!room.private && (
+            <label>
+              空间名称
+              <input name="name" defaultValue={room.name} required maxLength={56} />
+            </label>
+          )}
+        </FormDialog>
       )}
       {dialog === "永久删除空间" && (
         <Confirm

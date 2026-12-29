@@ -1,11 +1,6 @@
 .organization h2 {
   font-size: 25px;
 }
-@media (max-width: 767px) {
-  .organization h2 {
-    font-size: 21px;
-  }
-}
 :is(.organization, .space-management) a {
   font-size: 14px;
   text-decoration: none;
@@ -22,7 +17,8 @@
   white-space: nowrap;
 }
 .organization .list-row,
-.participants .list-row {
+.participants .list-row,
+.space-trash .list-row {
   padding-block: 14px;
 }
 .organization :is(.list-row, .empty) {
@@ -33,7 +29,8 @@
   margin-left: 6px;
   font-variant-numeric: tabular-nums;
 }
-.organization h3 {
+.organization h3,
+.participants > .row:where(:first-child) {
   margin-bottom: 10px;
 }
 .member-name {
@@ -48,9 +45,21 @@
 }
 .member-name > :is(small, span:not(.cap)),
 .invitation-meta small,
-.invitation-info p {
+.invitation-info p,
+.space-storage p.muted,
+.trash-context,
+.invitation-actions button,
+.participant-actions button,
+.trash-actions button {
   font-size: 13px;
+}
+.member-name > :is(small, span:not(.cap)),
+.invitation-meta small {
   color: var(--muted);
+}
+.invitation-info,
+.trash-details {
+  min-width: 0;
 }
 .invitation-info p {
   color: var(--secondary);
@@ -61,7 +70,8 @@
 .roster .list-row .link {
   flex: none;
 }
-.member-actions {
+.member-actions,
+.active-invites {
   margin-top: 12px;
 }
 .action-set {
@@ -69,21 +79,14 @@
   flex-wrap: wrap;
   gap: 8px 10px;
 }
-.action-set button,
-.space-actions button,
-.organization button.destructive {
-  font-size: 13px;
-  color: var(--secondary);
-  border-color: var(--edge);
-  padding-inline: 12px;
-}
 .action-set .destructive,
 .space-actions .destructive,
 .organization button.destructive {
-  color: light-dark(#a11f2d, #ff9ea8);
+  color: var(--danger);
 }
-.action-set .destructive {
-  margin-left: auto;
+.action-set .destructive,
+.trash-actions {
+  margin-inline-start: auto;
 }
 .correct-name {
   align-items: end;
@@ -127,17 +130,18 @@
   flex: 1;
   max-width: 11rem;
 }
-.active-invites {
-  margin-top: 12px;
-}
-.invitation-row {
+.invitation-row,
+.participant {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px 18px;
   align-items: center;
 }
-.invitation-info {
-  min-width: 0;
+.participant {
+  gap: 8px 20px;
+}
+.participant:first-of-type {
+  border-top: 0;
 }
 .invitation-meta {
   align-items: baseline;
@@ -147,14 +151,12 @@
 .invitation-actions {
   gap: 8px;
 }
-.invitation-actions button,
-.participant-actions button {
-  font-size: 13px;
-}
-.invitation-actions button:where(:first-child) {
+.invitation-actions button:where(:first-child),
+.participant-actions button:where(:first-child) {
   color: var(--link);
 }
-.invitation-actions button:where(:last-child) {
+.invitation-actions button:where(:last-child),
+.trash-context {
   color: var(--secondary);
 }
 .invitation-copy {
@@ -208,11 +210,7 @@
 .space-storage {
   margin-top: -8px;
 }
-.space-storage p.muted {
-  font-size: 13px;
-}
 .space-trash .list-row {
-  padding-block: 14px;
   gap: 10px 16px;
 }
 .trash-item {
@@ -231,33 +229,22 @@
 .trash-details {
   display: grid;
   gap: 3px;
-  min-width: 0;
 }
 .trash-details strong {
   font-size: 15px;
   font-weight: 550;
 }
-.trash-context {
-  font-size: 13px;
-  color: var(--secondary);
-}
 .trash-expiry,
 .trash-restriction {
   display: block;
 }
-.trash-actions {
+.trash-actions,
+.participant-actions {
   gap: 6px;
-  margin-inline-start: auto;
-}
-.trash-actions button {
-  font-size: 13px;
 }
 .participants {
   border-top: 1px solid var(--rule);
   padding-block-start: 16px;
-}
-.participants > .row:where(:first-child) {
-  margin-bottom: 10px;
 }
 .participants .handover {
   margin-bottom: 14px;
@@ -267,21 +254,6 @@
   line-height: 1.78;
   background: var(--subtle);
   text-wrap: pretty;
-}
-.participant {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px 20px;
-  align-items: center;
-}
-.participant:first-of-type {
-  border-top: 0;
-}
-.participant-actions {
-  gap: 6px;
-}
-.participant-actions button:where(:first-child) {
-  color: var(--link);
 }
 .space-actions {
   margin-top: 4px;
@@ -356,6 +328,11 @@
     padding-bottom: 8px;
   }
 }
+@media (max-width: 767px) {
+  .organization h2 {
+    font-size: 21px;
+  }
+}
 @media (max-width: 767px), (pointer: coarse) {
   :is(.organization, .space-management) a {
     font-size: 13px;
@@ -376,12 +353,12 @@
   }
 }
 @media (max-width: 350px) {
-  .orphan-facts code {
+  .orphan-facts code,
+  .orphan-facts p {
     font-size: 12px;
   }
   .orphan-facts p {
     gap: 3px 6px;
-    font-size: 12px;
   }
   .convert-roster .choice.grow {
     flex-basis: 100%;

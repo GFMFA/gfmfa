@@ -1,11 +1,39 @@
+.foyer {
+  width: min(100%, 432px);
+}
+.admission {
+  display: grid;
+  gap: 20px;
+  padding: 28px;
+  font-size: 13px;
+  border-top: 2px solid var(--accent);
+}
 form.admission {
   gap: 18px;
   font-size: 14px;
 }
-.admission :is(label, input) {
+.admission header {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--rule);
+}
+.admission h1 {
+  font-size: 18px;
+}
+.admission .primary {
+  min-height: 42px;
   font-size: 14px;
 }
-.admission .code-destination {
+.admission input {
+  background: var(--subtle);
+}
+.admission :is(label, input),
+.identity-head a,
+.appearance .choice,
+.profile-notes summary {
+  font-size: 14px;
+}
+.admission .code-destination,
+.profile-settings output {
   color: var(--secondary);
   font-size: 13px;
 }
@@ -26,12 +54,11 @@ form.admission {
   width: fit-content;
   align-content: center;
 }
-.admission :is(.muted, p) {
+.admission :is(.muted, p),
+.change-email p {
   text-wrap: balance;
 }
-.admission .muted {
-  font-size: 13px;
-}
+.admission .muted,
 .code-actions button {
   font-size: 13px;
 }
@@ -44,12 +71,10 @@ form.admission {
   letter-spacing: 0.24em;
   font-variant-numeric: tabular-nums;
 }
-
 .my-posts > h2 {
   margin: 12px 0 8px;
 }
 .identity-head a {
-  font-size: 14px;
   text-decoration: none;
 }
 .identity-head output {
@@ -101,11 +126,9 @@ form.admission {
   text-wrap: pretty;
   max-width: 66ch;
 }
-.picker .person-bio,
-:is(.roster, .participant) .person-bio {
+:is(.picker, .roster, .participant) .person-bio {
   font-size: 13px;
 }
-
 .profile-settings > :not(.identity-head) {
   max-width: 39rem;
 }
@@ -145,10 +168,6 @@ form.admission {
   font-weight: 400;
   font-size: 15px;
 }
-.profile-settings output {
-  font-size: 13px;
-  color: var(--secondary);
-}
 .appearance,
 .logins,
 .profile-notes {
@@ -166,9 +185,6 @@ form.admission {
   font-size: 15px;
   line-height: 32px;
 }
-.appearance .choice {
-  font-size: 14px;
-}
 .profile-settings .logins {
   padding-top: 16px;
   gap: 12px;
@@ -179,10 +195,10 @@ form.admission {
 .change-email {
   scroll-margin-block: 24px;
 }
-.change-email p {
+.change-email p,
+.profile-notes p {
   line-height: 1.75;
   color: var(--secondary);
-  text-wrap: balance;
 }
 .change-email label span {
   display: block;
@@ -190,22 +206,13 @@ form.admission {
   font-weight: 400;
   color: var(--secondary);
 }
-.sign-outs button {
-  font-size: 13px;
-  color: var(--secondary);
-  border-color: var(--edge);
-  padding-inline: 12px;
-}
 .profile-notes {
   padding-top: 14px;
 }
 .profile-notes summary {
   align-content: center;
-  font-size: 14px;
 }
 .profile-notes p {
-  color: var(--secondary);
-  line-height: 1.75;
   margin-top: 8px;
   text-wrap: pretty;
 }
@@ -215,19 +222,28 @@ form.admission {
     text-underline-offset: 4px;
   }
 }
+@media (max-width: 767px) {
+  .foyer {
+    max-width: 390px;
+  }
+  .admission {
+    padding: 20px;
+  }
+}
 @media (max-width: 767px), (pointer: coarse) {
   .admission input,
   .profile-settings form :is(input, textarea) {
     font-size: 16px;
   }
-  .appearance legend {
-    line-height: 44px;
-  }
+  .admission .primary,
   .appearance .choice,
   :where(.admission) .error a,
   .identity-head a {
     min-height: 44px;
     align-content: center;
+  }
+  .appearance legend {
+    line-height: 44px;
   }
 }
 @media (max-width: 360px) {

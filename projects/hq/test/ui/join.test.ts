@@ -6,7 +6,7 @@ import { publish } from "../../src/posts.ts";
 import { opening } from "../post-data.ts";
 import { app } from "../provider.ts";
 import { bootstrap, codeFor } from "../site.ts";
-import { capture, session, visit } from "./browser.ts";
+import { capture, open, visit } from "./browser.ts";
 
 // #103 neutral invitation foyer, #104 touch targets, #107 sign-in destination.
 test("an invited Member joins on a phone and arrives in Commons", async (t) => {
@@ -68,9 +68,7 @@ test("desktop sign-in keeps focus and supports changing the address after an err
 
 // #102: membership management stays separate from the directory.
 test("an Org Admin can fold the rail and issue and revoke an invitation", async (t) => {
-  const { env, messages, page } = await visit(t);
-  const orgAdmin = await bootstrap(env, messages);
-  await session(page, env.ORIGIN, orgAdmin);
+  const { env, page } = await open(t);
   await page.goto(env.ORIGIN);
   await page.getByRole("button", { name: "收起" }).click();
   await page.getByRole("link", { name: "成员", exact: true }).click();
@@ -90,9 +88,7 @@ test("an Org Admin can fold the rail and issue and revoke an invitation", async 
 // #107. Reuse already delivered, content-addressed scripts on ordinary warm navigation.
 // https://developer.mozilla.org/en-US/docs/Web/API/PerformanceResourceTiming/transferSize
 test("ordinary repeat visits reuse unchanged JavaScript while rendering fresh content", async (t) => {
-  const { env, messages, page } = await visit(t);
-  const member = await bootstrap(env, messages);
-  await session(page, env.ORIGIN, member);
+  const { env, page, me: member } = await open(t);
   await page.goto(env.ORIGIN);
   await page.getByText(/还没有帖子/).waitFor();
   const metrics = () =>
@@ -133,9 +129,7 @@ test("ordinary repeat visits reuse unchanged JavaScript while rendering fresh co
 
 // #107 and https://playwright.dev/docs/api/class-route#route-abort
 test("retrying a missing invitation response leaves just one usable link", async (t) => {
-  const { env, messages, page } = await visit(t);
-  const issuer = await bootstrap(env, messages);
-  await session(page, env.ORIGIN, issuer);
+  const { env, page, me: issuer } = await open(t);
   await page.goto(env.ORIGIN);
   await page.getByRole("link", { name: "成员", exact: true }).click();
   await page.getByRole("link", { name: "组织管理" }).click();

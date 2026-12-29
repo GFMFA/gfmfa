@@ -52,13 +52,36 @@ export const GATE_SQL =
 export const ACTOR_SQL =
   "SELECT m.data FROM current s JOIN current m ON m.kind='member' AND m.id=s.member_ref WHERE s.kind='session' AND s.id=? AND s.expires>? AND m.active=1";
 
-export function parseRow<T>(result: D1Result<{ data: string }>): T | undefined {
-  const raw = result.results[0]?.data;
+export interface BatchReader {
+  sql(text: string, ...args: Value[]): D1PreparedStatement;
+  batch(stmts: D1PreparedStatement[], options?: { verify?: boolean }): Promise<D1Result[]>;
+}
+
+export async function batchMap<K extends string>(
+  r: BatchReader,
+  queries: Partial<Record<K, D1PreparedStatement>>,
+  verify = false,
+): Promise<Partial<Record<K, D1Result>>> {
+  const entries = Object.entries(queries).filter(
+    (entry): entry is [K, D1PreparedStatement] => !!entry[1],
+  );
+  if (!entries.length) return {};
+  const results = await r.batch(
+    entries.map(([, stmt]) => stmt),
+    { verify },
+  );
+  return Object.fromEntries(entries.map(([key], i) => [key, results[i]])) as Partial<
+    Record<K, D1Result>
+  >;
+}
+
+export function parseRow<T>(result: D1Result): T | undefined {
+  const raw = (result.results[0] as { data?: string } | undefined)?.data;
   return raw ? (JSON.parse(raw) as T) : undefined;
 }
 
-export function parseRows<T>(result: D1Result<{ data: string }>): T[] {
-  return result.results.map((row) => JSON.parse(row.data) as T);
+export function parseRows<T>(result: D1Result): T[] {
+  return (result.results as { data: string }[]).map((row) => JSON.parse(row.data) as T);
 }
 
 export function checkGate(row: GateRow | undefined, offline = false): GateRow {
@@ -66,37 +89,13 @@ export function checkGate(row: GateRow | undefined, offline = false): GateRow {
   return row;
 }
 
-export function requireActor(result: D1Result<{ data: string }>): Member {
+export function requireActor(result: D1Result): Member {
   const member = parseRow<Member>(result);
   requireThat(member?.active, "请重新登录。", 401);
   return member;
 }
 
-export function actorStmt(db: DB, token: string, now: number) {
-  return db.prepare(ACTOR_SQL).bind(token, now);
-}
-
-// Single-RTT atomic snapshot read. SQLite executes D1 batch statements in one
-// transaction, guaranteeing consistent gate, authority, and data visibility
-// without pre/post version round-trips or read retries.
-export async function readBatch(
-  env: Env,
-  statements: (db: DB, now: number) => D1PreparedStatement[],
-  offline = false,
-) {
-  const now = Date.now();
-  const stmts = statements(env.DB, now);
-  const all = await env.DB.batch([env.DB.prepare(GATE_SQL), ...stmts]);
-  const state = checkGate(all[0].results[0] as GateRow | undefined, offline);
-  return {
-    epoch: state.epoch,
-    revision: state.seq,
-    now,
-    results: all.slice(1),
-  };
-}
-
-export class ReadSession {
+export class ReadSession implements BatchReader {
   db: DB;
   now: number;
   epoch = 0;
@@ -116,7 +115,7 @@ export class ReadSession {
   }
 
   actor(token: string) {
-    return actorStmt(this.db, token, this.now);
+    return this.sql(ACTOR_SQL, token, this.now);
   }
 
   getStmt(kind: Kind, id: string) {
@@ -125,6 +124,16 @@ export class ReadSession {
 
   listStmt(kind: Kind, where = "1", ...params: Value[]) {
     return this.sql(`SELECT data FROM current WHERE kind=? AND ${where}`, kind, ...params);
+  }
+
+  inStmt(kind: Kind, ids: Iterable<string>, extra = "", ...params: Value[]) {
+    const where = extra ? `${extra} AND ` : "";
+    return this.sql(
+      `SELECT data FROM current WHERE kind=? AND ${where}id IN (SELECT value FROM json_each(?))`,
+      kind,
+      ...params,
+      JSON.stringify([...new Set(ids)]),
+    );
   }
 
   // First wave prepends gate snapshot; subsequent final wave can pass verify=true

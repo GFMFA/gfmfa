@@ -1,18 +1,24 @@
 import type { Env } from "../cloudflare.config.ts";
 import {
-  actorStmt,
   type Change,
   parseRow,
   parseRows,
   Refusal,
-  readBatch,
   readConsistent,
-  requireActor,
   requireThat,
   tagRevision,
 } from "./database.ts";
-import type { DriveItem, Member, Post, Space } from "./records.ts";
-import { access, canRead, memberTx, spaceTx, summary, writable } from "./scope.ts";
+import type { DriveItem, Member, Post } from "./records.ts";
+import {
+  access,
+  memberTx,
+  readAccess,
+  readableSpaces,
+  readSpace,
+  spaceTx,
+  summary,
+  writable,
+} from "./scope.ts";
 import { opaque } from "./secrets.ts";
 
 export interface FolderInput {
@@ -142,46 +148,41 @@ const CHILDREN_SQL = `SELECT data FROM current WHERE kind='item'
   ORDER BY sub_kind DESC, item_name, id`;
 
 export async function drive(env: Env, token: string, input: Path & { item?: string }) {
-  const itemId = input.item;
-  if (!itemId) {
-    const { results, revision } = await readBatch(env, (db, now) => [
-      actorStmt(db, token, now),
-      db.prepare("SELECT data FROM current WHERE kind='space' AND id=?").bind(input.space),
-      ...(input.parent ? [db.prepare(ANCESTORS_SQL).bind(input.parent)] : []),
-      db.prepare(CHILDREN_SQL).bind(input.space, input.parent ?? ""),
-    ]);
-    const me = requireActor(results[0] as D1Result<{ data: string }>);
-    const space = parseRow<Space>(results[1] as D1Result<{ data: string }>);
-    requireThat(space && canRead(space, me));
-    const path = input.parent
-      ? buildPath(results[2].results as { data: string }[], input.space, input.parent)
-      : [];
-    const items = parseRows<DriveItem>(results[input.parent ? 3 : 2] as D1Result<{ data: string }>);
-    return tagRevision({ path, items }, revision);
-  }
   return readConsistent(env, async (r) => {
-    const [actorRes, spaceRes, itemRes] = await r.batch([
-      r.actor(token),
-      r.getStmt("space", input.space),
-      r.getStmt("item", itemId),
-    ]);
-    const me = requireActor(actorRes as D1Result<{ data: string }>);
-    const space = parseRow<Space>(spaceRes as D1Result<{ data: string }>);
-    requireThat(space && canRead(space, me));
-    const item = parseRow<DriveItem>(itemRes as D1Result<{ data: string }>);
-    requireThat(item && item.kind === "file" && item.space === input.space && !item.removed);
-    const parent = item.parent;
-    const wave2 = await r.batch(
-      [
+    const itemId = input.item;
+    let parent = input.parent;
+    let listing: D1Result[];
+    if (!itemId) {
+      const wave = await r.batch([
+        r.actor(token),
+        r.getStmt("space", input.space),
         ...(parent ? [r.sql(ANCESTORS_SQL, parent)] : []),
         r.sql(CHILDREN_SQL, input.space, parent ?? ""),
-      ],
-      { verify: true },
-    );
+      ]);
+      readSpace(wave[0], wave[1]);
+      listing = wave.slice(2);
+    } else {
+      const [actorRes, spaceRes, itemRes] = await r.batch([
+        r.actor(token),
+        r.getStmt("space", input.space),
+        r.getStmt("item", itemId),
+      ]);
+      readSpace(actorRes, spaceRes);
+      const item = parseRow<DriveItem>(itemRes);
+      requireThat(item && item.kind === "file" && item.space === input.space && !item.removed);
+      parent = item.parent;
+      listing = await r.batch(
+        [
+          ...(parent ? [r.sql(ANCESTORS_SQL, parent)] : []),
+          r.sql(CHILDREN_SQL, input.space, parent ?? ""),
+        ],
+        { verify: true },
+      );
+    }
     const path = parent
-      ? buildPath(wave2[0].results as { data: string }[], input.space, parent)
+      ? buildPath(listing[0].results as { data: string }[], input.space, parent)
       : [];
-    const items = parseRows<DriveItem>(wave2[parent ? 1 : 0] as D1Result<{ data: string }>);
+    const items = parseRows<DriveItem>(listing[parent ? 1 : 0]);
     return tagRevision({ path, items }, r.revision);
   });
 }
@@ -193,9 +194,7 @@ export async function resolveItems(
   visibleSpaces?: string[],
 ) {
   if (!ids.length) return {} as Record<string, DriveItem>;
-  const spaces =
-    visibleSpaces ??
-    (await tx.list("space")).filter((space) => canRead(space, member)).map((room) => room.id);
+  const spaces = visibleSpaces ?? (await readableSpaces(tx, member));
   const links = await tx.list(
     "item",
     `id IN (SELECT value FROM json_each(?))
@@ -214,42 +213,28 @@ interface LinkQuery {
 
 export async function links(env: Env, token: string, { ids, destination }: LinkQuery) {
   const unique = [...new Set(ids)];
-  const { results } = await readBatch(env, (db, now) => {
-    const stmts: D1PreparedStatement[] = [
-      actorStmt(db, token, now),
-      db.prepare("SELECT data FROM current WHERE kind='space'"),
-    ];
-    if (destination?.post)
-      stmts.push(
-        db.prepare("SELECT data FROM current WHERE kind='post' AND id=?").bind(destination.post),
+  return readConsistent(env, async (r) => {
+    const stmts: D1PreparedStatement[] = [r.actor(token), r.listStmt("space")];
+    if (destination?.post) stmts.push(r.getStmt("post", destination.post));
+    if (unique.length) stmts.push(r.inStmt("item", unique, "removed IS NULL"));
+    const results = await r.batch(stmts);
+    const { me, visible } = readAccess(results[0], results[1]);
+    const readable = new Map(visible.map((s) => [s.id, s]));
+    let idx = 2;
+    if (destination) {
+      const space = readable.get(destination.space);
+      requireThat(
+        space &&
+          me.id === destination.member &&
+          summary(space, me).accessSince === destination.accessSince,
       );
-    if (unique.length)
-      stmts.push(
-        db
-          .prepare(
-            "SELECT data FROM current WHERE kind='item' AND removed IS NULL AND id IN (SELECT value FROM json_each(?))",
-          )
-          .bind(JSON.stringify(unique)),
-      );
-    return stmts;
-  });
-  const me = requireActor(results[0] as D1Result<{ data: string }>);
-  const allSpaces = parseRows<Space>(results[1] as D1Result<{ data: string }>);
-  const readable = new Map(allSpaces.filter((s) => canRead(s, me)).map((s) => [s.id, s]));
-  let idx = 2;
-  if (destination) {
-    const space = readable.get(destination.space);
-    requireThat(
-      space &&
-        me.id === destination.member &&
-        summary(space, me).accessSince === destination.accessSince,
-    );
-    if (destination.post) {
-      const post = parseRow<Post>(results[idx++] as D1Result<{ data: string }>);
-      requireThat(post && post.space === space.id && !post.trashed);
+      if (destination.post) {
+        const post = parseRow<Post>(results[idx++]);
+        requireThat(post && post.space === space.id && !post.trashed);
+      }
     }
-  }
-  if (!unique.length) return {} as Record<string, DriveItem>;
-  const items = parseRows<DriveItem>(results[idx] as D1Result<{ data: string }>);
-  return Object.fromEntries(items.filter((i) => readable.has(i.space)).map((i) => [i.id, i]));
+    if (!unique.length) return {} as Record<string, DriveItem>;
+    const items = parseRows<DriveItem>(results[idx]);
+    return Object.fromEntries(items.filter((i) => readable.has(i.space)).map((i) => [i.id, i]));
+  });
 }

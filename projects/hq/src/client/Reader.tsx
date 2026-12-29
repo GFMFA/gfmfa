@@ -1,21 +1,191 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Calls } from "../http.ts";
+import type { Order } from "../reading.ts";
 import type { Entry } from "../records.ts";
-import { call } from "./api.ts";
+import { call, HttpError, useLoad } from "./api.ts";
 import { Blocks, EntryPreview, ReadContext } from "./Blocks.tsx";
-import { ErrorText, Loading, Switch, Unavailable } from "./Controls.tsx";
-import { arrive, OrderMenu, usePostPage, usePostPath, views } from "./Navigation.tsx";
+import { ErrorText, Loading, OptionMenu, Switch, Unavailable } from "./Controls.tsx";
+import { preloadViewer } from "./Page.tsx";
 import { Actions, Checklist, ReactionPicker, Responses, Versions } from "./PostControls.tsx";
 import { Composer } from "./PostList.tsx";
 import { Byline } from "./Profiles.tsx";
-import { syncLocation } from "./router.ts";
-import { restoreScroll } from "./session.ts";
-import { type Summary, spacePath, stamp } from "./ui.tsx";
+import { subscribeLocation, syncLocation } from "./router.ts";
+import { deviceStorage, forgetPost, restoreScroll, saveScroll } from "./session.ts";
+import { Icon, type Summary, spacePath, stamp } from "./ui.tsx";
 import Visuals from "./Visuals.tsx";
 import "./reading.css";
 import "./identity.css";
 
 type Reading = Calls["readPost"]["output"];
+const views = { discussion: "讨论", gallery: "画廊", table: "表格" };
+const orderLabels = { oldest: "最早在前", newest: "最新在前", grouped: "按回复分组" };
+
+type PostPath = {
+  order: Order;
+  view: keyof typeof views;
+  gallery: "oldest" | "newest";
+  table: "oldest" | "newest";
+  target?: string;
+  cursor?: string;
+  filter: string;
+};
+
+function arrive(id: string) {
+  const article = document.getElementById(`entry-${id}`);
+  if (!article) return false;
+  article.focus({ preventScroll: true });
+  article.scrollIntoView({ block: "center" });
+  article.classList.add("arrival");
+  window.setTimeout(() => article.classList.remove("arrival"), 900);
+  return true;
+}
+
+function readPath(scope: string): PostPath {
+  const q = new URLSearchParams(location.search);
+  const order = q.get("order");
+  const view = q.get("view");
+  const key = history.state?.pageKey;
+  const cursor = key
+    ? (deviceStorage(() => sessionStorage.getItem(`${scope}${key}:cursor`)) ?? undefined)
+    : undefined;
+  return {
+    filter: key ? (deviceStorage(() => sessionStorage.getItem(scope + key)) ?? "") : "",
+    view: view === "gallery" || view === "table" ? view : "discussion",
+    gallery: q.get("gallery") === "newest" ? "newest" : "oldest",
+    table: q.get("table") === "newest" ? "newest" : "oldest",
+    order: order === "newest" || order === "grouped" ? order : "oldest",
+    cursor,
+    target: cursor ? undefined : q.get("target") || undefined,
+  };
+}
+
+function usePostPath(scope: string) {
+  const [path, setPath] = useState(() => readPath(scope));
+  useEffect(() => {
+    const sync = () => setPath(readPath(scope));
+    addEventListener("popstate", sync);
+    const unsub = subscribeLocation(sync);
+    return () => {
+      removeEventListener("popstate", sync);
+      unsub();
+    };
+  }, [scope]);
+  function search(filter: string) {
+    const url = new URL(location.href);
+    url.searchParams.delete("target");
+    url.searchParams.delete("cursor");
+    const pageKey = path.cursor
+      ? crypto.randomUUID()
+      : (history.state?.pageKey ?? crypto.randomUUID());
+    deviceStorage(() => sessionStorage.setItem(scope + pageKey, filter));
+    history[path.cursor ? "pushState" : "replaceState"]({ pageKey }, "", url);
+    syncLocation();
+    setPath({ ...path, filter, target: undefined, cursor: undefined });
+  }
+  function go(changes: Partial<Omit<PostPath, "filter">>) {
+    const url = new URL(location.href);
+    const { cursor, ...query } = changes;
+    for (const [key, value] of Object.entries(query)) {
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    }
+    // Cursors are reader-specific. Put only a shareable target in the address.
+    const pageKey = crypto.randomUUID();
+    deviceStorage(() => {
+      if (path.filter) sessionStorage.setItem(scope + pageKey, path.filter);
+      if (cursor) sessionStorage.setItem(`${scope}${pageKey}:cursor`, cursor);
+    });
+    saveScroll();
+    history.pushState({ pageKey }, "", url);
+    syncLocation();
+    setPath({ ...path, ...changes });
+  }
+  return { path, go, search };
+}
+
+function useReading(id: string, path: PostPath) {
+  const { view, target, cursor, filter } = path;
+  const order = view === "discussion" ? path.order : path[view];
+  const query = { id, order, target, cursor, view, filter: view === "table" ? filter : undefined };
+  // A foreground correction can overtake a pending sort or page request.
+  const corrected = useRef(0);
+  const currentPage = useCallback((p: Reading) => p.through >= corrected.current, []);
+  const page = useLoad("readPost", query, currentPage);
+  const loaded = page.data;
+  const encoded = JSON.stringify(page.applied ?? query);
+  const [update, setUpdate] = useState<Calls["changes"]["output"] | null>();
+  const denied = update === null;
+  useEffect(() => {
+    // Once access ends, a response from a pending view change cannot reopen this Post.
+    if (denied) return;
+    let live = true;
+    let revision = 0;
+    setUpdate(undefined);
+    let reading: Reading | undefined;
+    function refresh() {
+      if (!live || !loaded) return;
+      const request = ++revision;
+      const current = reading ?? loaded;
+      call("changes", {
+        ...JSON.parse(encoded),
+        after: loaded.post.last,
+        through: current.through,
+        versions: current.linkVersions,
+      })
+        .then((result) => {
+          if (!live || request !== revision) return;
+          corrected.current = result.through;
+          reading = result.reading ?? reading;
+          setUpdate({ ...result, reading });
+        })
+        .catch((error) => {
+          if (!live) return;
+          if (error instanceof HttpError && error.status === 404) {
+            live = false;
+            setUpdate(null);
+            forgetPost(loaded.post.id);
+            return;
+          }
+          console.warn("Unable to refresh the open Post. Will retry at the next foreground check.");
+        });
+    }
+    window.addEventListener("hq-refresh", refresh);
+    return () => {
+      live = false;
+      window.removeEventListener("hq-refresh", refresh);
+    };
+  }, [loaded, encoded, denied]);
+
+  const visible = update?.reading ?? loaded;
+  const data =
+    visible && update ? { ...visible, post: { ...visible.post, locked: update.locked } } : visible;
+  const [readError, errorAt] = useState(0);
+  const through = loaded?.through;
+  useEffect(() => {
+    let current = true;
+    if (through)
+      call("acknowledge", { post: id, through }).catch(() => {
+        if (current) errorAt(through);
+      });
+    return () => {
+      current = false;
+    };
+  }, [through, id]);
+
+  return {
+    data,
+    order,
+    update,
+    loaded: page.ready ? loaded : undefined,
+    ready: page.ready,
+    progress: page.ready ? "" : page.error ? "未更新" : "正在更新…",
+    readError,
+    errorAt,
+    through,
+    error: page.error,
+    reload: page.reload,
+  };
+}
 
 function Contribution({
   entry,
@@ -36,30 +206,24 @@ function Contribution({
 }) {
   const [edit, editing] = useState(false);
   const [history, show] = useState(false);
-  const authoring = editable && entry.author === me;
   if (entry.unavailable)
     return (
       <article className="muted" tabIndex={-1} id={`entry-${entry.id}`}>
         #{entry.seq} · 此内容不可用
       </article>
     );
-  const author = reading.bylines[entry.author];
+  const cls =
+    entry.seq === 1
+      ? "opening"
+      : "group" in entry && entry.group !== entry.seq
+        ? "reply child"
+        : "reply";
   return (
-    <article
-      tabIndex={-1}
-      id={`entry-${entry.id}`}
-      className={
-        entry.seq === 1
-          ? "opening"
-          : "group" in entry && entry.group !== entry.seq
-            ? "reply child"
-            : "reply"
-      }
-    >
+    <article tabIndex={-1} id={`entry-${entry.id}`} className={cls}>
       <Responses entry={entry} reading={reading} me={me} disabled={!editable}>
         <header className="row meta">
           <div className="row signature wrap">
-            <Byline id={entry.author} author={author} />
+            <Byline id={entry.author} author={reading.bylines[entry.author]} />
             <span className="cap sequence">#{entry.seq}</span>
             <time className="time" dateTime={new Date(entry.created).toISOString()}>
               {stamp(entry.created)}
@@ -99,7 +263,7 @@ function Contribution({
           links={reading.links}
           space={space}
           render={
-            authoring
+            editable && entry.author === me
               ? (block) => (
                   <Checklist
                     key={block.id + entry.version}
@@ -139,7 +303,7 @@ function Contribution({
 function useJumps(
   loaded: Reading | undefined,
   data: Reading | undefined,
-  { target, view, cursor, filter }: ReturnType<typeof usePostPath>["path"],
+  { target, view, cursor, filter }: PostPath,
   go: ReturnType<typeof usePostPath>["go"],
 ) {
   const pending = useRef<string | undefined>(undefined);
@@ -190,7 +354,6 @@ function useJumps(
     ) {
       document.getElementById(`entry-${target}`)?.focus({ preventScroll: true });
     }
-    // A filtered result can already contain the target, but not its neighbors.
     if (loaded && target && last.current !== destination && arrive(target))
       last.current = destination;
   }, [target, loaded, destination, filter, view]);
@@ -201,6 +364,7 @@ function useJumps(
   }
   return { fold, collapse, jump, turn };
 }
+
 function useReadingSize(opening: string | undefined, folded: boolean) {
   const reading = useRef<HTMLElement>(null);
   const [long, setLong] = useState(false);
@@ -210,10 +374,10 @@ function useReadingSize(opening: string | undefined, folded: boolean) {
     if (!section || !opening) return;
     const body = folded ? null : document.getElementById(`entry-${opening}`);
     // Exclude the footer itself, so revealing it cannot change this decision.
-    function measure() {
+    const measure = () => {
       if (body) setLong(body.offsetHeight > 180);
       if (section) setOverflow(section.offsetHeight > window.innerHeight);
-    }
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(section);
@@ -236,13 +400,13 @@ function Opening({
   fold,
   collapse,
 }: {
-  fold: boolean;
-  collapse?: (next: boolean) => void;
   space: Summary;
   me: string;
   data: Reading;
   reload: () => void;
   reply: () => void;
+  fold: boolean;
+  collapse?: (next: boolean) => void;
 }) {
   const { post, opening } = data;
   const editable = !space.archived && !post.locked;
@@ -250,22 +414,12 @@ function Opening({
     <>
       <div className="row post-head">
         <a href={spacePath(space.id)}>
-          <svg
-            aria-hidden="true"
-            width="16"
-            height="16"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-          >
-            <path d="M10 3 5 8l5 5" />
-          </svg>
+          <Icon d="M10 3 5 8l5 5" />
           帖子
         </a>
         {!!post.pinned && <span className="pin">置顶</span>}
         <span className="end" />
-        {collapse && !opening.unavailable ? (
+        {collapse && !opening.unavailable && (
           <button
             className="fold-post"
             type="button"
@@ -274,7 +428,7 @@ function Opening({
           >
             {fold ? "展开主帖" : "收起主帖"}
           </button>
-        ) : null}
+        )}
         {space.steward && (
           <Actions space={space} me={me} entry={opening} reading={data} govern reload={reload} />
         )}
@@ -307,65 +461,19 @@ function Opening({
   );
 }
 
-function useReading(id: string, path: ReturnType<typeof usePostPath>["path"]) {
-  const { view, target, cursor, filter } = path;
-  const order = view === "discussion" ? path.order : path[view];
-  const query = { id, order, target, cursor, view, filter: view === "table" ? filter : undefined };
-  const { data: loaded, ready, error, reload, update } = usePostPage(query);
-  const visible = update?.reading ?? loaded;
-  const data =
-    visible && update ? { ...visible, post: { ...visible.post, locked: update.locked } } : visible;
-  const [readError, errorAt] = useState(0);
-  const through = loaded?.through;
-  useEffect(() => {
-    let current = true;
-    if (through)
-      call("acknowledge", { post: id, through }).catch(() => {
-        if (current) errorAt(through);
-      });
-    return () => {
-      current = false;
-    };
-  }, [through, id]);
-  const progress = ready ? "" : error ? "未更新" : "正在更新…";
-  return {
-    data,
-    order,
-    update,
-    loaded: ready ? loaded : undefined,
-    ready,
-    progress,
-    readError,
-    errorAt,
-    through,
-    error,
-    reload,
-  };
-}
-
 export default function Reader({ space, id, me }: { space: Summary; id: string; me: string }) {
+  useEffect(() => preloadViewer(), []);
   const { path, go, search } = usePostPath(`filter:${me}:${space.id}:${space.accessSince}:${id}:`);
   const { view, filter } = path;
-  const {
-    data,
-    order,
-    update,
-    loaded,
-    ready,
-    progress,
-    readError,
-    errorAt,
-    through,
-    error,
-    reload,
-  } = useReading(id, path);
-  const { fold, collapse, jump, turn } = useJumps(loaded, data, path, go);
-  const { reading, long, overflows } = useReadingSize(data?.opening.id, fold);
+  const r = useReading(id, path);
+  const { fold, collapse, jump, turn } = useJumps(r.loaded, r.data, path, go);
+  const { reading, long, overflows } = useReadingSize(r.data?.opening.id, fold);
   const [reply, setReply] = useState<Entry | true | null>(null);
   const [sent, confirmSent] = useState<{ entry: string; after: number }>();
-  if (update === null || (!data && error === "此内容不可用")) return <Unavailable />;
-  if (!data)
-    return error ? <ErrorText message={error} retry={reload} /> : <Loading layout="post" />;
+  if (r.update === null || (!r.data && r.error === "此内容不可用")) return <Unavailable />;
+  if (!r.data)
+    return r.error ? <ErrorText message={r.error} retry={r.reload} /> : <Loading layout="post" />;
+  const data = r.data;
   if (data.post.space !== space.id) return <Unavailable />;
   const { post, opening, replies } = data;
   const editable = !space.archived && !post.locked;
@@ -376,7 +484,7 @@ export default function Reader({ space, id, me }: { space: Summary; id: string; 
           space={space}
           me={me}
           data={data}
-          reload={reload}
+          reload={r.reload}
           reply={() => setReply(true)}
           fold={fold}
           collapse={long ? collapse : undefined}
@@ -386,11 +494,13 @@ export default function Reader({ space, id, me }: { space: Summary; id: string; 
             name="帖子视图"
             items={views}
             active={view}
-            select={(view) => go({ view, cursor: undefined, target: undefined })}
+            select={(nextView) => go({ view: nextView, cursor: undefined, target: undefined })}
           />
-          <OrderMenu
-            value={order}
-            group={view === "discussion"}
+          <OptionMenu
+            label="视图内排列"
+            items={orderLabels}
+            value={r.order}
+            filter={(key) => view === "discussion" || key !== "grouped"}
             select={(choice) => {
               const clear = { target: undefined, cursor: undefined };
               if (view === "discussion") go({ ...clear, order: choice });
@@ -398,32 +508,32 @@ export default function Reader({ space, id, me }: { space: Summary; id: string; 
             }}
           />
         </div>
-        {update?.first && (
-          <button className="cap cue" type="button" onClick={() => jump(update.first ?? "")}>
-            有 {update.count} 条新回复 · 点击查看
+        {r.update?.first && (
+          <button className="cap cue" type="button" onClick={() => jump(r.update?.first ?? "")}>
+            有 {r.update.count} 条新回复 · 点击查看
           </button>
         )}
         {data.previous && (
           <button
             type="button"
             className="link"
-            disabled={!ready}
+            disabled={!r.ready}
             onClick={() => turn(data.previous)}
           >
             上一页
           </button>
         )}
-        <ErrorText message={error} retry={reload} />
+        <ErrorText message={r.error} retry={r.reload} />
         <ErrorText
-          message={readError === through ? "未能同步阅读进度。" : ""}
+          message={r.readError === r.through ? "未能同步阅读进度。" : ""}
           retry={() =>
             call("acknowledge", { post: id, through: data.through }).then(
-              () => errorAt(0),
-              () => errorAt(data.through),
+              () => r.errorAt(0),
+              () => r.errorAt(data.through),
             )
           }
         />
-        {view === "discussion" && ready && !replies.length && !reply && !update?.first && (
+        {view === "discussion" && r.ready && !replies.length && !reply && !r.update?.first && (
           <p className="empty">还没有回复。</p>
         )}
         {view === "discussion" ? (
@@ -435,7 +545,7 @@ export default function Reader({ space, id, me }: { space: Summary; id: string; 
               me={me}
               editable={editable}
               space={space}
-              reload={reload}
+              reload={r.reload}
               respond={editable ? setReply : undefined}
             />
           ))
@@ -445,7 +555,7 @@ export default function Reader({ space, id, me }: { space: Summary; id: string; 
             table={view === "table"}
             jump={jump}
             filter={filter}
-            progress={progress}
+            progress={r.progress}
             search={(value) => {
               if (view === "gallery")
                 go({ view: "discussion", target: undefined, cursor: undefined });
@@ -456,7 +566,12 @@ export default function Reader({ space, id, me }: { space: Summary; id: string; 
       </section>
       <div className="row post-end">
         {data.next && (
-          <button type="button" className="link" disabled={!ready} onClick={() => turn(data.next)}>
+          <button
+            type="button"
+            className="link"
+            disabled={!r.ready}
+            onClick={() => turn(data.next)}
+          >
             下一页
           </button>
         )}
@@ -490,7 +605,7 @@ export default function Reader({ space, id, me }: { space: Summary; id: string; 
           me={me}
           key={reply === true ? "reply" : reply.id}
           post={id}
-          entries={[opening, ...replies].filter((r) => !r.unavailable)}
+          entries={[opening, ...replies].filter((row) => !row.unavailable)}
           replyTo={reply === true ? undefined : reply}
           close={() => setReply(null)}
           sent={(_, entry) => {
@@ -498,7 +613,7 @@ export default function Reader({ space, id, me }: { space: Summary; id: string; 
             if (view === "discussion") jump(entry);
             else {
               confirmSent({ entry, after: data.through });
-              reload();
+              r.reload();
             }
           }}
         />

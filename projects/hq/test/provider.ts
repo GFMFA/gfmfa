@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mock, type TestContext } from "node:test";
 import type { Env } from "../cloudflare.config.ts";
@@ -252,20 +253,31 @@ export function google(
   return { objects };
 }
 
-export async function stored(
+export async function sendUpload(
   env: Env,
   token: string,
   name: string,
   data: Uint8Array,
-  space = "commons",
+  opts: {
+    space?: string;
+    kind?: "file" | "attachment" | "avatar";
+    post?: string;
+    parent?: string;
+  } = {},
 ) {
   const client = app(env, token);
-  const file = upload(name, data, space);
+  const file = { ...upload(name, data, opts.space), ...opts, kind: opts.kind ?? "file" };
   const init = await client.post("begin", file);
   if (!init.ok) throw new Error(await init.text());
   const result = await client.put(file.id, `bytes 0-${data.length - 1}/${data.length}`, data);
   if (!result.ok) throw new Error(await result.text());
-  return result.json<{ handle: string; file: string }>();
+  const body = await result.json<{ handle: string; file: string }>();
+  assert.ok(body.handle);
+  return body;
+}
+
+export function stored(env: Env, token: string, name: string, data: Uint8Array, space = "commons") {
+  return sendUpload(env, token, name, data, { space, kind: "file" });
 }
 
 export async function exchange(env: Env, token: string) {

@@ -1,9 +1,9 @@
 import { useContext, useState } from "react";
 import type { Asset } from "../handles.ts";
 import { call, useLoad, useTask } from "./api.ts";
-import { Dialog, ErrorText } from "./Controls.tsx";
+import { Dialog, DialogFooter, ErrorText, hidePopover } from "./Controls.tsx";
 import { Folders } from "./media.tsx";
-import { type Summary, spacePath, VisibleSpaces } from "./ui.tsx";
+import { Icon, type Summary, spacePath, VisibleSpaces } from "./ui.tsx";
 
 function Preview({
   asset,
@@ -56,43 +56,36 @@ function Preview({
         message={task.error || preview.error}
         retry={preview.error ? preview.reload : undefined}
       />
-      <div className="row">
-        <button className="end" type="button" onClick={close}>
-          取消
-        </button>
-        <button
-          type="button"
-          className="primary"
-          disabled={task.busy || !plan || !name.trim()}
-          onClick={() =>
-            task.run(async () => {
-              if (!plan) return;
-              try {
-                const result = await call("copy", {
-                  ...target,
-                  name,
-                  parent,
-                  operation,
-                  audience: plan.audience,
-                  confirmed: plan.wider,
-                });
-                complete(
-                  spacePath(destination.id) +
-                    "?tab=drive" +
-                    (parent ? `&folder=${parent}` : "") +
-                    "&item=" +
-                    result.id,
-                );
-              } catch (error) {
-                preview.reload();
-                throw error;
-              }
-            })
-          }
-        >
-          确认复制
-        </button>
-      </div>
+      <DialogFooter
+        close={close}
+        submit="确认复制"
+        disabled={task.busy || !plan || !name.trim()}
+        onConfirm={() =>
+          task.run(async () => {
+            if (!plan) return;
+            try {
+              const result = await call("copy", {
+                ...target,
+                name,
+                parent,
+                operation,
+                audience: plan.audience,
+                confirmed: plan.wider,
+              });
+              complete(
+                spacePath(destination.id) +
+                  "?tab=drive" +
+                  (parent ? `&folder=${parent}` : "") +
+                  "&item=" +
+                  result.id,
+              );
+            } catch (error) {
+              preview.reload();
+              throw error;
+            }
+          })
+        }
+      />
     </>
   );
 }
@@ -123,25 +116,19 @@ export function Copy({
         title={compact ? "复制到网盘" : undefined}
         aria-label="复制到网盘"
         onClick={(e) => {
-          e.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+          hidePopover(e);
           rename(asset.name);
           select(current.archived ? "commons" : current.id);
         }}
       >
         {compact ? (
-          <svg
-            aria-hidden="true"
-            width="18"
-            height="18"
-            viewBox="0 0 20 20"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.45"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M17.5 12v4.5h-15v-12H8l2 2h1M15 3v7m-3-3 3 3 3-3" />
-          </svg>
+          <Icon
+            d="M17.5 12v4.5h-15v-12H8l2 2h1M15 3v7m-3-3 3 3 3-3"
+            size={18}
+            view={20}
+            width={1.45}
+            round
+          />
         ) : (
           "复制到网盘"
         )}

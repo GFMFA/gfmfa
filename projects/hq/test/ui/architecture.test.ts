@@ -4,14 +4,13 @@ import { home } from "../../src/admission.ts";
 import { folder } from "../../src/drive.ts";
 import { publish } from "../../src/posts.ts";
 import { createSpace, follow, membership } from "../../src/spaces.ts";
-import { opening } from "../post-data.ts";
-import { app, google, png, upload } from "../provider.ts";
+import { attachmentBlock, opening, referenceBlock } from "../post-data.ts";
+import { google, png, sendUpload, stored } from "../provider.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { colorsAt, session, visit } from "./browser.ts";
+import { colorsAt, open, session, visit } from "./browser.ts";
 
 test("profile and space textareas stay within their container and forbid horizontal resize", async (t) => {
-  const { page, env, messages } = await visit(t);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { page, env } = await open(t);
   for (const [path, openDialog] of [
     ["/me", false],
     ["/spaces", true],
@@ -35,15 +34,10 @@ test("profile and space textareas stay within their container and forbid horizon
 });
 
 test("Post list displays the author's avatar consistent with directory and reading views", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { page, env, me: owner } = await open(t);
   google(t);
-  const client = app(env, owner);
-  const file = { ...upload("头像.png", png), kind: "avatar" };
-  await client.post("begin", file);
-  await client.put(file.id, `bytes 0-${png.length - 1}/${png.length}`, png);
+  await sendUpload(env, owner, "头像.png", png, { kind: "avatar" });
   await publish(env, owner, { ...opening("江岸试音"), title: "头班船记录" });
-  await session(page, env.ORIGIN, owner);
   await page.goto(env.ORIGIN);
   const row = page.getByRole("link", { name: /头班船记录/ });
   await row.waitFor();
@@ -57,23 +51,14 @@ test("Post list displays the author's avatar consistent with directory and readi
 });
 
 test("Post to Drive preserves in-app return across layout switch and subfolder navigation", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { page, env, me: owner } = await open(t);
   const dir = await folder(env, owner, { space: "commons", name: "渡口与早市" });
   await folder(env, owner, { space: "commons", parent: dir.id, name: "早班船" });
   const head = await publish(env, owner, {
     ...opening("先看这组素材"),
     title: "挑照片",
-    blocks: [
-      {
-        type: "reference",
-        id: crypto.randomUUID(),
-        schemaVersion: 1,
-        data: { kind: "folder", target: dir.id },
-      },
-    ],
+    blocks: [referenceBlock(dir.id, "folder")],
   });
-  await session(page, env.ORIGIN, owner);
   await page.goto(`${env.ORIGIN}/?post=${head.post}`);
   await page.getByRole("link", { name: "在网盘中打开渡口与早市" }).click();
   await page.getByRole("navigation", { name: "当前位置" }).getByText("渡口与早市").waitFor();
@@ -87,10 +72,8 @@ test("Post to Drive preserves in-app return across layout switch and subfolder n
 });
 
 test("browser Back closes a folder-bound Drive dialog instead of submitting to the wrong parent", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { page, env, me: owner } = await open(t);
   await folder(env, owner, { space: "commons", name: "渡口与早市" });
-  await session(page, env.ORIGIN, owner);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   await page.getByRole("link", { name: "渡口与早市" }).click();
   await page.getByRole("navigation", { name: "当前位置" }).getByText("渡口与早市").waitFor();
@@ -103,24 +86,15 @@ test("browser Back closes a folder-bound Drive dialog instead of submitting to t
 });
 
 test("Space switching keeps sheet width fixed and slow folder preview avoids collapse jump", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { page, env, me: owner } = await open(t);
   const quiet = await createSpace(env, owner, { name: "安静空间", private: true });
   const dir = await folder(env, owner, { space: "commons", name: "录音笔记" });
   await folder(env, owner, { space: "commons", parent: dir.id, name: "早班船" });
   for (let i = 1; i <= 18; i++) await publish(env, owner, opening(`记录第 ${i} 条`));
   const target = await publish(env, owner, {
     ...opening(""),
-    blocks: [
-      {
-        type: "reference",
-        id: crypto.randomUUID(),
-        schemaVersion: 1,
-        data: { kind: "folder", target: dir.id },
-      },
-    ],
+    blocks: [referenceBlock(dir.id, "folder")],
   });
-  await session(page, env.ORIGIN, owner);
   await page.goto(env.ORIGIN);
   await page.getByRole("link", { name: /记录第 18 条/ }).waitFor();
   const longWidth = (await page.getByRole("main").boundingBox())?.width;
@@ -199,9 +173,8 @@ test("revoking private Space access clears private names and drafts on immediate
 });
 
 test("Personal settings controls show fine-pointer hover feedback without leaks", async (t) => {
-  const { page, env, messages } = await visit(t);
+  const { page, env } = await open(t);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
   await page.goto(`${env.ORIGIN}/me`);
   const targets = [
     page.locator(".appearance .choice").first(),
@@ -220,11 +193,9 @@ test("Personal settings controls show fine-pointer hover feedback without leaks"
 });
 
 test("in-app links to the same Post stay synchronized after Post view switches", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { page, env, me: owner } = await open(t);
   const head = await publish(env, owner, { ...opening("第一段内容"), title: "视图同步测试" });
   const postUrl = `${env.ORIGIN}/?post=${head.post}`;
-  await session(page, env.ORIGIN, owner);
   await page.goto(postUrl);
   await page.getByRole("button", { name: "画廊" }).click();
   await page.waitForURL((url) => url.searchParams.get("view") === "gallery");
@@ -239,17 +210,11 @@ test("in-app links to the same Post stay synchronized after Post view switches",
 });
 
 test("slow download-only Drive preview avoids collapse jump and Drive list hover covers file metadata", async (t) => {
-  const { page, env, messages } = await visit(t);
+  const { page, env, me: owner } = await open(t);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  const owner = await bootstrap(env, messages);
   google(t);
-  const client = app(env, owner);
-  const bytes = Buffer.from("场记内容\n");
-  const file = { ...upload("场记.txt", bytes), kind: "file", space: "commons" };
-  await client.post("begin", file);
-  await client.put(file.id, `bytes 0-${bytes.length - 1}/${bytes.length}`, bytes);
+  await stored(env, owner, "场记.txt", Buffer.from("场记内容\n"));
 
-  await session(page, env.ORIGIN, owner);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   const rowBtn = page.getByRole("button", { name: "预览场记.txt" });
   await rowBtn.waitFor();
@@ -300,31 +265,19 @@ test("slow download-only Drive preview avoids collapse jump and Drive list hover
   }
 });
 
-test("mobile Post entry and photo action controls satisfy 44px touch targets without overflow", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const owner = await bootstrap(env, messages);
+test("mobile Post, Spaces, management, and Trash controls satisfy 44px touch targets without overflow", async (t) => {
+  const { page, env, me: owner } = await open(t, true);
   google(t);
-  const client = app(env, owner);
-  const file = { ...upload("渡口.png", png), kind: "attachment", space: "commons" };
-  await client.post("begin", file);
-  const stored = (await (
-    await client.put(file.id, `bytes 0-${png.length - 1}/${png.length}`, png)
-  ).json()) as { handle: string };
+  const { handle } = await sendUpload(env, owner, "渡口.png", png, { kind: "attachment" });
   const head = await publish(env, owner, {
     ...opening("先看照片"),
     title: "移动端热区检查",
-    blocks: [
-      {
-        type: "attachment",
-        id: crypto.randomUUID(),
-        schemaVersion: 1,
-        data: { handle: stored.handle },
-      },
-    ],
+    blocks: [attachmentBlock(handle)],
   });
   await publish(env, owner, { ...opening("收到，明天见。"), post: head.post });
+  const room = await createSpace(env, owner, { name: "冬日来信" });
+  await follow(env, owner, { id: room.id, following: false });
 
-  await session(page, env.ORIGIN, owner);
   await page.goto(`${env.ORIGIN}/?post=${head.post}`);
   await page.getByRole("button", { name: "回复", exact: true }).waitFor();
   const audit = await page.evaluate(() => {
@@ -347,18 +300,27 @@ test("mobile Post entry and photo action controls satisfy 44px touch targets wit
   });
   assert.equal(audit.overflow, 0, JSON.stringify(audit));
   assert.ok(audit.controls.length >= 4, JSON.stringify(audit));
-  for (const c of audit.controls) {
-    assert.ok(c.w >= 44 && c.h >= 44, JSON.stringify(c));
-  }
+  for (const c of audit.controls) assert.ok(c.w >= 44 && c.h >= 44, JSON.stringify(c));
+
+  const checkHit = async (locator: ReturnType<typeof page.getByRole>) => {
+    await locator.waitFor();
+    const box = await locator.boundingBox();
+    assert.ok(box && box.width >= 44 && box.height >= 44, JSON.stringify(box));
+  };
+  await page.goto(`${env.ORIGIN}/spaces`);
+  await checkHit(page.getByRole("button", { name: "关注", exact: true }).first());
+  await page.goto(`${env.ORIGIN}/?tab=manage`);
+  const trashLink = page.getByRole("link", { name: "回收站", exact: true });
+  await checkHit(trashLink);
+  await trashLink.click();
+  await checkHit(page.getByRole("link", { name: "管理", exact: true }));
 });
 
 test("continuous glide snaps without positional fly-in and clears on click", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { page, env, me: owner } = await open(t);
   const room = await createSpace(env, owner, { name: "器材互助" });
   await follow(env, owner, { id: room.id, following: true });
   for (let i = 1; i <= 5; i++) await publish(env, owner, opening(`滑移测试第 ${i} 条`));
-  await session(page, env.ORIGIN, owner);
   await page.goto(env.ORIGIN);
   await page.locator(".post-list a.post-link").nth(4).waitFor();
 
@@ -387,61 +349,27 @@ test("continuous glide snaps without positional fly-in and clears on click", asy
 
   // Clicking an inactive rail link or switch button under reduced motion clears the glide highlight.
   await page.emulateMedia({ reducedMotion: "reduce" });
-  const railLink = page.locator(".rail nav a", { hasText: "器材互助" });
-  const rbox = await railLink.boundingBox();
-  assert.ok(rbox);
-  await page.mouse.move(rbox.x + rbox.width / 2, rbox.y + rbox.height / 2);
-  await page.mouse.down();
-  await page.mouse.up();
-  await railLink.and(page.locator('[aria-current="page"]')).waitFor();
-  const railVisible = await page.evaluate(() =>
-    document.querySelector<HTMLElement>(".rail nav")?.style.getPropertyValue("--glide-visible"),
-  );
-  assert.equal(railVisible, "");
-
-  const driveTab = page.locator(".switch.glide-x button", { hasText: "网盘" });
-  const sbox = await driveTab.boundingBox();
-  assert.ok(sbox);
-  await page.mouse.move(sbox.x + sbox.width / 2, sbox.y + sbox.height / 2);
-  await page.mouse.down();
-  await page.mouse.up();
-  await driveTab.and(page.locator('[aria-pressed="true"]')).waitFor();
-  const switchVisible = await page.evaluate(() =>
-    document
-      .querySelector<HTMLElement>(".switch.glide-x")
-      ?.style.getPropertyValue("--glide-visible"),
-  );
-  assert.equal(switchVisible, "");
-});
-
-test("mobile Spaces, Space management, and Trash actions satisfy 44px touch targets", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const owner = await bootstrap(env, messages);
-  const room = await createSpace(env, owner, { name: "冬日来信" });
-  await follow(env, owner, { id: room.id, following: false });
-  await session(page, env.ORIGIN, owner);
-
-  await page.goto(`${env.ORIGIN}/spaces`);
-  const followBtn = page.getByRole("button", { name: "关注", exact: true }).first();
-  await followBtn.waitFor();
-  const followBox = await followBtn.boundingBox();
-  assert.ok(
-    followBox && followBox.width >= 44 && followBox.height >= 44,
-    JSON.stringify(followBox),
-  );
-
-  await page.goto(`${env.ORIGIN}/?tab=manage`);
-  const trashLink = page.getByRole("link", { name: "回收站", exact: true });
-  await trashLink.waitFor();
-  const trashBox = await trashLink.boundingBox();
-  assert.ok(trashBox && trashBox.width >= 44 && trashBox.height >= 44, JSON.stringify(trashBox));
-
-  await trashLink.click();
-  const manageLink = page.getByRole("link", { name: "管理", exact: true });
-  await manageLink.waitFor();
-  const manageBox = await manageLink.boundingBox();
-  assert.ok(
-    manageBox && manageBox.width >= 44 && manageBox.height >= 44,
-    JSON.stringify(manageBox),
-  );
+  for (const [el, active, host] of [
+    [page.locator(".rail nav a", { hasText: "器材互助" }), '[aria-current="page"]', ".rail nav"],
+    [
+      page.locator(".switch.glide-x button", { hasText: "网盘" }),
+      '[aria-pressed="true"]',
+      ".switch.glide-x",
+    ],
+  ] as const) {
+    const b = await el.boundingBox();
+    assert.ok(b);
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.down();
+    await page.mouse.up();
+    await el.and(page.locator(active)).waitFor();
+    assert.equal(
+      await page.evaluate(
+        (sel) =>
+          document.querySelector<HTMLElement>(sel)?.style.getPropertyValue("--glide-visible"),
+        host,
+      ),
+      "",
+    );
+  }
 });

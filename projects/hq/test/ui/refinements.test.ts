@@ -3,16 +3,34 @@ import { test } from "node:test";
 import { folder } from "../../src/drive.ts";
 import { publish } from "../../src/posts.ts";
 import { createSpace } from "../../src/spaces.ts";
-import { opening } from "../post-data.ts";
-import { app, google, upload } from "../provider.ts";
-import { bootstrap } from "../site.ts";
-import { session, visit } from "./browser.ts";
+import { attachmentBlock, opening } from "../post-data.ts";
+import { google, sendUpload } from "../provider.ts";
+import { open } from "./browser.ts";
 
-test("mobile top bar aligns with sheet, renders avatar identity, and decouples visual chrome from 44px touch targets", async (t) => {
-  const { page, env, messages } = await visit(t, true);
+function makePng(page: Awaited<ReturnType<typeof open>>["page"], width: number, height: number) {
+  return page
+    .evaluate(
+      async ({ w, h }) => {
+        const c = document.createElement("canvas");
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext("2d");
+        if (!ctx) return [];
+        ctx.fillStyle = "#1947b5";
+        ctx.fillRect(0, 0, w, h);
+        const blob = await new Promise<Blob | null>((r) => c.toBlob(r, "image/png"));
+        return blob ? Array.from(new Uint8Array(await blob.arrayBuffer())) : [];
+      },
+      { w: width, h: height },
+    )
+    .then((bytes) => Buffer.from(bytes));
+}
+
+test("mobile layout aligns sheet, renders avatar identity, decouples 32px chrome from 44px touch targets, and keeps breadcrumbs separated", async (t) => {
+  const { page, env, me: owner } = await open(t, true);
   await page.setViewportSize({ width: 390, height: 844 });
-  const owner = await bootstrap(env, messages);
-  await session(page, env.ORIGIN, owner);
+  const room = await createSpace(env, owner, { name: "器材互助" });
+  const dir = await folder(env, owner, { space: room.id, name: "渡口与早市" });
   await page.goto(env.ORIGIN);
   await page.getByRole("button", { name: "发新帖" }).waitFor();
 
@@ -53,13 +71,63 @@ test("mobile top bar aligns with sheet, renders avatar identity, and decouples v
     layout.postHitH >= 44 && layout.postPaintedH >= 30 && layout.postPaintedH <= 34,
     JSON.stringify(layout),
   );
+
+  const checkSingleBorder = async (selector: string) => {
+    const info = await page
+      .locator(selector)
+      .first()
+      .evaluate((el) => {
+        const cs = getComputedStyle(el);
+        const before = getComputedStyle(el, "::before");
+        return {
+          h: Math.round(el.getBoundingClientRect().height),
+          outerBorderColor: cs.borderTopColor,
+          beforeBorderWidth: Number.parseFloat(before.borderTopWidth || "0"),
+          beforeTop: Number.parseFloat(before.top || "0"),
+          beforeBottom: Number.parseFloat(before.bottom || "0"),
+        };
+      });
+    assert.ok(info.h >= 44, JSON.stringify({ selector, info }));
+    assert.equal(info.outerBorderColor, "rgba(0, 0, 0, 0)", JSON.stringify({ selector, info }));
+    assert.ok(
+      info.beforeBorderWidth >= 1 && info.beforeTop >= 5 && info.beforeBottom >= 5,
+      JSON.stringify({ selector, info }),
+    );
+  };
+
+  await page.getByRole("button", { name: "发新帖" }).click();
+  await page.getByRole("textbox", { name: "正文", exact: true }).fill("移动端单边框校验");
+  await checkSingleBorder("dialog button.end:has(+ .primary)");
+  await page.getByRole("button", { name: "预览", exact: true }).click();
+  const previewDlg = page.getByRole("dialog", { name: "预览", exact: true });
+  await previewDlg.waitFor();
+  await previewDlg.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+  await checkSingleBorder(".draft-preview-close");
+
+  await page.goto(`${env.ORIGIN}/me`);
+  await page.locator(".sign-outs button").first().waitFor();
+  await checkSingleBorder(".sign-outs button");
+
+  await page.goto(`${env.ORIGIN}/s/${room.id}?tab=manage`);
+  await page.locator(".space-actions button").first().waitFor();
+  await checkSingleBorder(".space-actions button");
+
+  await page.goto(`${env.ORIGIN}/s/${room.id}?tab=drive&folder=${dir.id}`);
+  await page.getByRole("link", { name: "渡口与早市" }).waitFor();
+  const crumbBoxes = await page.evaluate(() =>
+    Array.from(document.querySelectorAll<HTMLElement>(".location .crumbs > *")).map((el) => {
+      const r = el.getBoundingClientRect();
+      return { text: el.textContent?.trim(), x: r.x, right: r.right, w: r.width, h: r.height };
+    }),
+  );
+  assert.equal(crumbBoxes.length, 2, JSON.stringify(crumbBoxes));
+  assert.ok(crumbBoxes[0].w >= 44 && crumbBoxes[0].h >= 44, JSON.stringify(crumbBoxes));
+  assert.ok(crumbBoxes[1].x >= crumbBoxes[0].right, JSON.stringify(crumbBoxes));
 });
 
 test("draft preview renders 1:1 Entry chrome with member identity, reply context, and bordered footer", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { page, env, me: owner } = await open(t);
   const head = await publish(env, owner, { ...opening("先看一眼主帖"), title: "预览校验" });
-  await session(page, env.ORIGIN, owner);
   await page.goto(`${env.ORIGIN}/?post=${head.post}`);
   await page.getByRole("button", { name: "写回复" }).click();
   await page.getByRole("textbox", { name: "正文", exact: true }).fill("这是一段预览正文。");
@@ -86,41 +154,15 @@ test("draft preview renders 1:1 Entry chrome with member identity, reply context
 });
 
 test("desktop Post replies use hanging Avatar-Gutter, 2:1 spacing rhythm, and natural single-image aspect ratio", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { page, env, me: owner } = await open(t);
   google(t);
-  await session(page, env.ORIGIN, owner);
   await page.goto(env.ORIGIN);
-  const wideBytes = await page.evaluate(async () => {
-    const c = document.createElement("canvas");
-    c.width = 400;
-    c.height = 120;
-    const ctx = c.getContext("2d");
-    if (!ctx) return [];
-    ctx.fillStyle = "#1947b5";
-    ctx.fillRect(0, 0, 400, 120);
-    const blob = await new Promise<Blob | null>((resolve) => c.toBlob(resolve, "image/png"));
-    return blob ? Array.from(new Uint8Array(await blob.arrayBuffer())) : [];
-  });
-  const widePng = Buffer.from(wideBytes);
-  const client = app(env, owner);
-  const file = { ...upload("横幅.png", widePng), kind: "attachment", space: "commons" };
-  await client.post("begin", file);
-  const stored = (await (
-    await client.put(file.id, `bytes 0-${widePng.length - 1}/${widePng.length}`, widePng)
-  ).json()) as { handle: string };
+  const widePng = await makePng(page, 400, 120);
+  const { handle } = await sendUpload(env, owner, "横幅.png", widePng, { kind: "attachment" });
   const head = await publish(env, owner, {
     ...opening("主帖首段说明。"),
     title: "排版层级校验",
-    blocks: [
-      ...opening("主帖首段说明。").blocks,
-      {
-        type: "attachment",
-        id: crypto.randomUUID(),
-        schemaVersion: 1,
-        data: { handle: stored.handle },
-      },
-    ],
+    blocks: [...opening("主帖首段说明。").blocks, attachmentBlock(handle)],
   });
   await publish(env, owner, { ...opening("第一条回复内容。"), post: head.post });
   await publish(env, owner, { ...opening("第二条回复内容。"), post: head.post });
@@ -165,9 +207,7 @@ test("desktop Post replies use hanging Avatar-Gutter, 2:1 spacing rhythm, and na
 });
 
 test("Trash and My Posts share unified sub-page breadcrumb, empty-state, and back-link grammar", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
-  await session(page, env.ORIGIN, owner);
+  const { page, env } = await open(t);
 
   await page.goto(`${env.ORIGIN}/?tab=manage&trash=1`);
   const crumbs = page.getByRole("navigation", { name: "当前位置" });
@@ -197,73 +237,8 @@ test("Trash and My Posts share unified sub-page breadcrumb, empty-state, and bac
   await page.getByRole("heading", { name: "个人资料" }).waitFor();
 });
 
-test("mobile secondary controls paint one 32px border without double borders, and Drive breadcrumbs do not overlap", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  await page.setViewportSize({ width: 390, height: 844 });
-  const owner = await bootstrap(env, messages);
-  const room = await createSpace(env, owner, { name: "器材互助" });
-  const dir = await folder(env, owner, { space: room.id, name: "渡口与早市" });
-  await session(page, env.ORIGIN, owner);
-
-  const checkSingleBorder = async (selector: string) => {
-    const info = await page
-      .locator(selector)
-      .first()
-      .evaluate((el) => {
-        const cs = getComputedStyle(el);
-        const before = getComputedStyle(el, "::before");
-        const r = el.getBoundingClientRect();
-        return {
-          h: Math.round(r.height),
-          outerBorderColor: cs.borderTopColor,
-          beforeBorderWidth: Number.parseFloat(before.borderTopWidth || "0"),
-          beforeTop: Number.parseFloat(before.top || "0"),
-          beforeBottom: Number.parseFloat(before.bottom || "0"),
-        };
-      });
-    assert.ok(info.h >= 44, JSON.stringify({ selector, info }));
-    assert.equal(info.outerBorderColor, "rgba(0, 0, 0, 0)", JSON.stringify({ selector, info }));
-    assert.ok(
-      info.beforeBorderWidth >= 1 && info.beforeTop >= 5 && info.beforeBottom >= 5,
-      JSON.stringify({ selector, info }),
-    );
-  };
-
-  await page.goto(`${env.ORIGIN}/me`);
-  await page.locator(".sign-outs button").first().waitFor();
-  await checkSingleBorder(".sign-outs button");
-
-  await page.goto(`${env.ORIGIN}/s/${room.id}?tab=manage`);
-  await page.locator(".space-actions button").first().waitFor();
-  await checkSingleBorder(".space-actions button");
-
-  await page.goto(`${env.ORIGIN}/`);
-  await page.getByRole("button", { name: "发新帖" }).click();
-  await page.getByRole("textbox", { name: "正文", exact: true }).fill("移动端单边框校验");
-  await checkSingleBorder("dialog button.end:has(+ .primary)");
-  await page.getByRole("button", { name: "预览", exact: true }).click();
-  const previewDlg = page.getByRole("dialog", { name: "预览", exact: true });
-  await previewDlg.waitFor();
-  await previewDlg.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
-  await checkSingleBorder(".draft-preview-close");
-
-  await page.goto(`${env.ORIGIN}/s/${room.id}?tab=drive&folder=${dir.id}`);
-  await page.getByRole("link", { name: "渡口与早市" }).waitFor();
-  const crumbBoxes = await page.evaluate(() => {
-    const kids = Array.from(document.querySelectorAll<HTMLElement>(".location .crumbs > *"));
-    return kids.map((el) => {
-      const r = el.getBoundingClientRect();
-      return { text: el.textContent?.trim(), x: r.x, right: r.right, w: r.width, h: r.height };
-    });
-  });
-  assert.equal(crumbBoxes.length, 2, JSON.stringify(crumbBoxes));
-  assert.ok(crumbBoxes[0].w >= 44 && crumbBoxes[0].h >= 44, JSON.stringify(crumbBoxes));
-  assert.ok(crumbBoxes[1].x >= crumbBoxes[0].right, JSON.stringify(crumbBoxes));
-});
-
 test("editing a reply preserves reply-to context in DraftPreview and extreme single images stay unletterboxed and compact", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { page, env, me: owner } = await open(t);
   google(t);
   const head = await publish(env, owner, { ...opening("主帖内容"), title: "编辑回复预览" });
   const firstReply = await publish(env, owner, { ...opening("被回复的内容"), post: head.post });
@@ -272,7 +247,6 @@ test("editing a reply preserves reply-to context in DraftPreview and extreme sin
     post: head.post,
     replyTo: firstReply.entry,
   });
-  await session(page, env.ORIGIN, owner);
 
   await page.goto(`${env.ORIGIN}/?post=${head.post}`);
   const third = page.locator("article.reply").nth(1);
@@ -289,22 +263,7 @@ test("editing a reply preserves reply-to context in DraftPreview and extreme sin
 
   await page.getByRole("button", { name: "写回复" }).click();
   await page.getByRole("textbox", { name: "正文", exact: true }).waitFor();
-  const makePng = (w: number, h: number) =>
-    page.evaluate(
-      async ({ width, height }) => {
-        const c = document.createElement("canvas");
-        c.width = width;
-        c.height = height;
-        const ctx = c.getContext("2d");
-        if (!ctx) return [];
-        ctx.fillStyle = "#1947b5";
-        ctx.fillRect(0, 0, width, height);
-        const blob = await new Promise<Blob | null>((r) => c.toBlob(r, "image/png"));
-        return blob ? Array.from(new Uint8Array(await blob.arrayBuffer())) : [];
-      },
-      { width: w, height: h },
-    );
-  const wideBuf = Buffer.from(await makePng(800, 80));
+  const wideBuf = await makePng(page, 800, 80);
   await page.getByLabel("添加附件", { exact: true }).setInputFiles({
     name: "横幅.png",
     mimeType: "image/png",
@@ -322,7 +281,7 @@ test("editing a reply preserves reply-to context in DraftPreview and extreme sin
   await page.keyboard.press("Escape");
 
   await page.getByRole("button", { name: "移除横幅.png" }).click();
-  const tallBuf = Buffer.from(await makePng(180, 900));
+  const tallBuf = await makePng(page, 180, 900);
   await page.getByLabel("添加附件", { exact: true }).setInputFiles({
     name: "一条非常长非常长的竖版长图测试文件名用来检测卡片宽度对齐.png",
     mimeType: "image/png",
@@ -340,11 +299,9 @@ test("editing a reply preserves reply-to context in DraftPreview and extreme sin
 });
 
 test("narrow desktop hover keeps decoupled buttons single-bordered and aligns switch glide height to 32px", async (t) => {
-  const { page, env, messages } = await visit(t);
+  const { page, env, me: owner } = await open(t);
   await page.setViewportSize({ width: 700, height: 900 });
-  const owner = await bootstrap(env, messages);
   const room = await createSpace(env, owner, { name: "器材互助" });
-  await session(page, env.ORIGIN, owner);
 
   await page.goto(`${env.ORIGIN}/s/${room.id}?tab=manage`);
   const action = page.locator(".space-actions button").first();

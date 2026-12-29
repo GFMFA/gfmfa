@@ -5,13 +5,11 @@ import { publish } from "../../src/posts.ts";
 import { archive, createSpace } from "../../src/spaces.ts";
 import { opening } from "../post-data.ts";
 import { app, google, png, stored, upload } from "../provider.ts";
-import { bootstrap } from "../site.ts";
-import { capture, colorsAt, session, visit } from "./browser.ts";
+import { capture, colorsAt, open } from "./browser.ts";
 
 // #104 Scheme A and #107. The breadcrumb remains above both arrangements.
 test("both Drive arrangements preserve the current folder and its actions", async (t) => {
-  const { env, page, messages } = await visit(t);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { env, page } = await open(t);
   await page.emulateMedia({ colorScheme: "dark" });
   await page.goto(env.ORIGIN);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -51,10 +49,8 @@ test("both Drive arrangements preserve the current folder and its actions", asyn
 
 // #98. Both verbs must name the actual target and distinguish recoverability.
 test("Folder removal names the subtree, defaults to cancel and offers Trash recovery", async (t) => {
-  const { env, page, messages } = await visit(t, true);
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, page, me: orgAdmin } = await open(t, true);
   await folder(env, orgAdmin, { space: "commons", name: "初选" });
-  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("初选的操作").click();
@@ -82,12 +78,10 @@ test("Folder removal names the subtree, defaults to cancel and offers Trash reco
 // #104, #107. The browser must actually send only the host's own cookie.
 // https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie
 test("real browser exchanges a separate cookie for grid thumbnails, full images and downloads", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const orgAdmin = await bootstrap(env, messages);
+  const { page, env, me: orgAdmin } = await open(t);
   google(t);
   await stored(env, orgAdmin, "样片一.png", png);
   await stored(env, orgAdmin, "样片二.png", png);
-  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/?tab=drive&layout=grid`);
   const thumb = page.getByRole("img", { name: "样片一.png", exact: true });
   await thumb.waitFor();
@@ -118,15 +112,13 @@ test("real browser exchanges a separate cookie for grid thumbnails, full images 
 // https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/iframe#sandbox
 // #96. Generate an actual document with visible content, independent of HQ.
 test("an isolated PDF preview retains an explicit original download", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const orgAdmin = await bootstrap(env, messages);
+  const { page, env, me: orgAdmin } = await open(t);
   await page.setContent(
     `<h1>布展 · 北门 10:30</h1><p>一楼集合</p><div style="width:120px;height:120px;background:#f0f"></div>`,
   );
   const file = await page.pdf({ format: "A5", printBackground: true });
   google(t);
   await stored(env, orgAdmin, "说明书.pdf", file);
-  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   await page.getByRole("button", { name: "预览说明书.pdf" }).click();
   const frame = page.locator("iframe[title='说明书.pdf']");
@@ -163,14 +155,12 @@ test("an isolated PDF preview retains an explicit original download", async (t) 
 
 // #104 copy modal. #107 names the exact warning and excludes archived destinations.
 test("one copy picker names the destination and confirms wider disclosure", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, page, me: orgAdmin } = await open(t);
   google(t);
   const room = await createSpace(env, orgAdmin, { name: "入选作品", private: true });
   const closed = await createSpace(env, orgAdmin, { name: "去年作品" });
   await archive(env, orgAdmin, { ...closed, archive: true });
   await stored(env, orgAdmin, "展签.jpg", png, room.id);
-  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/s/${room.id}?tab=drive`);
   await page.getByRole("button", { name: "展签.jpg的操作" }).click();
   const copy = page.getByRole("button", { name: "复制到网盘" });
@@ -195,10 +185,8 @@ test("one copy picker names the destination and confirms wider disclosure", asyn
 
 // #107 and #104. Keep a failed item visible after reload. Reselection verifies its contents.
 test("the browser resumes only the missing batch item after reselecting its original", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const orgAdmin = await bootstrap(env, messages);
+  const { page, env } = await open(t);
   google(t, { interrupt: 0 });
-  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   const first = { name: "需要重试.txt", mimeType: "text/plain", buffer: Buffer.from("hello") };
   const other = { ...first, name: "已完成.txt" };
@@ -225,8 +213,7 @@ test("the browser resumes only the missing batch item after reselecting its orig
 
 // #107. Resolve a previously copied link after both a move and a rename.
 test("a File link from a Post follows a later rename and move to its exact row", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { env, page, me: owner } = await open(t);
   google(t);
   const space = "commons";
   const dir = await folder(env, owner, { space, name: "定稿" });
@@ -242,7 +229,6 @@ test("a File link from a Post follows a later rename and move to its exact row",
       },
     ],
   });
-  await session(page, env.ORIGIN, owner);
   await page.goto(`${env.ORIGIN}/?post=${head.post}`);
   const href = await page.getByRole("link", { name: "第一次校样.png" }).getAttribute("href");
   assert.ok(href);
@@ -264,12 +250,10 @@ test("a File link from a Post follows a later rename and move to its exact row",
 
 // #104 and #107. The two navigation controls form one stable pair on a narrow phone.
 test("mobile lightbox keeps previous and next side by side across a photo change", async (t) => {
-  const { page, env, messages } = await visit(t, true);
-  const token = await bootstrap(env, messages);
+  const { page, env, me: token } = await open(t, true);
   google(t);
   await stored(env, token, "北侧入口.png", png);
   await stored(env, token, "南侧展厅下午三点的自然光.png", png);
-  await session(page, env.ORIGIN, token);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   await page.getByRole("button", { name: "预览北侧入口.png" }).tap();
   const dialog = page.getByRole("dialog");
@@ -290,15 +274,13 @@ test("mobile lightbox keeps previous and next side by side across a photo change
 
 // #107. Two interrupted selections keep independent, unambiguous actions.
 test("closing one upload batch names its files and leaves the next batch intact", async (t) => {
-  const { env, page, messages } = await visit(t, true);
-  const owner = await bootstrap(env, messages);
+  const { env, page, me: owner } = await open(t, true);
   google(t);
   const client = app(env, owner);
   const a = upload("清单.txt", png);
   const b = { ...upload("展签.png", png), batch: a.batch };
   const c = upload("第二批.png", png);
   for (const input of [a, b, c]) assert.ok((await client.post("begin", input)).ok);
-  await session(page, env.ORIGIN, owner);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   await page.getByLabel("重新选择清单.txt").waitFor();
   const group = page.getByRole("group").filter({ hasText: "清单.txt" });
@@ -326,10 +308,8 @@ test("closing one upload batch names its files and leaves the next batch intact"
 // #107: closing a tab during the first transfer must not lose a waiting File.
 // https://playwright.dev/docs/api/class-route
 test("leaving during the first transfer retains the whole waiting batch", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
+  const { page, env } = await open(t);
   google(t);
-  await session(page, env.ORIGIN, owner);
   const drive = `${env.ORIGIN}/?tab=drive`;
   await page.goto(drive);
   const held = Promise.withResolvers<void>();
@@ -363,13 +343,11 @@ test("leaving during the first transfer retains the whole waiting batch", async 
 
 // #107 Drive grid and the reported 375 px example. Folders must not crowd out photos.
 test("a phone shows the first pair of photos below three folders without scrolling", async (t) => {
-  const { env, page, messages } = await visit(t, true);
-  const member = await bootstrap(env, messages);
+  const { env, page, me: member } = await open(t, true);
   google(t);
   for (const name of ["印刷样张", "场地记录", "导览手册"])
     await folder(env, member, { space: "commons", name });
   for (const name of ["中庭.png", "午后的展厅.png"]) await stored(env, member, name, png);
-  await session(page, env.ORIGIN, member);
   await page.goto(`${env.ORIGIN}/?tab=drive&layout=grid`);
   const photos = page.getByRole("img", { name: /中庭|午后的展厅/ });
   const first = await photos.first().boundingBox();
@@ -381,11 +359,9 @@ test("a phone shows the first pair of photos below three folders without scrolli
 
 // #102 and #107: share and copy belong to the chosen File in either layout.
 test("file actions stay together and return focus to the chosen File menu", async (t) => {
-  const { env, page, messages } = await visit(t, true);
-  const member = await bootstrap(env, messages);
+  const { env, page, me: member } = await open(t, true);
   google(t);
   await stored(env, member, "中庭.png", png);
-  await session(page, env.ORIGIN, member);
   await page.goto(`${env.ORIGIN}/?tab=drive&layout=grid`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const options = button("中庭.png的操作");
@@ -403,10 +379,8 @@ test("file actions stay together and return focus to the chosen File menu", asyn
 
 // #104 popover placement. A short viewport may fit the menu but not on either side.
 test("a folder menu keeps the last action visible in a short viewport", async (t) => {
-  const { env, page, messages } = await visit(t, true);
-  const member = await bootstrap(env, messages);
+  const { env, page, me: member } = await open(t, true);
   for (let i = 1; i <= 9; i++) await folder(env, member, { name: `样张 ${i}`, space: "commons" });
-  await session(page, env.ORIGIN, member);
   await page.setViewportSize({ width: 375, height: 410 });
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   const options = page.getByRole("button", { name: "样张 4的操作" });
@@ -421,8 +395,7 @@ test("a folder menu keeps the last action visible in a short viewport", async (t
 
 // #107 Drive hierarchy. The two creation actions must read as belonging to this destination.
 test("a short upload destination shares its row with both creation actions on a phone", async (t) => {
-  const { env, page, messages } = await visit(t, true);
-  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  const { env, page } = await open(t, true);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   const folder = await page.getByRole("button", { name: "新建文件夹" }).boundingBox();
   const upload = await page.getByRole("button", { name: "上传文件" }).boundingBox();
@@ -435,11 +408,9 @@ test("a short upload destination shares its row with both creation actions on a 
 
 // #107 File selection. The complete PNG sample is 68 bytes, independently of its name.
 test("the Drive list gives the original size before preview", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const member = await bootstrap(env, messages);
+  const { env, page, me: member } = await open(t);
   google(t);
   await stored(env, member, "日程.png", png);
-  await session(page, env.ORIGIN, member);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   await page.getByRole("button", { name: "预览日程.png" }).waitFor();
   assert.ok(await page.getByText("68 字节", { exact: true }).isVisible());
@@ -447,10 +418,8 @@ test("the Drive list gives the original size before preview", async (t) => {
 
 // #107: Back after entering a Folder restores the parent listing at the same position.
 test("Back from a nested Folder keeps the Member's place in Drive", async (t) => {
-  const { env, page, messages } = await visit(t, true);
-  const member = await bootstrap(env, messages);
+  const { env, page, me: member } = await open(t, true);
   for (let n = 10; n < 28; n++) await folder(env, member, { space: "commons", name: `批次 ${n}` });
-  await session(page, env.ORIGIN, member);
   await page.setViewportSize({ width: 375, height: 560 });
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   const target = page.getByRole("link", { name: "批次 20", exact: true });
@@ -466,10 +435,8 @@ test("Back from a nested Folder keeps the Member's place in Drive", async (t) =>
 
 // #107: the primary row and the adjacent action have distinct hit areas.
 test("Drive highlights only the action under the pointer", async (t) => {
-  const { env, page, messages } = await visit(t);
-  const me = await bootstrap(env, messages);
+  const { env, page, me } = await open(t);
   await folder(env, me, { space: "commons", name: "沿江" });
-  await session(page, env.ORIGIN, me);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   const enter = page.getByRole("main").getByRole("link", { name: "沿江", exact: true });
   await enter.waitFor();
@@ -485,14 +452,12 @@ test("Drive highlights only the action under the pointer", async (t) => {
 
 // #107 stories 36 and 39. Closing the picker keeps the chosen destination.
 test("collapsing the folder picker keeps the path without offering hidden destinations", async (t) => {
-  const { env, page, messages } = await visit(t, true);
-  const me = await bootstrap(env, messages);
+  const { env, page, me } = await open(t, true);
   google(t);
   const space = "commons";
   const chosen = await folder(env, me, { space, name: "初选" });
   await folder(env, me, { space, parent: chosen.id, name: "二轮" });
   await stored(env, me, "南岸.png", png);
-  await session(page, env.ORIGIN, me);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   await page.getByRole("button", { name: "南岸.png的操作" }).tap();
   await page.getByRole("button", { name: "复制到网盘" }).tap();

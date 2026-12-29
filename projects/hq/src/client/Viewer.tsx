@@ -12,7 +12,7 @@ import {
   type Sequence,
   useMedia,
 } from "./media.tsx";
-import { fileSize } from "./ui.tsx";
+import { fileSize, Icon } from "./ui.tsx";
 import "./viewer.css";
 
 function Pdf({ url, asset }: { url: string; asset: Asset }) {
@@ -197,17 +197,7 @@ export function Preview({
               disabled={index === 0}
               onClick={() => move(files[index - 1])}
             >
-              <svg
-                aria-hidden="true"
-                width="18"
-                height="18"
-                viewBox="0 0 18 18"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-              >
-                <path d="M12 3 6 9l6 6" />
-              </svg>
+              <Icon d="M12 3 6 9l6 6" size={18} />
             </button>
             <button
               className="cap"
@@ -216,17 +206,7 @@ export function Preview({
               disabled={index === last}
               onClick={() => move(files[index + 1])}
             >
-              <svg
-                aria-hidden="true"
-                width="18"
-                height="18"
-                viewBox="0 0 18 18"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-              >
-                <path d="m6 3 6 6-6 6" />
-              </svg>
+              <Icon d="m6 3 6 6-6 6" size={18} />
             </button>
           </div>
         )}

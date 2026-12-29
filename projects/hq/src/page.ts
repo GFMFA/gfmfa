@@ -6,7 +6,10 @@ import { discussion, type Link, type Order, type Position } from "./reading.ts";
 import type { DriveItem, Entry, Handle, Member, Post, Reaction } from "./records.ts";
 import { digest, same } from "./secrets.ts";
 import {
+  bylinesOf,
   filterCards,
+  leadRefs,
+  metaCols,
   parseEntryMeta,
   type ReplyCardRow,
   replyCardsSql,
@@ -25,33 +28,85 @@ export interface Query {
 
 export interface PagePreload {
   index: Link[];
-  initialEntries?: Entry[];
-  reactions?: Reaction[];
-  handles?: Handle[];
+  initialEntries: Entry[];
+  reactions: Reaction[];
+  handles: Handle[];
   cards?: ReplyCardRow[];
 }
 
+export const COLLAB_SQL = `SELECT 1 FROM current e LEFT JOIN current t ON t.kind='trash' AND t.id=e.id
+  WHERE e.kind='entry' AND e.post=? AND e.author!=? AND (t.id IS NULL OR t.expires>?) LIMIT 1`;
+
+const TARGET_SQL = `SELECT id, author, seq_num AS seq, ${staticSummary} AS summary,
+  json_extract(data,'$.lead') AS lead, ${metaCols("data", ["reference"])}
+  FROM current e WHERE kind='entry' AND post=? AND trashed=0 AND id IN (SELECT value FROM json_each(?))`;
+
 const pageSize = 30;
+
+export function postBaseStmts(
+  r: ReadSession,
+  postId: string,
+  {
+    narrowView,
+    defaultOldest = false,
+    maxSeq,
+  }: { narrowView?: "gallery" | "table"; defaultOldest?: boolean; maxSeq?: number },
+) {
+  const stmts = [
+    r.sql(
+      `SELECT id, seq_num AS seq, reply_to AS replyTo, (kind='anchor' OR trashed=1) AS unavailable
+       FROM current WHERE kind IN ('entry','anchor') AND post=?${maxSeq !== undefined ? " AND seq_num<=?" : ""} ORDER BY seq_num`,
+      ...(maxSeq !== undefined ? [postId, maxSeq] : [postId]),
+    ),
+    r.sql("SELECT data FROM current WHERE kind='reaction' AND post=?", postId),
+    r.sql(
+      "SELECT data FROM current WHERE kind='handle' AND post=? AND sub_kind='attachment'",
+      postId,
+    ),
+    r.sql(
+      defaultOldest
+        ? "SELECT data FROM current WHERE kind='entry' AND post=? AND trashed=0 ORDER BY seq_num LIMIT 31"
+        : "SELECT data FROM current WHERE kind='entry' AND post=? AND seq_num=1 AND trashed=0",
+      postId,
+    ),
+  ];
+  if (narrowView) {
+    const q = replyCardsSql(postId, narrowView === "table");
+    stmts.push(r.sql(q.sql, ...q.args));
+  }
+  return stmts;
+}
+
+export function parsePostBase(
+  wave: D1Result[],
+  offset: number,
+  maxSeq: number,
+  hasCards: boolean,
+): PagePreload {
+  const index = (
+    wave[offset].results as { id: string; seq: number; replyTo?: string; unavailable: number }[]
+  )
+    .filter((row) => row.seq <= maxSeq)
+    .map((row) => ({ ...row, unavailable: Boolean(row.unavailable) }));
+  return {
+    index,
+    reactions: parseRows<Reaction>(wave[offset + 1]),
+    handles: parseRows<Handle>(wave[offset + 2]),
+    initialEntries: parseRows<Entry>(wave[offset + 3]),
+    cards: hasCards ? (wave[offset + 4].results as ReplyCardRow[]) : undefined,
+  };
+}
 
 async function windowOf(rows: Position[], query: Query, key: string, member: string) {
   const order = query.order ?? "oldest";
-  const sign = (value: string) =>
-    digest(
-      key,
-      "page",
-      member,
-      query.id,
-      query.view ?? "discussion",
-      order,
-      query.filter ?? "",
-      value,
-    );
+  const sign = (v: string) =>
+    digest(key, "page", member, query.id, query.view ?? "discussion", order, query.filter ?? "", v);
   const encode = async (row: Position, side: string) => {
-    const value = [side, row.group, row.seq].join(".");
-    return btoa(`${value}.${await sign(value)}`);
+    const v = `${side}.${row.group}.${row.seq}`;
+    return btoa(`${v}.${await sign(v)}`);
   };
-  let start = 0,
-    end = pageSize;
+  let start = 0;
+  let end = pageSize;
   if (query.target) {
     const at = rows.findIndex((row) => row.id === query.target);
     requireThat(at !== -1);
@@ -65,10 +120,9 @@ async function windowOf(rows: Position[], query: Query, key: string, member: str
       requireThat(false);
     }
     const [side, group, seq, tag] = value.split(".");
-    requireThat(same(tag ?? "", await sign([side, group, seq].join("."))));
-    const direction = order === "newest" ? -1 : 1;
-    const delta = (row: Position) =>
-      direction * (row.group - Number(group) || row.seq - Number(seq));
+    requireThat(same(tag ?? "", await sign(`${side}.${group}.${seq}`)));
+    const dir = order === "newest" ? -1 : 1;
+    const delta = (row: Position) => dir * (row.group - Number(group) || row.seq - Number(seq));
     if (side === "before") {
       end = rows.findLastIndex((row) => delta(row) < 0) + 1;
       start = Math.max(0, end - pageSize);
@@ -79,61 +133,74 @@ async function windowOf(rows: Position[], query: Query, key: string, member: str
     }
   }
   const items = rows.slice(start, end);
-  const previous = start > 0 && items.length ? await encode(items[0], "before") : undefined;
-  const next =
-    end < rows.length && items.length ? await encode(items[items.length - 1], "after") : undefined;
-  return { items, previous, next };
-}
-
-function placeholder(post: Post, seq: number, id = ""): Entry {
   return {
-    id,
-    unavailable: true,
-    post: post.id,
-    space: post.space,
-    seq,
-    author: "",
-    title: "",
-    blocks: [],
-    summary: "",
-    created: 0,
-    published: 0,
-    version: 0,
+    items,
+    previous: start > 0 && items.length ? await encode(items[0], "before") : undefined,
+    next:
+      end < rows.length && items.length
+        ? await encode(items[items.length - 1], "after")
+        : undefined,
   };
 }
 
-function firstRefTarget(entry: Entry): string | null {
-  return entry.meta?.links?.[0] ?? entry.blocks.find(isReference)?.data.target ?? null;
-}
+const placeholder = (post: Post, seq: number, id = ""): Entry => ({
+  id,
+  unavailable: true,
+  post: post.id,
+  space: post.space,
+  seq,
+  author: "",
+  title: "",
+  blocks: [],
+  summary: "",
+  created: 0,
+  published: 0,
+  version: 0,
+});
 
-class PageCache {
+const firstRef = (e: Entry) =>
+  e.meta?.links?.[0] ?? e.blocks.find(isReference)?.data.target ?? null;
+
+type RawTarget = {
+  id: string;
+  author: string;
+  seq: number;
+  summary: string;
+  lead: Lead;
+  refTarget: string | null;
+};
+
+type RawTargetRow = {
+  id: string;
+  author: string;
+  seq: number;
+  summary: string;
+  lead: string | null;
+  meta: string | null;
+  blocks: string | null;
+};
+
+// Deep batched loader for readPage: caches fetched rows across D1 waves so default
+// discussion completes in 2 RTTs and grouped/gallery/table in 3-4 RTTs.
+class PageLoader {
   items = new Map<string, DriveItem>();
   members = new Map<string, Member>();
   handles = new Map<string, Handle>();
   entries = new Map<string, Entry>();
   r: ReadSession;
+  me: Member;
+  post: Post;
   visibleSpaces: string[];
+  results: Link[];
 
-  constructor(r: ReadSession, visibleSpaces: string[], preloaded?: PagePreload) {
+  constructor(r: ReadSession, me: Member, post: Post, visibleSpaces: string[], base: PagePreload) {
     this.r = r;
+    this.me = me;
+    this.post = post;
     this.visibleSpaces = visibleSpaces;
-    for (const h of preloaded?.handles ?? []) this.handles.set(h.id, h);
-    for (const e of preloaded?.initialEntries ?? []) this.entries.set(e.id, e);
-  }
-
-  private queue<T extends { id: string }>(
-    stmts: D1PreparedStatement[],
-    fillers: ((res: D1Result) => void)[],
-    ids: Iterable<string> | undefined,
-    map: Map<string, T>,
-    stmt: (missing: string[]) => D1PreparedStatement,
-  ) {
-    const missing = [...new Set(ids ?? [])].filter((id) => !map.has(id));
-    if (!missing.length) return;
-    stmts.push(stmt(missing));
-    fillers.push((res) => {
-      for (const row of parseRows<T>(res as D1Result<{ data: string }>)) map.set(row.id, row);
-    });
+    this.results = base.index;
+    for (const h of base.handles) this.handles.set(h.id, h);
+    for (const e of base.initialEntries) this.entries.set(e.id, e);
   }
 
   async fetch(
@@ -148,32 +215,29 @@ class PageCache {
   ) {
     const stmts: D1PreparedStatement[] = [];
     const fillers: ((res: D1Result) => void)[] = [];
-    this.queue(stmts, fillers, req.items, this.items, (ids) =>
-      this.r.sql(
-        `SELECT data FROM current WHERE kind='item' AND removed IS NULL
-         AND id IN (SELECT value FROM json_each(?)) AND space IN (SELECT value FROM json_each(?))`,
-        JSON.stringify(ids),
+    const add = <T extends { id: string }>(
+      ids: Iterable<string> | undefined,
+      map: Map<string, T>,
+      build: (missing: string[]) => D1PreparedStatement,
+    ) => {
+      const missing = [...new Set(ids ?? [])].filter((id) => !map.has(id));
+      if (!missing.length) return;
+      stmts.push(build(missing));
+      fillers.push((res) => {
+        for (const row of parseRows<T>(res)) map.set(row.id, row);
+      });
+    };
+    add(req.items, this.items, (ids) =>
+      this.r.inStmt(
+        "item",
+        ids,
+        "removed IS NULL AND space IN (SELECT value FROM json_each(?))",
         JSON.stringify(this.visibleSpaces),
       ),
     );
-    this.queue(stmts, fillers, req.members, this.members, (ids) =>
-      this.r.sql(
-        "SELECT data FROM current WHERE kind='member' AND id IN (SELECT value FROM json_each(?))",
-        JSON.stringify(ids),
-      ),
-    );
-    this.queue(stmts, fillers, req.handles, this.handles, (ids) =>
-      this.r.sql(
-        "SELECT data FROM current WHERE kind='handle' AND id IN (SELECT value FROM json_each(?))",
-        JSON.stringify(ids),
-      ),
-    );
-    this.queue(stmts, fillers, req.entries, this.entries, (ids) =>
-      this.r.sql(
-        "SELECT data FROM current WHERE kind='entry' AND trashed=0 AND id IN (SELECT value FROM json_each(?))",
-        JSON.stringify(ids),
-      ),
-    );
+    add(req.members, this.members, (ids) => this.r.inStmt("member", ids));
+    add(req.handles, this.handles, (ids) => this.r.inStmt("handle", ids));
+    add(req.entries, this.entries, (ids) => this.r.inStmt("entry", ids, "trashed=0"));
     const extraStart = stmts.length;
     stmts.push(...(req.extra ?? []));
     if (!stmts.length) return [] as D1Result[];
@@ -181,336 +245,226 @@ class PageCache {
     for (let i = 0; i < fillers.length; i++) fillers[i](wave[i]);
     return wave.slice(extraStart);
   }
-}
 
-type RawTarget = {
-  id: string;
-  author: string;
-  seq: number;
-  summary: string;
-  lead: Lead;
-  refTarget: string | null;
-};
-
-const TARGET_SQL = `SELECT id, author, seq_num AS seq, ${staticSummary} AS summary,
-  json_extract(data,'$.lead') AS lead,
-  json_extract(data,'$.meta') AS meta,
-  CASE WHEN json_extract(data,'$.meta') IS NULL AND instr(data,'"reference"')>0
-    THEN json_extract(data,'$.blocks') END AS blocks
-  FROM current e WHERE kind='entry' AND post=? AND trashed=0
-  AND id IN (SELECT value FROM json_each(?))`;
-
-const COLLAB_SQL = `SELECT 1 FROM current e LEFT JOIN current t ON t.kind='trash' AND t.id=e.id
-  WHERE e.kind='entry' AND e.post=? AND e.author!=?
-  AND (t.id IS NULL OR t.expires>?) LIMIT 1`;
-
-function narrowDeps(cards: ReplyCardRow[], term: string) {
-  const items = new Set<string>();
-  const members = new Set<string>();
-  const handles = new Set<string>();
-  for (const card of cards) {
-    const meta = parseEntryMeta(card.meta, card.blocks, false);
-    for (const id of meta.links) items.add(id);
-    for (const id of meta.attachments) handles.add(id);
-    if (!term || !card.lead) continue;
-    for (const p of JSON.parse(card.lead) as Lead) {
-      if (typeof p !== "string" && p.kind === "mention") members.add(p.member);
+  async narrow(
+    ordered: Position[],
+    view: "gallery" | "table",
+    filter: string,
+    initial?: ReplyCardRow[],
+  ) {
+    let cards = initial;
+    if (!cards) {
+      const q = replyCardsSql(this.post.id, view === "table");
+      cards = (await this.r.batch([this.r.sql(q.sql, ...q.args)]))[0].results as ReplyCardRow[];
     }
-  }
-  return { items, members, handles };
-}
-
-function buildRawTargets(targetIds: string[], cache: PageCache, fetched?: D1Result): RawTarget[] {
-  const out: RawTarget[] = [];
-  for (const id of targetIds) {
-    const t = cache.entries.get(id);
-    if (!t || t.trashed) continue;
-    out.push({
-      id: t.id,
-      author: t.author,
-      seq: t.seq,
-      summary: t.lead ? "" : t.summary,
-      lead: t.lead ?? [],
-      refTarget: !t.lead && !t.summary ? firstRefTarget(t) : null,
-    });
-  }
-  for (const row of (fetched?.results ?? []) as {
-    id: string;
-    author: string;
-    seq: number;
-    summary: string;
-    lead: string | null;
-    meta: string | null;
-    blocks: string | null;
-  }[]) {
-    const lead: Lead = !row.summary && row.lead ? JSON.parse(row.lead) : [];
-    const refTarget =
-      !row.summary && !lead.length
-        ? (parseEntryMeta(row.meta, row.blocks, false).links[0] ?? null)
-        : null;
-    out.push({
-      id: row.id,
-      author: row.author,
-      seq: row.seq,
-      summary: row.summary,
-      lead,
-      refTarget,
-    });
-  }
-  return out;
-}
-
-async function loadBase(
-  r: ReadSession,
-  post: Post,
-  narrowView: "gallery" | "table" | undefined,
-  cache: PageCache,
-  preloaded?: PagePreload,
-) {
-  if (preloaded) {
-    return {
-      results: preloaded.index,
-      postReactions: preloaded.reactions ?? [],
-      cards: preloaded.cards,
-    };
-  }
-  const stmts: D1PreparedStatement[] = [
-    r.sql(
-      `SELECT id, seq_num AS seq, reply_to AS replyTo,
-       (kind='anchor' OR trashed=1) AS unavailable FROM current
-       WHERE kind IN ('entry','anchor') AND post=? AND seq_num<=? ORDER BY seq_num`,
-      post.id,
-      post.last,
-    ),
-    r.sql("SELECT data FROM current WHERE kind='reaction' AND post=?", post.id),
-    r.sql(
-      "SELECT data FROM current WHERE kind='handle' AND post=? AND sub_kind='attachment'",
-      post.id,
-    ),
-    r.sql(
-      "SELECT data FROM current WHERE kind='entry' AND post=? AND seq_num=1 AND trashed=0",
-      post.id,
-    ),
-  ];
-  if (narrowView) {
-    const q = replyCardsSql(post.id);
-    stmts.push(r.sql(q.sql, ...q.args));
-  }
-  const wave = await r.batch(stmts);
-  for (const h of parseRows<Handle>(wave[2] as D1Result<{ data: string }>))
-    cache.handles.set(h.id, h);
-  for (const e of parseRows<Entry>(wave[3] as D1Result<{ data: string }>))
-    cache.entries.set(e.id, e);
-  return {
-    results: wave[0].results as Link[],
-    postReactions: parseRows<Reaction>(wave[1] as D1Result<{ data: string }>),
-    cards: narrowView ? (wave[4].results as ReplyCardRow[]) : undefined,
-  };
-}
-
-async function applyNarrow(
-  r: ReadSession,
-  post: Post,
-  cache: PageCache,
-  ordered: Position[],
-  results: Link[],
-  narrowView: "gallery" | "table",
-  filter: string,
-  initialCards?: ReplyCardRow[],
-) {
-  let cards = initialCards;
-  if (!cards) {
-    const q = replyCardsSql(post.id);
-    const [cRes] = await r.batch([r.sql(q.sql, ...q.args)]);
-    cards = cRes.results as ReplyCardRow[];
-  }
-  await cache.fetch(narrowDeps(cards, filter.trim()));
-  const narrowNames = Object.fromEntries(
-    [...cache.members.values()].map((m) => [m.id, { name: m.displayName || m.realName }]),
-  );
-  return filterCards(
-    ordered,
-    results,
-    cards,
-    cache.handles,
-    Object.fromEntries(cache.items),
-    narrowNames,
-    narrowView,
-    filter,
-  );
-}
-
-function collectSecondaryDeps(
-  me: Member,
-  entries: Entry[],
-  reactions: Reaction[],
-  cache: PageCache,
-) {
-  const targetIds = [
-    ...new Set(
-      entries.flatMap((row) => [
-        ...(row.replyTo ? [row.replyTo] : []),
-        ...elements(row.blocks).flatMap((i) => (i.kind === "citation" ? [i.entry] : [])),
-      ]),
-    ),
-  ];
-  const refIds = [
-    ...new Set(entries.flatMap((row) => row.blocks.filter(isReference).map((b) => b.data.target))),
-  ];
-  const memberIds = new Set<string>([
-    me.id,
-    ...reactions.map((row) => row.member),
-    ...entries.flatMap((row) => [
-      row.author,
-      ...elements(row.blocks).flatMap((i) => (i.kind === "mention" ? [i.member] : [])),
-    ]),
-  ]);
-  const itemIds = new Set<string>(refIds);
-  for (const id of targetIds) {
-    const t = cache.entries.get(id);
-    if (!t || t.trashed) continue;
-    memberIds.add(t.author);
-    for (const p of t.lead ?? []) {
-      if (typeof p !== "string" && p.kind === "mention") memberIds.add(p.member);
-    }
-    if (!t.summary && !t.lead) {
-      const ref = firstRefTarget(t);
-      if (ref) itemIds.add(ref);
-    }
-  }
-  const handleIds = entries.flatMap((e) => e.blocks.filter(isAttachment).map((b) => b.data.handle));
-  const uncachedTargets = targetIds.filter((id) => !cache.entries.has(id));
-  return { targetIds, refIds, memberIds, itemIds, handleIds, uncachedTargets };
-}
-
-function collectTargetExtras(rawTargets: RawTarget[], indexSeqs: Record<string, { seq: number }>) {
-  const extraMembers = new Set<string>();
-  const extraItems = new Set<string>();
-  const extraCitations = new Set<string>();
-  for (const t of rawTargets) {
-    extraMembers.add(t.author);
-    for (const p of t.lead) {
-      if (typeof p === "string") continue;
-      if (p.kind === "mention") extraMembers.add(p.member);
-      else if (!indexSeqs[p.entry]) extraCitations.add(p.entry);
-    }
-    if (t.refTarget) extraItems.add(t.refTarget);
-  }
-  return { extraMembers, extraItems, extraCitations };
-}
-
-async function resolveTargets(
-  r: ReadSession,
-  post: Post,
-  cache: PageCache,
-  results: Link[],
-  rawTargets: RawTarget[],
-  linkVersions: Record<string, number>,
-) {
-  const indexSeqs: Record<string, { seq: number }> = Object.fromEntries(
-    results.filter((x) => !x.unavailable).map((x) => [x.id, { seq: x.seq }]),
-  );
-  const { extraMembers, extraItems, extraCitations } = collectTargetExtras(rawTargets, indexSeqs);
-  const citExtra = extraCitations.size
-    ? [
-        r.sql(
-          "SELECT id, seq_num AS seq FROM current WHERE kind='entry' AND post=? AND trashed=0 AND id IN (SELECT value FROM json_each(?))",
-          post.id,
-          JSON.stringify([...extraCitations]),
-        ),
-      ]
-    : [];
-  const [citRes] = await cache.fetch(
-    { items: extraItems, members: extraMembers, extra: citExtra },
-    true,
-  );
-  for (const c of (citRes?.results ?? []) as { id: string; seq: number }[]) indexSeqs[c.id] = c;
-
-  const bylines = Object.fromEntries(
-    [...cache.members.values()].map((m) => [
-      m.id,
-      { name: m.displayName || m.realName, active: m.active, avatar: m.avatar },
-    ]),
-  );
-  const targets: Record<string, Pick<Entry, "author" | "id" | "seq" | "summary">> = {};
-  for (const row of rawTargets) {
-    let summary = row.summary;
-    if (!summary && row.lead.length) {
-      summary = sentence(row.lead, bylines, indexSeqs);
-    } else if (!summary && row.refTarget) {
-      const item = cache.items.get(row.refTarget);
-      linkVersions[row.refTarget] = item?.version ?? 0;
-      summary = item?.name ?? "此内容不可用";
-    }
-    targets[row.id] = { id: row.id, author: row.author, seq: row.seq, summary };
-  }
-  return { bylines, targets };
-}
-
-function buildAssetsAndLinks(
-  opening: Entry,
-  replies: Entry[],
-  entries: Entry[],
-  refIds: string[],
-  cache: PageCache,
-  bylines: Record<string, { name: string; active: boolean; avatar?: string }>,
-  targets: Record<string, Pick<Entry, "author" | "id" | "seq" | "summary">>,
-  linkVersions: Record<string, number>,
-) {
-  for (const row of [opening, ...replies]) {
-    if (row.lead) row.summary = sentence(row.lead, bylines, targets);
-  }
-  const links: Record<string, DriveItem> = {};
-  for (const id of refIds) {
-    const item = cache.items.get(id);
-    if (item) links[id] = item;
-    linkVersions[id] = item?.version ?? 0;
-  }
-  if (!opening.summary) {
-    const link = opening.blocks.find(isReference);
-    if (link) opening.summary = links[link.data.target]?.name ?? "此内容不可用";
-  }
-  const owners = new Set(entries.map((e) => e.id));
-  const entryAssets: Record<string, Asset> = {};
-  for (const e of entries) {
-    for (const block of e.blocks.filter(isAttachment)) {
-      const h = cache.handles.get(block.data.handle);
-      if (h && h.kind === "attachment" && owners.has(h.owner)) {
-        entryAssets[h.id] = { id: h.id, name: h.name, bytes: h.bytes, mime: h.mime };
+    const items = new Set<string>();
+    const members = new Set<string>();
+    const handles = new Set<string>();
+    for (const card of cards) {
+      const meta = parseEntryMeta(card.meta, card.blocks, false);
+      for (const id of meta.links) items.add(id);
+      for (const id of meta.attachments) handles.add(id);
+      if (filter.trim() && card.lead) {
+        for (const m of leadRefs(JSON.parse(card.lead) as Lead).mentions) members.add(m);
       }
     }
+    await this.fetch({ items, members, handles });
+    return filterCards(
+      ordered,
+      this.results,
+      cards,
+      this.handles,
+      Object.fromEntries(this.items),
+      bylinesOf(this.members.values()),
+      view,
+      filter,
+    );
   }
-  return { links, assets: entryAssets };
-}
 
-async function loadWindowEntries(
-  r: ReadSession,
-  post: Post,
-  me: Member,
-  results: Link[],
-  neededIds: string[],
-  firstId: string | undefined,
-  cache: PageCache,
-) {
-  const unavailableSet = new Set(results.filter((x) => x.unavailable).map((x) => x.id));
-  const missingEntries = neededIds.filter(
-    (id) => !unavailableSet.has(id) && !cache.entries.has(id),
-  );
-  if (!missingEntries.length) return { shared: false, collabChecked: false };
   // Coalesce replyTo targets (known from index) and collab check into window-entry fetch.
-  const indexById = new Map(results.map((x) => [x.id, x]));
-  const knownReplyTargets = neededIds
-    .map((id) => indexById.get(id)?.replyTo)
-    .filter((id): id is string => !!id && !unavailableSet.has(id) && !cache.entries.has(id));
-  const openingPre = firstId ? cache.entries.get(firstId) : undefined;
-  const checkCollab = !!openingPre && openingPre.author === me.id && !openingPre.unavailable;
-  const extra = checkCollab ? [r.sql(COLLAB_SQL, post.id, openingPre.author, r.now)] : [];
-  const extraRes = await cache.fetch({ entries: [...missingEntries, ...knownReplyTargets], extra });
-  return { shared: checkCollab && extraRes[0].results.length > 0, collabChecked: checkCollab };
+  async loadWindow(neededIds: string[], firstId: string | undefined) {
+    const unavailable = new Set(this.results.filter((x) => x.unavailable).map((x) => x.id));
+    const missing = neededIds.filter((id) => !unavailable.has(id) && !this.entries.has(id));
+    if (!missing.length) return { shared: false, collabChecked: false };
+    const indexById = new Map(this.results.map((x) => [x.id, x]));
+    const replyTargets = neededIds
+      .map((id) => indexById.get(id)?.replyTo)
+      .filter((id): id is string => !!id && !unavailable.has(id) && !this.entries.has(id));
+    const openPre = firstId ? this.entries.get(firstId) : undefined;
+    const collabAuthor =
+      openPre && openPre.author === this.me.id && !openPre.unavailable ? openPre.author : undefined;
+    const extraRes = await this.fetch({
+      entries: [...missing, ...replyTargets],
+      extra: collabAuthor ? [this.r.sql(COLLAB_SQL, this.post.id, collabAuthor, this.r.now)] : [],
+    });
+    return {
+      shared: !!collabAuthor && extraRes[0].results.length > 0,
+      collabChecked: !!collabAuthor,
+    };
+  }
+
+  collectDeps(entries: Entry[], reactions: Reaction[]) {
+    const targetIds = [
+      ...new Set(
+        entries.flatMap((e) => [
+          ...(e.replyTo ? [e.replyTo] : []),
+          ...elements(e.blocks).flatMap((i) => (i.kind === "citation" ? [i.entry] : [])),
+        ]),
+      ),
+    ];
+    const refIds = [
+      ...new Set(entries.flatMap((e) => e.blocks.filter(isReference).map((b) => b.data.target))),
+    ];
+    const memberIds = new Set<string>([
+      this.me.id,
+      ...reactions.map((x) => x.member),
+      ...entries.flatMap((e) => [
+        e.author,
+        ...elements(e.blocks).flatMap((i) => (i.kind === "mention" ? [i.member] : [])),
+      ]),
+    ]);
+    const itemIds = new Set<string>(refIds);
+    const rawTargets: RawTarget[] = [];
+    const uncached: string[] = [];
+    for (const id of targetIds) {
+      const t = this.entries.get(id);
+      if (!t) {
+        uncached.push(id);
+        continue;
+      }
+      if (t.trashed) continue;
+      const lead = t.lead ?? [];
+      const refTarget = !t.lead && !t.summary ? firstRef(t) : null;
+      memberIds.add(t.author);
+      for (const m of leadRefs(lead).mentions) memberIds.add(m);
+      if (refTarget) itemIds.add(refTarget);
+      rawTargets.push({
+        id: t.id,
+        author: t.author,
+        seq: t.seq,
+        summary: t.lead ? "" : t.summary,
+        lead,
+        refTarget,
+      });
+    }
+    const handleIds = entries.flatMap((e) =>
+      e.blocks.filter(isAttachment).map((b) => b.data.handle),
+    );
+    return { refIds, memberIds, itemIds, handleIds, rawTargets, uncached };
+  }
+
+  async resolveTargets(rawTargets: RawTarget[], linkVersions: Record<string, number>) {
+    const indexSeqs: Record<string, { seq: number }> = Object.fromEntries(
+      this.results.filter((x) => !x.unavailable).map((x) => [x.id, { seq: x.seq }]),
+    );
+    const extraMembers = new Set<string>();
+    const extraItems = new Set<string>();
+    const extraCitations = new Set<string>();
+    for (const t of rawTargets) {
+      extraMembers.add(t.author);
+      const refs = leadRefs(t.lead);
+      for (const m of refs.mentions) extraMembers.add(m);
+      for (const c of refs.citations) if (!indexSeqs[c]) extraCitations.add(c);
+      if (t.refTarget) extraItems.add(t.refTarget);
+    }
+    const [citRes] = await this.fetch(
+      {
+        items: extraItems,
+        members: extraMembers,
+        extra: extraCitations.size
+          ? [
+              this.r.sql(
+                "SELECT id, seq_num AS seq FROM current WHERE kind='entry' AND post=? AND trashed=0 AND id IN (SELECT value FROM json_each(?))",
+                this.post.id,
+                JSON.stringify([...extraCitations]),
+              ),
+            ]
+          : [],
+      },
+      true,
+    );
+    for (const c of (citRes?.results ?? []) as { id: string; seq: number }[]) indexSeqs[c.id] = c;
+
+    const bylines = bylinesOf(this.members.values());
+    const targets: Record<string, Pick<Entry, "author" | "id" | "seq" | "summary">> = {};
+    for (const row of rawTargets) {
+      let summary = row.summary;
+      if (!summary && row.lead.length) summary = sentence(row.lead, bylines, indexSeqs);
+      else if (!summary && row.refTarget) {
+        const item = this.items.get(row.refTarget);
+        linkVersions[row.refTarget] = item?.version ?? 0;
+        summary = item?.name ?? "此内容不可用";
+      }
+      targets[row.id] = { id: row.id, author: row.author, seq: row.seq, summary };
+    }
+    return { bylines, targets };
+  }
+
+  packPayload(
+    opening: Entry,
+    replies: Entry[],
+    entries: Entry[],
+    refIds: string[],
+    bylines: Record<string, { name: string; active: boolean; avatar?: string }>,
+    targets: Record<string, Pick<Entry, "author" | "id" | "seq" | "summary">>,
+    linkVersions: Record<string, number>,
+  ) {
+    for (const row of [opening, ...replies]) {
+      if (row.lead) row.summary = sentence(row.lead, bylines, targets);
+    }
+    const links: Record<string, DriveItem> = {};
+    for (const id of refIds) {
+      const item = this.items.get(id);
+      if (item) links[id] = item;
+      linkVersions[id] = item?.version ?? 0;
+    }
+    if (!opening.summary) {
+      const link = opening.blocks.find(isReference);
+      if (link) opening.summary = links[link.data.target]?.name ?? "此内容不可用";
+    }
+    const owners = new Set(entries.map((e) => e.id));
+    const assets: Record<string, Asset> = {};
+    for (const e of entries) {
+      for (const block of e.blocks.filter(isAttachment)) {
+        const h = this.handles.get(block.data.handle);
+        if (h?.kind === "attachment" && owners.has(h.owner))
+          assets[h.id] = { id: h.id, name: h.name, bytes: h.bytes, mime: h.mime };
+      }
+    }
+    return { links, assets };
+  }
+  async loadSecondary(
+    opening: Entry,
+    entries: Entry[],
+    reactions: Reaction[],
+    win: { shared: boolean; collabChecked: boolean },
+  ) {
+    const deps = this.collectDeps(entries, reactions);
+    const needCollab = !win.collabChecked && opening.author === this.me.id && !opening.unavailable;
+    const extra: D1PreparedStatement[] = [];
+    const tgtIdx = deps.uncached.length
+      ? extra.push(this.r.sql(TARGET_SQL, this.post.id, JSON.stringify(deps.uncached))) - 1
+      : -1;
+    const collabIdx = needCollab
+      ? extra.push(this.r.sql(COLLAB_SQL, this.post.id, opening.author, this.r.now)) - 1
+      : -1;
+    const secRes = await this.fetch(
+      { items: deps.itemIds, members: deps.memberIds, handles: deps.handleIds, extra },
+      !deps.uncached.length,
+    );
+    const shared = collabIdx >= 0 ? secRes[collabIdx].results.length > 0 : win.shared;
+    for (const row of (tgtIdx >= 0 ? secRes[tgtIdx].results : []) as RawTargetRow[]) {
+      const lead: Lead = !row.summary && row.lead ? JSON.parse(row.lead) : [];
+      const refTarget =
+        !row.summary && !lead.length
+          ? (parseEntryMeta(row.meta, row.blocks, false).links[0] ?? null)
+          : null;
+      deps.rawTargets.push({ ...row, lead, refTarget });
+    }
+    return { shared, refIds: deps.refIds, rawTargets: deps.rawTargets };
+  }
 }
 
-// Deep batched readPage over ReadSession: 2 D1 RTTs for default discussion,
-// 3 D1 RTTs for grouped/newest/cursor/gallery (down from 17-22 serial RTTs).
 export async function readPage(
   r: ReadSession,
   key: string,
@@ -526,37 +480,34 @@ export async function readPage(
     query.view === "gallery" || (query.view === "table" && !!(query.filter ?? "").trim())
       ? query.view
       : undefined;
-
-  const cache = new PageCache(r, visibleSpaces, preloaded);
-  const { results, postReactions, cards } = await loadBase(r, post, narrowView, cache, preloaded);
+  const base =
+    preloaded ??
+    parsePostBase(
+      await r.batch(postBaseStmts(r, post.id, { narrowView, maxSeq: post.last })),
+      0,
+      post.last,
+      !!narrowView,
+    );
+  const loader = new PageLoader(r, me, post, visibleSpaces, base);
+  const results = base.index;
   const first = results[0];
   const ordered = discussion(results, query.order ?? "oldest");
   const narrowed = narrowView
-    ? await applyNarrow(r, post, cache, ordered, results, narrowView, query.filter ?? "", cards)
+    ? await loader.narrow(ordered, narrowView, query.filter ?? "", base.cards)
     : { rows: ordered, withoutImages: 0 };
 
   let target = query.target === first?.id ? undefined : query.target;
-  if (refreshing && target) {
-    const lost = results.find((row) => row.id === target && row.unavailable);
-    if (lost)
-      target = (narrowed.rows.find((row) => row.seq >= lost.seq) ?? narrowed.rows.at(-1))?.id;
-  }
+  const lost =
+    refreshing && target ? results.find((row) => row.id === target && row.unavailable) : undefined;
+  if (lost) target = (narrowed.rows.find((row) => row.seq >= lost.seq) ?? narrowed.rows.at(-1))?.id;
   const { items, previous, next } = await windowOf(narrowed.rows, { ...query, target }, key, me.id);
   const neededIds = [
     ...new Set([first?.id, ...items.map((row) => row.id)].filter((x): x is string => !!x)),
   ];
-  let { shared, collabChecked } = await loadWindowEntries(
-    r,
-    post,
-    me,
-    results,
-    neededIds,
-    first?.id,
-    cache,
-  );
 
+  const win = await loader.loadWindow(neededIds, first?.id);
   const entries = neededIds.flatMap((id) => {
-    const e = cache.entries.get(id);
+    const e = loader.entries.get(id);
     return e && !e.trashed ? [e] : [];
   });
   const map = new Map(entries.map((row) => [row.id, row]));
@@ -565,47 +516,25 @@ export async function readPage(
     ...(map.get(row.id) ?? placeholder(post, row.seq, row.id)),
     group: row.group,
   }));
-  const reactions = postReactions.filter((row) => map.has(row.entry));
+  const reactions = base.reactions.filter((row) => map.has(row.entry));
 
-  const deps = collectSecondaryDeps(me, entries, reactions, cache);
-  const needCollab = !collabChecked && opening.author === me.id && !opening.unavailable;
-  const extra: D1PreparedStatement[] = [];
-  const tgtIdx = deps.uncachedTargets.length ? extra.length : -1;
-  if (deps.uncachedTargets.length)
-    extra.push(r.sql(TARGET_SQL, post.id, JSON.stringify(deps.uncachedTargets)));
-  const collabIdx = needCollab ? extra.length : -1;
-  if (needCollab) extra.push(r.sql(COLLAB_SQL, post.id, opening.author, r.now));
-  const secRes = await cache.fetch(
-    { items: deps.itemIds, members: deps.memberIds, handles: deps.handleIds, extra },
-    !deps.uncachedTargets.length,
-  );
-  if (collabIdx >= 0) shared = secRes[collabIdx].results.length > 0;
-
-  const rawTargets = buildRawTargets(
-    deps.targetIds,
-    cache,
-    tgtIdx >= 0 ? secRes[tgtIdx] : undefined,
+  const { shared, refIds, rawTargets } = await loader.loadSecondary(
+    opening,
+    entries,
+    reactions,
+    win,
   );
   const linkVersions: Record<string, number> = {};
-  const { bylines, targets } = await resolveTargets(
-    r,
-    post,
-    cache,
-    results,
-    rawTargets,
-    linkVersions,
-  );
-  const { links, assets } = buildAssetsAndLinks(
+  const { bylines, targets } = await loader.resolveTargets(rawTargets, linkVersions);
+  const { links, assets } = loader.packPayload(
     opening,
     replies,
     entries,
-    deps.refIds,
-    cache,
+    refIds,
     bylines,
     targets,
     linkVersions,
   );
-
   return {
     post,
     opening,

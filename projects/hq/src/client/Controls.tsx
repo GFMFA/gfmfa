@@ -1,5 +1,7 @@
 import {
   createContext,
+  type FormEvent,
+  type MouseEvent,
   type ReactNode,
   useContext,
   useEffect,
@@ -10,7 +12,141 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useTask } from "./api.ts";
-import { glideHandlers } from "./ui.tsx";
+import { glideHandlers, Icon } from "./ui.tsx";
+
+export function hidePopover(event: MouseEvent<HTMLElement>) {
+  event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+}
+
+export function MemberSearch({
+  value,
+  onChange,
+  className,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  className?: string;
+}) {
+  return (
+    <input
+      type="search"
+      className={className}
+      aria-label="查找成员"
+      placeholder="姓名、显示名或拼音"
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+    />
+  );
+}
+
+export function OptionMenu<T extends string>({
+  label,
+  items,
+  value,
+  select,
+  filter,
+}: {
+  label: string;
+  items: Record<T, string>;
+  value: T;
+  select: (key: T) => void;
+  filter?: (key: T) => boolean;
+}) {
+  const keys = (Object.keys(items) as T[]).filter((k) => !filter || filter(k));
+  return (
+    <div className="end order">
+      <Popover label={label} caption={items[value]}>
+        {keys.map((key) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={key === value}
+            onClick={(e) => {
+              hidePopover(e);
+              select(key);
+            }}
+          >
+            {items[key]}
+          </button>
+        ))}
+      </Popover>
+    </div>
+  );
+}
+
+export function DialogFooter({
+  close,
+  submit,
+  disabled,
+  cancelDisabled,
+  destructive,
+  onConfirm,
+  prefix,
+  className = "row",
+}: {
+  close: () => void;
+  submit: string;
+  disabled?: boolean;
+  cancelDisabled?: boolean;
+  destructive?: boolean;
+  onConfirm?: () => void;
+  prefix?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={className}>
+      {prefix}
+      <button type="button" className="end" disabled={cancelDisabled} onClick={close}>
+        取消
+      </button>
+      <button
+        type={onConfirm ? "button" : "submit"}
+        className={destructive ? "primary irreversible" : "primary"}
+        disabled={disabled}
+        onClick={onConfirm}
+      >
+        {submit}
+      </button>
+    </div>
+  );
+}
+
+export function FormDialog({
+  title,
+  submit,
+  busy,
+  blocked,
+  error,
+  close,
+  onSubmit,
+  children,
+}: {
+  title: string;
+  submit: string;
+  busy?: boolean;
+  blocked?: string;
+  error?: string;
+  close: () => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>, data: FormData) => void;
+  children: ReactNode;
+}) {
+  return (
+    <Dialog title={title} close={close}>
+      <form
+        className="stack"
+        onSubmit={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onSubmit(event, new FormData(event.currentTarget));
+        }}
+      >
+        {children}
+        <ErrorText message={blocked || error} />
+        <DialogFooter close={close} submit={submit} disabled={busy || !!blocked} />
+      </form>
+    </Dialog>
+  );
+}
 
 export function Unavailable() {
   return (
@@ -119,11 +255,13 @@ export function ErrorText({ message, retry }: { message?: string; retry?: () => 
 
 export function Dialog({
   title,
+  hideTitle,
   dismissOnOutside,
   children,
   close,
 }: {
   title: string;
+  hideTitle?: boolean;
   dismissOnOutside?: boolean;
   children: ReactNode;
   close: () => void;
@@ -147,7 +285,9 @@ export function Dialog({
         if (!event.currentTarget.querySelector('form[aria-busy="true"]')) close();
       }}
     >
-      <h2 id={id}>{title}</h2>
+      <h2 id={id} className={hideTitle ? "sr-only" : undefined}>
+        {title}
+      </h2>
       {children}
     </dialog>,
     document.body,
@@ -177,24 +317,20 @@ export function Confirm({
       <div className="stack decision">
         {children}
         <ErrorText message={blocked || task.error} />
-        <div className="row wrap">
-          <button type="button" className="end" disabled={task.busy} onClick={close}>
-            取消
-          </button>
-          <button
-            type="button"
-            className={destructive ? "primary irreversible" : "primary"}
-            disabled={task.busy || !!blocked}
-            onClick={() =>
-              task.run(async () => {
-                await accept();
-                close();
-              })
-            }
-          >
-            {confirm}
-          </button>
-        </div>
+        <DialogFooter
+          className="row wrap"
+          close={close}
+          submit={confirm}
+          cancelDisabled={task.busy}
+          disabled={task.busy || !!blocked}
+          destructive={destructive}
+          onConfirm={() =>
+            task.run(async () => {
+              await accept();
+              close();
+            })
+          }
+        />
       </div>
     </Dialog>
   );
@@ -369,22 +505,7 @@ export function Switch<T extends string>({
           title={icons && items[key]}
           onClick={() => select(key)}
         >
-          {icons ? (
-            <svg
-              aria-hidden="true"
-              width="18"
-              height="18"
-              viewBox="0 0 18 18"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinejoin="round"
-            >
-              <path d={icons[key]} />
-            </svg>
-          ) : (
-            items[key]
-          )}
+          {icons ? <Icon d={icons[key]} size={18} round /> : items[key]}
         </button>
       ))}
     </fieldset>

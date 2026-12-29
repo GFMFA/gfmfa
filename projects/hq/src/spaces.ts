@@ -1,15 +1,6 @@
 import type { Env } from "../cloudflare.config.ts";
-import {
-  actorStmt,
-  type Change,
-  parseRow,
-  readBatch,
-  requireActor,
-  requireThat,
-  transact,
-} from "./database.ts";
-import { usage } from "./handles.ts";
-import type { Space } from "./records.ts";
+import { type Change, readConsistent, requireThat, transact } from "./database.ts";
+import { USAGE_SQL, usage } from "./handles.ts";
 import {
   access,
   actor,
@@ -18,6 +9,7 @@ import {
   memberTx,
   newSpace,
   orphan,
+  readSpace,
   scrubSpace,
   spaceTx,
   steward,
@@ -55,33 +47,23 @@ export async function createSpace(
 }
 
 export async function overview(env: Env, token: string, { id }: { id: string }) {
-  const { results } = await readBatch(env, (db, now) => [
-    actorStmt(db, token, now),
-    db.prepare("SELECT data FROM current WHERE kind='space' AND id=?").bind(id),
-    db
-      .prepare(
-        `SELECT coalesce(sum(json_extract(h.data,'$.bytes')),0) AS bytes FROM current h
-         LEFT JOIN current i ON i.kind='item' AND i.id=h.owner
-         LEFT JOIN current r ON r.kind='recycled' AND r.id=i.removed
-         WHERE h.kind='handle' AND h.sub_kind IN ('attachment','file') AND h.space=?
-           AND (r.id IS NULL OR r.expires>?)
-           AND NOT EXISTS (SELECT 1 FROM current t WHERE t.kind='trash'
-            AND t.id IN (h.owner,h.post) AND t.expires<=?)`,
-      )
-      .bind(id, now, now),
-  ]);
-  const me = requireActor(results[0] as D1Result<{ data: string }>);
-  const space = parseRow<Space>(results[1] as D1Result<{ data: string }>);
-  requireThat(space && canRead(space, me));
-  const bytes = (results[2].results[0] as { bytes: number } | undefined)?.bytes ?? 0;
-  return {
-    ...summary(space, me),
-    bytes: steward(space, me) ? bytes : undefined,
-    description: space.description,
-    version: space.version,
-    managers: space.managers,
-    members: Object.keys(space.joined),
-  };
+  return readConsistent(env, async (r) => {
+    const [actorRes, spaceRes, bytesRes] = await r.batch([
+      r.actor(token),
+      r.getStmt("space", id),
+      r.sql(USAGE_SQL, id, r.now, r.now),
+    ]);
+    const { me, space } = readSpace(actorRes, spaceRes);
+    const bytes = (bytesRes.results[0] as { bytes: number } | undefined)?.bytes ?? 0;
+    return {
+      ...summary(space, me),
+      bytes: steward(space, me) ? bytes : undefined,
+      description: space.description,
+      version: space.version,
+      managers: space.managers,
+      members: Object.keys(space.joined),
+    };
+  });
 }
 
 export async function follow(
