@@ -7,18 +7,19 @@ import { type Summary, spacePath, VisibleSpaces } from "./scope.ts";
 
 function Preview({
   asset,
+  name,
   destination,
   close,
   complete,
 }: {
   asset: Asset;
+  name: string;
   destination: Summary;
   close: () => void;
   complete: (path: string) => void;
 }) {
   const [parent, open] = useState<string>();
   const [operation] = useState(crypto.randomUUID.bind(crypto));
-  const [name, rename] = useState(asset.name);
   const [expanded, show] = useState(false);
   const target = { space: destination.id, handle: asset.id };
   const preview = useLoad("copyPlan", target);
@@ -26,10 +27,6 @@ function Preview({
   const plan = preview.data;
   return (
     <>
-      <label>
-        副本名称
-        <input value={name} onChange={(e) => rename(e.target.value)} maxLength={240} required />
-      </label>
       <div>
         <button
           type="button"
@@ -41,7 +38,13 @@ function Preview({
         </button>
         {!expanded && !parent && <small>网盘首页</small>}
         {(expanded || parent) && (
-          <Folders key={parent} space={destination.id} parent={parent} open={open} />
+          <Folders
+            collapsed={!expanded}
+            key={parent}
+            space={destination.id}
+            parent={parent}
+            open={open}
+          />
         )}
       </div>
       {plan?.wider ? (
@@ -94,26 +97,60 @@ function Preview({
   );
 }
 
-export function Copy({ asset, current }: { asset: Asset; current: Summary }) {
-  const spaces = useContext(VisibleSpaces).filter((space) => !space.archived);
+export function Copy({
+  asset,
+  current,
+  copied,
+  compact,
+}: {
+  asset: Asset;
+  current: Summary;
+  compact?: boolean;
+  copied?: (link: string) => void;
+}) {
+  const visible = useContext(VisibleSpaces);
+  const [name, rename] = useState("");
   const [selected, select] = useState("");
   const [link, go] = useState("");
   const close = () => select("");
+  const spaces = selected ? visible.filter((space) => !space.archived) : [];
   const destination = spaces.find((space) => space.id === selected);
   return (
     <>
       <button
         type="button"
-        className="link"
-        onClick={() => select(current.archived ? "commons" : current.id)}
+        className={compact ? "copy-photo" : "link"}
+        title={compact ? "复制到网盘" : undefined}
+        aria-label="复制到网盘"
+        onClick={(e) => {
+          e.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+          rename(asset.name);
+          select(current.archived ? "commons" : current.id);
+        }}
       >
-        复制到网盘
+        {compact ? (
+          <svg
+            aria-hidden="true"
+            width="18"
+            height="18"
+            viewBox="0 0 20 20"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.45"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M17.5 12v4.5h-15v-12H8l2 2h1M15 3v7m-3-3 3 3 3-3" />
+          </svg>
+        ) : (
+          "复制到网盘"
+        )}
       </button>
       {link && <a href={link}>查看副本</a>}
       {destination && (
         <Dialog title="复制到网盘" close={close}>
           <div className="stack">
-            <span className="cap">{asset.name}</span>
+            <strong className="decision-subject">{asset.name}</strong>
             <label>
               目标空间
               <select value={selected} onChange={(e) => select(e.target.value)}>
@@ -125,14 +162,24 @@ export function Copy({ asset, current }: { asset: Asset; current: Summary }) {
                 ))}
               </select>
             </label>
+            <label>
+              副本名称
+              <input
+                value={name}
+                onChange={(e) => rename(e.target.value)}
+                maxLength={240}
+                required
+              />
+            </label>
             <Preview
+              name={name}
               asset={asset}
               key={selected}
               destination={destination}
               close={close}
               complete={(href) => {
                 close();
-                go(href);
+                (copied ?? go)(href);
               }}
             />
           </div>

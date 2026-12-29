@@ -1,0 +1,326 @@
+dialog:where(.panel) {
+  color: var(--text);
+  width: min(440px, calc(100% - 32px));
+  padding: 24px;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: enter 140ms ease-out;
+  }
+}
+.decision-subject {
+  display: block;
+  padding: 10px 12px;
+  background: var(--subtle);
+  border-left: 2px solid var(--edge);
+  text-wrap: pretty;
+}
+:where(dialog) .stack > p:where(:not(.muted)) {
+  line-height: 1.72;
+  text-wrap: pretty;
+}
+dialog button.end:has(+ .primary) {
+  border-color: var(--edge);
+  color: var(--secondary);
+  padding-inline: 12px;
+}
+button.irreversible:enabled {
+  color: light-dark(white, #ffeff0);
+  border-color: light-dark(#81212e, rgb(243 131 143 / 0.49));
+  background: linear-gradient(
+    light-dark(#ad2a39, rgb(180 56 69 / 0.44)),
+    light-dark(#8d1c29, rgb(160 33 48 / 0.34))
+  );
+}
+@media (max-width: 430px) {
+  dialog:where(.panel):has(.decision, .decision-subject, .review-roster, .convert-roster) {
+    padding: clamp(16px, 5.33vw, 20px);
+  }
+}
+dialog::backdrop {
+  background: light-dark(rgb(17 22 34 / 0.32), rgb(5 7 11 / 0.62));
+  backdrop-filter: blur(2px);
+}
+dialog h2 {
+  margin-bottom: 16px;
+  font-size: 19px;
+}
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+}
+.popover {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 6px;
+  min-width: 166px;
+  color: var(--text);
+  box-shadow:
+    0 5px 12px rgb(0 0 0 / 0.06),
+    0 12px 32px -4px light-dark(rgb(22 34 56 / 0.11), rgb(0 0 0 / 0.6)),
+    inset 0 1px var(--shine);
+  max-width: min(340px, calc(100vw - 16px));
+  max-height: 65dvh;
+  overflow: auto;
+}
+.popover:popover-open {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: pop 120ms ease-out;
+  }
+}
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+}
+.popover nav {
+  min-width: min(204px, 70vw);
+}
+.popover nav a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--secondary);
+  text-decoration: none;
+  padding: 4px 10px;
+  font-size: 14px;
+  border-radius: 3px;
+}
+.popover nav a:last-child {
+  border-top: 1px solid var(--rule);
+  margin-top: 5px;
+}
+.popover nav a[aria-current] {
+  font-weight: 600;
+  color: var(--selected);
+  background: var(--selection);
+}
+.chevron {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  flex: none;
+  rotate: 45deg;
+  translate: 0 -2px;
+  margin-inline: 2px;
+}
+.tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-block: 10px;
+  margin-top: 14px;
+  border-bottom: 1px solid var(--rule);
+}
+.switch {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  position: relative;
+  isolation: isolate;
+}
+.switch > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 3px;
+  border: 1px solid var(--selected-border);
+  background: var(--selection);
+  box-shadow: inset 0 1px 0 var(--shine);
+  z-index: -1;
+  @media (prefers-reduced-motion: no-preference) {
+    transition: transform 145ms cubic-bezier(0.2, 0.9, 0.25, 1);
+  }
+}
+.switch button {
+  --hover-fill: transparent;
+  position: relative;
+  color: var(--secondary);
+  padding-inline: 14px;
+  white-space: nowrap;
+}
+@media (hover: hover) and (pointer: fine) {
+  .switch button:enabled[aria-pressed="false"]:hover::before {
+    content: "";
+    position: absolute;
+    inset: 0 2px;
+    background: var(--cap);
+    border-radius: 3px;
+    pointer-events: none;
+  }
+}
+.switch [aria-pressed="true"] {
+  color: var(--selected);
+  font-weight: 600;
+}
+.order > button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 6px 2px;
+  font-size: 13px;
+  color: var(--muted);
+  background: none;
+  border-color: transparent;
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .switch > i {
+    inset-block: 5px;
+  }
+  .switch button {
+    padding-inline: 12px;
+  }
+  .tools {
+    padding-block: 4px;
+    margin-top: 6px;
+  }
+}
+:where(.row-hit, .picker button, .popover > button, .popover nav a) {
+  --press-fill: transparent;
+  --hover-fill: transparent;
+  position: relative;
+  isolation: isolate;
+
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 2px 0;
+    z-index: -1;
+    border-radius: 3px;
+    pointer-events: none;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    &:not(:disabled, [aria-current]):hover::before {
+      background: var(--cap);
+    }
+  }
+  &:not(:disabled):active::before {
+    background: var(--selection);
+  }
+}
+.row-hit::before {
+  inset: 3px -8px;
+}
+button.row-hit:enabled:active {
+  scale: none;
+}
+.order .popover {
+  min-width: 176px;
+}
+.order button[aria-pressed] {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+}
+.order [aria-pressed="true"]::after {
+  content: "✓";
+  margin-left: auto;
+}
+.more {
+  display: inline-grid;
+  place-items: center;
+  color: var(--secondary);
+  padding: 0;
+  width: 32px;
+  flex: none;
+}
+.more .chevron {
+  display: none;
+}
+.more + .popover button {
+  display: block;
+  text-align: left;
+  width: 100%;
+  padding: 6px 10px;
+}
+.warn {
+  color: var(--danger);
+}
+.more + .popover .warn {
+  border-top: 1px solid var(--rule);
+  margin-top: 4px;
+}
+progress {
+  display: block;
+  width: 100%;
+  height: 1px;
+  margin-block: 6px;
+  appearance: none;
+  border: 0;
+  background: var(--line);
+  accent-color: var(--link);
+}
+progress::-webkit-progress-bar {
+  background: var(--line);
+}
+progress::-webkit-progress-value {
+  background: var(--link);
+}
+progress::-moz-progress-bar {
+  background: var(--link);
+}
+.skeleton :is(i, p, b) {
+  display: block;
+  max-width: 100%;
+  height: 14px;
+  background: var(--cap);
+  border-radius: 2px;
+}
+.skeleton i {
+  width: min(47%, 180px);
+  height: 12px;
+}
+.skeleton p {
+  width: min(82%, 25em);
+}
+.skeleton.rows div {
+  display: grid;
+  gap: 12px;
+  align-content: center;
+  min-height: 80px;
+  border-bottom: 1px solid var(--rule);
+}
+.skeleton.rows :where(div:nth-child(even)) p {
+  width: min(60%, 17em);
+}
+@container (max-width: 560px) {
+  .skeleton.rows div {
+    min-height: 74px;
+  }
+}
+.drive .skeleton.rows div {
+  min-height: 56px;
+}
+.drive .skeleton.rows i {
+  display: none;
+}
+.skeleton.detail {
+  display: grid;
+  gap: 18px;
+}
+.skeleton.detail b {
+  height: 30px;
+  width: min(65%, 360px);
+}
+.skeleton.detail p {
+  width: min(86%, 40em);
+}
+.skeleton.detail p + p {
+  width: min(60%, 26em);
+}
+.skeleton hr {
+  border: 0;
+  border-top: 1px solid var(--rule);
+  margin: 0;
+}
+.skeleton .end {
+  width: 74px;
+}
+.skeleton.detail hr + b {
+  width: 156px;
+  height: 34px;
+}

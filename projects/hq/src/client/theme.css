@@ -6,6 +6,7 @@
   --sheet: light-dark(#fff, #13161c);
   --subtle: light-dark(#f4f6f9, #191d26);
   --chip: light-dark(#f6f8fb, #181c24);
+  --input-line: light-dark(#808b9d, #65748a);
   --line: light-dark(rgb(22 34 56 / 0.13), rgb(220 232 255 / 0.085));
   --edge: light-dark(rgb(22 34 56 / 0.16), rgb(220 232 255 / 0.11));
   --rule: light-dark(rgb(22 34 56 / 0.09), rgb(220 232 255 / 0.075));
@@ -15,20 +16,23 @@
   --muted: light-dark(#566378, #8e99ab);
   --link: light-dark(#1947b5, #8ab4ff);
   --accent: light-dark(#1a4abc, rgb(124 168 255 / 0.65));
+  --rail-tint: light-dark(rgb(26 74 188 / 0.06), rgb(76 128 235 / 0.09));
   --selection: light-dark(rgb(26 74 188 / 0.08), rgb(76 128 235 / 0.16));
   --selected: light-dark(#133994, #cfe0ff);
   --selected-border: light-dark(rgb(26 74 188 / 0.28), rgb(124 168 255 / 0.34));
   --cap: light-dark(rgb(22 34 56 / 0.05), rgb(255 255 255 / 0.05));
   --cap-border: light-dark(rgb(22 34 56 / 0.14), rgb(255 255 255 / 0.14));
+  --danger: light-dark(#a11f2d, #ff9ea8);
   --title: "Songti SC", STSong, "Noto Serif SC", "Source Han Serif SC", SimSun, Georgia, serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font:
     14px / 1.6 -apple-system,
     BlinkMacSystemFont,
+    "Segoe UI",
     "PingFang SC",
+    "Noto Sans SC",
     "Hiragino Sans GB",
     "Microsoft YaHei",
-    "Segoe UI",
     sans-serif;
   color: var(--text);
   background: var(--field);
@@ -37,6 +41,8 @@
     linear-gradient(to bottom, var(--grid) 1px, transparent 1px);
   background-size: 16px 16px;
   overflow-wrap: anywhere;
+  text-size-adjust: 100%;
+  -webkit-text-size-adjust: 100%;
 }
 
 :root[data-theme="dark"] {
@@ -64,7 +70,7 @@ h1,
 h2 {
   font: bold 25px / 1.36 var(--title);
 }
-h2 {
+.space-title h2 {
   font-size: 22px;
 }
 small,
@@ -85,8 +91,8 @@ button {
   background: none;
   border: 1px solid transparent;
   border-radius: 3px;
-  font-size: 13px;
-  padding: 4px 8px;
+  font-size: 14px;
+  padding: 3px 8px;
   min-height: 30px;
 }
 :where(input:not([type="checkbox"], [type="radio"], [type="file"]), select, textarea) {
@@ -96,7 +102,8 @@ button {
   background: var(--chip);
   padding: 7px 12px;
   border: 1px solid var(--edge);
-  border-radius: 2px;
+  border-bottom-color: var(--input-line);
+  border-radius: 3px;
   font-size: 14px;
 }
 label {
@@ -110,6 +117,9 @@ label :where(input:not([type="checkbox"], [type="radio"]), textarea, select) {
 ::placeholder {
   color: var(--muted);
   opacity: 1;
+}
+:where(button, a, input, select, textarea, summary, [contenteditable]) {
+  scroll-margin-block: 8px;
 }
 :focus-visible {
   outline: 2px solid var(--link);
@@ -149,7 +159,7 @@ button:enabled:active {
 }
 @media (hover: hover) and (pointer: fine) {
   button:enabled:hover {
-    background-color: var(--cap);
+    background-color: var(--hover-fill, var(--cap));
   }
   button.primary:enabled:hover {
     background-color: transparent;
@@ -180,7 +190,7 @@ button:enabled:active {
 }
 .error {
   background: light-dark(#fdf2f3, rgb(168 42 56 / 0.16));
-  color: light-dark(#a11f2d, #ff9ea8);
+  color: var(--danger);
   border: 1px solid rgb(220 72 84 / 0.28);
   padding: 8px 12px;
   border-radius: 2px;
@@ -192,6 +202,21 @@ button:enabled:active {
   min-height: 100dvh;
   overflow: clip;
   padding: 16px;
+}
+.startup {
+  padding: 20px 24px;
+  visibility: hidden;
+  animation: stalled 0s 2s forwards;
+}
+@keyframes stalled {
+  to {
+    visibility: visible;
+  }
+}
+.startup a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
 }
 .foyer {
   width: min(100%, 432px);
@@ -209,6 +234,12 @@ button:enabled:active {
 }
 .admission h1 {
   font-size: 18px;
+}
+.mark {
+  flex: none;
+  color: var(--sheet);
+  border-radius: 3px;
+  background: var(--link);
 }
 .monogram {
   display: grid;
@@ -277,7 +308,8 @@ button:enabled:active {
   .admission {
     padding: 20px;
   }
-  h1 {
+  h1,
+  h2 {
     font-size: 21px;
   }
 }
@@ -306,4 +338,12 @@ button:enabled:active {
   button:enabled:active {
     scale: none;
   }
+}
+a[href]:active,
+summary:active,
+button:enabled:active {
+  background-color: var(--press-fill, var(--selection));
+}
+button.primary:enabled:active {
+  filter: brightness(0.96);
 }

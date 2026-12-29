@@ -8,6 +8,7 @@ import { directory, editProfile, roster } from "./directory.ts";
 import { drive, folder, links, organize } from "./drive.ts";
 import { changeEmail, finishRecovery, startChange, startRecovery } from "./email.ts";
 import { invitations, invite, revoke } from "./invitations.ts";
+import { mark } from "./mark.ts";
 import { mediaCode } from "./media.ts";
 import {
   correctName,
@@ -59,7 +60,7 @@ function action<I extends z.ZodType, R>(
 
 function verified(env: Env, result: { proof?: string; session?: string }) {
   if (result.session) return { credential: result.session };
-  return { proof: result.proof, name: [env.ORG_SHORT_NAME, "HQ"].filter(Boolean).join(" ") };
+  return { proof: result.proof, mark, name: [env.ORG_SHORT_NAME, "HQ"].filter(Boolean).join(" ") };
 }
 
 const byId = z.strictObject({ id: z.uuid() });
@@ -146,7 +147,7 @@ const actions = {
     }),
     changes,
   ),
-  home: action(z.strictObject({}), home),
+  home: action(z.strictObject({ descriptions: z.boolean().optional() }), home),
   pin: action(byId.extend({ pinned: z.boolean() }), pinPost),
   lock: action(
     byId.extend({ locked: z.boolean(), reason: z.string().trim().max(160).optional() }),
@@ -205,7 +206,10 @@ const actions = {
   forceSignOut: action(byId, forceSignOut),
   startRecovery: action(byId.extend({ email, confirmed: z.boolean() }), startRecovery),
   finishRecovery: action(byId.extend({ code: z.string().regex(/^\d{6}$/) }), finishRecovery),
-  directory: action(z.strictObject({ query: z.string().max(128).optional() }), directory),
+  directory: action(
+    z.strictObject({ member: z.uuid().optional(), query: z.string().max(128).optional() }),
+    directory,
+  ),
   editProfile: action(
     z.strictObject({
       profileVersion: z.int().positive(),
@@ -328,7 +332,10 @@ export async function endpoint(
         }),
       );
     return Response.json(
-      { error: expected ? error.message : "暂时无法完成操作，请稍后重试。" },
+      {
+        error: expected ? error.message : "暂时无法完成操作，请稍后重试。",
+        suggestedName: expected ? error.suggestedName : undefined,
+      },
       { status: expected ? error.status : 503, headers },
     );
   }

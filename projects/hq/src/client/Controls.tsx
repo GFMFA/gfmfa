@@ -2,7 +2,18 @@ import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } f
 import { createPortal } from "react-dom";
 import { useTask } from "./api.ts";
 
-export function Loading({ post = false }: { post?: boolean }) {
+export function Unavailable() {
+  return (
+    <div className="stack">
+      <h2>此内容不可用</h2>
+      <div>
+        <a href="/">回到广场</a>
+      </div>
+    </div>
+  );
+}
+
+export function Loading({ post = false, label }: { post?: boolean; label?: string }) {
   const [visible, show] = useState(false);
   useEffect(() => {
     const timer = window.setTimeout(() => show(true), 180);
@@ -10,18 +21,13 @@ export function Loading({ post = false }: { post?: boolean }) {
   }, []);
   if (!visible) return null;
   return (
-    <div
-      role="status"
-      aria-label={post ? "正在加载帖子" : "正在加载列表"}
-      className={post ? "skeleton detail" : "skeleton"}
-    >
-      {post && (
-        <>
+    <div role="status" aria-label={label ?? (post ? "正在加载帖子" : "正在加载列表")}>
+      {post ? (
+        <div className="skeleton detail" aria-hidden="true">
           <div className="row">
             <i />
             <b className="end" />
           </div>
-          <hr />
           <b />
           <i />
           <p />
@@ -29,19 +35,47 @@ export function Loading({ post = false }: { post?: boolean }) {
           <hr />
           <b />
           <hr />
-        </>
+          <i />
+          <p />
+          <p />
+        </div>
+      ) : (
+        <div className="skeleton rows" aria-hidden="true">
+          <div>
+            <p />
+            <i />
+          </div>
+          <div>
+            <p />
+            <i />
+          </div>
+          <div>
+            <p />
+            <i />
+          </div>
+          <div>
+            <p />
+            <i />
+          </div>
+        </div>
       )}
-      <i />
-      <p />
-      <p />
-      <i />
     </div>
   );
 }
 
 export function ErrorText({ message, retry }: { message?: string; retry?: () => void }) {
+  const notice = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    // Disabling a pending submit button can leave focus on the document.
+    if (
+      message &&
+      document.activeElement === document.body &&
+      notice.current?.closest("dialog[open]")
+    )
+      notice.current.focus();
+  }, [message]);
   return message ? (
-    <div className="error" role="alert">
+    <div className="error" role="alert" ref={notice} tabIndex={-1}>
       {message}{" "}
       {retry && (
         <button type="button" onClick={retry}>
@@ -88,12 +122,14 @@ export function Dialog({
 export function Confirm({
   title,
   confirm,
+  destructive,
   children,
   accept,
   close,
 }: {
   title: string;
   confirm: string;
+  destructive?: boolean;
   children: ReactNode;
   accept: () => Promise<void>;
   close: () => void;
@@ -101,7 +137,7 @@ export function Confirm({
   const task = useTask();
   return (
     <Dialog title={title} close={close}>
-      <div className="stack">
+      <div className="stack decision">
         {children}
         <ErrorText message={task.error} />
         <div className="row wrap">
@@ -110,7 +146,7 @@ export function Confirm({
           </button>
           <button
             type="button"
-            className="primary"
+            className={destructive ? "primary irreversible" : "primary"}
             disabled={task.busy}
             onClick={() =>
               task.run(async () => {
@@ -124,6 +160,16 @@ export function Confirm({
         </div>
       </div>
     </Dialog>
+  );
+}
+
+export function MoreIcon() {
+  return (
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="currentColor">
+      <circle cx="3.5" cy="9" r="1.4" />
+      <circle cx="9" cy="9" r="1.4" />
+      <circle cx="14.5" cy="9" r="1.4" />
+    </svg>
   );
 }
 
@@ -153,11 +199,10 @@ export function Popover({
       const width = menu.offsetWidth;
       const height = menu.offsetHeight;
       menu.style.left = `${Math.max(8, Math.min(at.left, window.innerWidth - width - 8))}px`;
-      menu.style.top = `${
-        at.bottom + height + 10 > innerHeight && at.top > height + 8
-          ? at.top - height - 6
-          : at.bottom + 6
-      }px`;
+      const above = at.top - height - 6;
+      const below = at.bottom + 6;
+      const top = below + height + 8 > innerHeight && above >= 8 ? above : below;
+      menu.style.top = `${Math.max(8, Math.min(top, innerHeight - height - 8))}px`;
     }
     function key(e: KeyboardEvent) {
       if (e.key === "Escape" && menu?.matches(":popover-open")) {
@@ -185,24 +230,33 @@ export function Popover({
           if (!menu?.contains(document.activeElement)) menu?.hidePopover();
         }, 180);
     }
-    trigger.addEventListener("pointerenter", show);
-    trigger.addEventListener("pointerleave", hide);
-    menu.addEventListener("pointerenter", keep);
-    menu.addEventListener("pointerleave", hide);
-    menu.addEventListener("toggle", place);
-    window.addEventListener("scroll", place, true);
-    window.addEventListener("resize", place);
-    window.addEventListener("keydown", key);
+    function unwatch() {
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("resize", place);
+      window.removeEventListener("keydown", key);
+    }
+    function watch() {
+      if (!menu?.matches(":popover-open")) return unwatch();
+      place();
+      window.addEventListener("scroll", place, true);
+      window.addEventListener("resize", place);
+      window.addEventListener("keydown", key);
+    }
+    if (preview) {
+      trigger.addEventListener("pointerenter", show);
+      trigger.addEventListener("pointerleave", hide);
+      menu.addEventListener("pointerenter", keep);
+      menu.addEventListener("pointerleave", hide);
+    }
+    menu.addEventListener("toggle", watch);
     return () => {
       keep();
       trigger.removeEventListener("pointerenter", show);
       trigger.removeEventListener("pointerleave", hide);
       menu.removeEventListener("pointerenter", keep);
       menu.removeEventListener("pointerleave", hide);
-      menu.removeEventListener("toggle", place);
-      window.removeEventListener("scroll", place, true);
-      window.removeEventListener("resize", place);
-      window.removeEventListener("keydown", key);
+      menu.removeEventListener("toggle", watch);
+      unwatch();
     };
   }, [preview]);
   return (
@@ -216,7 +270,7 @@ export function Popover({
         popoverTargetAction={preview ? "show" : "toggle"}
       >
         {caption ?? label}
-        {!preview && <span aria-hidden="true"> ▾</span>}
+        {!preview && <span aria-hidden="true" className="chevron" />}
       </button>
       <span id={id} ref={panel} className="panel popover" popover="auto">
         {children}
@@ -228,11 +282,13 @@ export function Popover({
 export function Switch<T extends string>({
   name,
   items,
+  icons,
   active,
   select,
 }: {
   name: string;
   items: Record<T, string>;
+  icons?: Record<T, string>;
   active: T;
   select: (key: T) => void;
 }) {
@@ -242,13 +298,35 @@ export function Switch<T extends string>({
       <i
         aria-hidden="true"
         style={{
-          width: `calc((100% - 6px) / ${keys.length})`,
+          width: `${100 / keys.length}%`,
           transform: `translateX(${100 * keys.indexOf(active)}%)`,
         }}
       />
       {keys.map((key) => (
-        <button key={key} type="button" aria-pressed={key === active} onClick={() => select(key)}>
-          {items[key]}
+        <button
+          key={key}
+          type="button"
+          aria-pressed={key === active}
+          aria-label={items[key]}
+          title={icons && items[key]}
+          onClick={() => select(key)}
+        >
+          {icons ? (
+            <svg
+              aria-hidden="true"
+              width="18"
+              height="18"
+              viewBox="0 0 18 18"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinejoin="round"
+            >
+              <path d={icons[key]} />
+            </svg>
+          ) : (
+            items[key]
+          )}
         </button>
       ))}
     </fieldset>

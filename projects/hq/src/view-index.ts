@@ -21,6 +21,87 @@ export function sentence(
     .slice(0, 160);
 }
 
+async function mentionedNames(tx: Change, leads: Lead[]) {
+  const people = leads.flatMap((lead) =>
+    lead.flatMap((part) =>
+      typeof part !== "string" && part.kind === "mention" ? [part.member] : [],
+    ),
+  );
+  const members = people.length
+    ? await tx.list("member", "id IN (SELECT value FROM json_each(?))", JSON.stringify(people))
+    : [];
+  return Object.fromEntries(members.map((m) => [m.id, { name: m.displayName || m.realName }]));
+}
+
+// Don't use a partial sentence without its mentions or citations.
+export const staticSummary = `CASE WHEN json_extract(e.data,'$.lead') IS NULL
+  THEN json_extract(e.data,'$.summary') ELSE '' END`;
+
+// Operate only on authorized, live excerpts. Resolve references at read time,
+// never copy another Space's names into a Post or a notification.
+export async function labelReferences(
+  tx: Change,
+  me: Member,
+  rows: ({ entry: string | null; summary: string } | { id: string; summary: string })[],
+) {
+  const needed = rows.flatMap((row) => {
+    const entry = "entry" in row ? row.entry : row.id;
+    return entry && !row.summary ? [{ entry, row }] : [];
+  });
+  if (!needed.length) return;
+  const { results } = await tx
+    .sql(
+      `SELECT id,json_extract(e.data,'$.post') AS post,json_extract(e.data,'$.lead') AS lead,(SELECT json_extract(b.value,'$.data.target') FROM json_each(e.data,'$.blocks') b
+      WHERE json_extract(b.value,'$.type')='reference' AND json_extract(b.value,'$.schemaVersion')=1
+      ORDER BY b.key LIMIT 1) AS target
+    FROM current e WHERE kind='entry' AND id IN (SELECT value FROM json_each(?))`,
+      JSON.stringify(needed.map((row) => row.entry)),
+    )
+    .all<{ id: string; post: string; target: string | null; lead: string | null }>();
+  const targets = await resolveItems(
+    tx,
+    me,
+    results.flatMap((row) => (row.target ? [row.target] : [])),
+  );
+  const leads = results.map((row) => (row.lead ? (JSON.parse(row.lead) as Lead) : []));
+  const names = await mentionedNames(tx, leads);
+  const citations = leads.flatMap((lead) =>
+    lead.flatMap((part) =>
+      typeof part !== "string" && part.kind === "citation" ? [part.entry] : [],
+    ),
+  );
+  const entries = citations.length
+    ? (
+        await tx
+          .sql(
+            `SELECT id,json_extract(data,'$.post') AS post,json_extract(data,'$.seq') AS seq FROM current
+     WHERE kind='entry' AND id IN (SELECT value FROM json_each(?))
+     AND NOT coalesce(json_extract(data,'$.trashed'),0)`,
+            JSON.stringify(citations),
+          )
+          .all<{ id: string; post: string; seq: number }>()
+      ).results
+    : [];
+  const byPost = new Map(
+    Array.from(
+      Map.groupBy(entries, (e) => e.post),
+      ([post, targets]) => [post, Object.fromEntries(targets.map((e) => [e.id, e]))],
+    ),
+  );
+  const labels = new Map(
+    results.map((row, i) => {
+      const numbers = byPost.get(row.post) ?? {};
+      const label = leads[i].length
+        ? sentence(leads[i], names, numbers)
+        : row.target
+          ? (targets[row.target]?.name ?? "此内容不可用")
+          : "";
+      return [row.id, label];
+    }),
+  );
+  for (const { entry, row } of needed) row.summary = labels.get(entry) ?? "";
+}
+
 interface Excerpt {
   lead: string | null;
   id: string;
@@ -72,14 +153,9 @@ export async function narrow(
     const marked = cards.flatMap((card) =>
       card.lead ? [{ card, lead: JSON.parse(card.lead) as Lead }] : [],
     );
-    const ids = marked.flatMap(({ lead }) =>
-      lead.flatMap((p) => (typeof p !== "string" && p.kind === "mention" ? [p.member] : [])),
-    );
-    const authors = ids.length
-      ? await tx.list("member", "id IN (SELECT value FROM json_each(?))", JSON.stringify(ids))
-      : [];
-    const names = Object.fromEntries(
-      authors.map((m) => [m.id, { name: m.displayName || m.realName }]),
+    const names = await mentionedNames(
+      tx,
+      marked.map(({ lead }) => lead),
     );
     const targets = Object.fromEntries(entries.filter((e) => !e.unavailable).map((e) => [e.id, e]));
     for (const { card, lead } of marked) card.summary = sentence(lead, names, targets);

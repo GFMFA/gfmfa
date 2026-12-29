@@ -4,7 +4,7 @@ import { reference } from "../projections.ts";
 import type { Order } from "../reading.ts";
 import { call, HttpError } from "./api.ts";
 import { Popover } from "./Controls.tsx";
-import { forgetPost } from "./session.ts";
+import { deviceStorage, forgetPost, saveScroll } from "./session.ts";
 
 export function arrive(id: string) {
   const article = document.getElementById(`entry-${id}`);
@@ -24,38 +24,64 @@ type Path = {
   table: "oldest" | "newest";
   target?: string;
   cursor?: string;
+  filter: string;
 };
-function here(): Path {
+function here(scope: string): Path {
   const query = new URLSearchParams(location.search);
   const order = query.get("order");
   const view = query.get("view");
+  const key = history.state?.pageKey;
+  const cursor = key
+    ? (deviceStorage(() => sessionStorage.getItem(`${scope}${key}:cursor`)) ?? undefined)
+    : undefined;
   return {
+    filter: key ? (deviceStorage(() => sessionStorage.getItem(scope + key)) ?? "") : "",
     view: view === "gallery" || view === "table" ? view : "discussion",
     gallery: query.get("gallery") === "newest" ? "newest" : "oldest",
     table: query.get("table") === "newest" ? "newest" : "oldest",
     order: order === "newest" || order === "grouped" ? order : "oldest",
-    cursor: query.get("cursor") || undefined,
-    target: query.get("target") || undefined,
+    cursor,
+    target: cursor ? undefined : query.get("target") || undefined,
   };
 }
 
-export function usePostPath() {
-  const [path, setPath] = useState(here);
+export function usePostPath(scope: string) {
+  const [path, setPath] = useState(() => here(scope));
   useEffect(() => {
-    const back = () => setPath(here());
+    const back = () => setPath(here(scope));
     addEventListener("popstate", back);
     return () => removeEventListener("popstate", back);
-  }, []);
-  function go(changes: Partial<Path>) {
+  }, [scope]);
+  function search(filter: string) {
     const url = new URL(location.href);
-    for (const [key, value] of Object.entries(changes)) {
+    url.searchParams.delete("target");
+    url.searchParams.delete("cursor");
+    const pageKey = path.cursor
+      ? crypto.randomUUID()
+      : (history.state?.pageKey ?? crypto.randomUUID());
+    deviceStorage(() => sessionStorage.setItem(scope + pageKey, filter));
+    if (path.cursor) history.pushState({ pageKey }, "", url);
+    else history.replaceState({ pageKey }, "", url);
+    setPath({ ...path, filter, target: undefined, cursor: undefined });
+  }
+  function go(changes: Partial<Omit<Path, "filter">>) {
+    const url = new URL(location.href);
+    const { cursor, ...query } = changes;
+    for (const [key, value] of Object.entries(query)) {
       if (value) url.searchParams.set(key, value);
       else url.searchParams.delete(key);
     }
-    history.pushState(null, "", url);
-    setPath(here());
+    // Cursors are reader-specific. Put only a shareable target in the address.
+    const pageKey = crypto.randomUUID();
+    deviceStorage(() => {
+      if (path.filter) sessionStorage.setItem(scope + pageKey, path.filter);
+      if (cursor) sessionStorage.setItem(`${scope}${pageKey}:cursor`, cursor);
+    });
+    saveScroll();
+    history.pushState({ pageKey }, "", url);
+    setPath({ ...path, ...changes });
   }
-  return { path, go };
+  return { path, go, search };
 }
 
 const labels = { oldest: "最早在前", newest: "最新在前", grouped: "按回复关系分组" };

@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { activity } from "../src/activity.ts";
 import { home } from "../src/admission.ts";
+import { editProfile } from "../src/directory.ts";
 import { drive, folder, organize } from "../src/drive.ts";
 import {
+  citations,
   history,
   lock,
   myPosts,
@@ -445,4 +447,255 @@ test("reusing a successful submission with a new draft cannot acknowledge unseen
     current.map((row) => row.summary),
     ["第一次提交"],
   );
+});
+
+// #107 story 23: identify an attachment-only opening without inventing a title.
+// Earlier versions stay readable in history, never as a live preview.
+test("untitled photos keep their own labels and only current previews", async (t) => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const me = await bootstrap(env, messages);
+  const peer = await colleague(setup, me);
+  google(t);
+  const put = async (name: string) => {
+    const input = { ...upload(name, png), kind: "attachment" as const };
+    await begin(env, me, input);
+    const { handle } = await chunk(
+      env,
+      me,
+      input.id,
+      new Request(env.ORIGIN, {
+        method: "PUT",
+        headers: { "Content-Range": "bytes 0-67/68" },
+        body: png,
+      }),
+    );
+    assert.ok(handle);
+    const entry = await publish(env, me, {
+      ...opening(""),
+      blocks: [{ id: crypto.randomUUID(), schemaVersion: 1, type: "attachment", data: { handle } }],
+    });
+    return { ...entry, handle };
+  };
+  const a = await put("渡口.png");
+  const b = await put("早市.png");
+  const list = () => posts(env, peer, { space: "commons" });
+  for (const rows of [await list(), await myPosts(env, me)]) {
+    assert.deepEqual(
+      rows.map((p) => [p.title, p.summary, p.photo?.id]),
+      [
+        ["", "早市.png", b.handle],
+        ["", "渡口.png", a.handle],
+      ],
+    );
+  }
+  await revise(env, me, { id: a.entry, version: 1, blocks: [prose("改用文字")] });
+  assert.doesNotMatch(JSON.stringify(await list()), /渡口\.png/);
+  assert.equal((await list()).find((p) => p.id === a.post)?.photo, undefined);
+});
+
+// #107: placeholders aren't authored words. The same literal in prose remains searchable.
+test("Table cannot match an unavailable reference by its generic label", async () => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const owner = await bootstrap(env, messages);
+  const reader = await colleague(setup, owner);
+  const room = await createSpace(env, owner, { name: "未发布", private: true });
+  const change = { id: room.id, member: (await home(env, reader)).me.id };
+  await membership(env, owner, { ...change, add: true });
+  const item = await folder(env, owner, { space: room.id, name: "校样" });
+  const head = await publish(env, owner, opening("对照"));
+  const ref = {
+    id: crypto.randomUUID(),
+    type: "reference",
+    schemaVersion: 1,
+    data: { kind: "folder", target: item.id },
+  };
+  await publish(env, owner, { ...opening(""), post: head.post, blocks: [ref] });
+  await publish(env, reader, { ...opening("请补上网盘链接"), post: head.post });
+  await membership(env, owner, { ...change, add: false });
+  const table = await readPost(env, reader, { id: head.post, view: "table", filter: "网盘链接" });
+  assert.deepEqual(
+    table.replies.map((row) => row.seq),
+    [3],
+  );
+});
+
+// ADR 0013: a reference-only Post follows its target, including loss of access.
+test("a reference-only Post has a per-reader label in lists and activity", async () => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const owner = await bootstrap(env, messages);
+  const peer = await colleague(setup, owner);
+  const room = await createSpace(env, owner, { name: "现场", private: true });
+  const change = { id: room.id, member: (await home(env, peer)).me.id };
+  await membership(env, owner, { ...change, add: true });
+  const item = await folder(env, owner, { space: room.id, name: "校样" });
+  const ref = {
+    id: crypto.randomUUID(),
+    type: "reference",
+    schemaVersion: 1,
+    data: { kind: "folder", target: item.id },
+  };
+  const head = await publish(env, owner, { ...opening(""), blocks: [ref] });
+  const list = () => posts(env, peer, { space: "commons" });
+  assert.equal((await list())[0].summary, "校样");
+  await organize(env, owner, { id: item.id, version: 1, name: "校样二版" });
+  assert.equal((await myPosts(env, owner))[0].summary, "校样二版");
+  assert.equal((await activity(env, peer)).previews[head.entry], "校样二版");
+  await membership(env, owner, { ...change, add: false });
+  assert.equal((await list())[0].summary, "此内容不可用");
+  assert.doesNotMatch(JSON.stringify(await activity(env, peer)), /校样|现场/);
+});
+
+// #107: live public bylines disambiguate duplicate titles, even after a profile change.
+test("a Space distinguishes same-titled Posts by their authors' current names", async () => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const me = await bootstrap(env, messages);
+  const first = await colleague(setup, me, "wang@example.org", "王晓");
+  const second = await colleague(setup, me, "xu@example.org", "徐川");
+  const add = (member: string) => publish(env, member, { ...opening("六点"), title: "南岸" });
+  await add(first);
+  await add(second);
+  const profile = (await home(env, first)).me;
+  await editProfile(env, first, {
+    profileVersion: profile.profileVersion,
+    displayName: "晓晓",
+    bio: "",
+    contacts: "",
+  });
+  const rows = await posts(env, me, { space: "commons" });
+  assert.deepEqual(
+    rows.map((row) => row.author),
+    ["徐川", "晓晓"],
+  );
+  assert.doesNotMatch(JSON.stringify(rows), /@example|王晓/);
+});
+
+// #107: citation previews must follow the same live target as the reader's list.
+test("a reader sees the same link excerpt across choosing and reading citations", async () => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const owner = await bootstrap(env, messages);
+  const reader = await colleague(setup, owner);
+  const room = await createSpace(env, owner, { name: "未公开", private: true });
+  const person = { id: room.id, member: (await home(env, reader)).me.id };
+  await membership(env, owner, { ...person, add: true });
+  const item = await folder(env, owner, { space: room.id, name: "小厅" });
+  const head = await publish(env, owner, {
+    ...opening(""),
+    blocks: [
+      {
+        id: crypto.randomUUID(),
+        type: "reference",
+        schemaVersion: 1,
+        data: { kind: "folder", target: item.id },
+      },
+    ],
+  });
+  await publish(env, owner, {
+    ...opening(""),
+    post: head.post,
+    blocks: [
+      {
+        ...prose(""),
+        data: [{ kind: "paragraph", content: [{ kind: "citation", entry: head.entry }] }],
+      },
+    ],
+  });
+  const check = async (expected: string) => {
+    const choices = await citations(env, reader, { id: head.post });
+    const reading = await readPost(env, reader, { id: head.post });
+    assert.equal(choices[0].summary, expected);
+    assert.equal(reading.targets[head.entry].summary, expected);
+    assert.equal(reading.opening.summary, expected);
+  };
+  await check("小厅");
+  await organize(env, owner, { id: item.id, name: "楼上小厅", version: 1 });
+  await check("楼上小厅");
+  await membership(env, owner, { ...person, add: false });
+  await check("此内容不可用");
+});
+
+// #107: a live first line must retain both the text and the current mention.
+test("labels keep the wording around a mention in lists, activity and citations", async () => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const me = await bootstrap(env, messages);
+  const peer = await colleague(setup, me, "other@example.org", "连青");
+  const person = (await home(env, peer)).me;
+  const head = await publish(env, me, {
+    ...opening(""),
+    blocks: [
+      {
+        ...prose(""),
+        data: [
+          {
+            kind: "paragraph",
+            content: [
+              { kind: "mention", member: person.id },
+              { kind: "text", text: " 先听江面那段" },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  await publish(env, peer, {
+    ...opening(""),
+    post: head.post,
+    blocks: [
+      {
+        ...prose(""),
+        data: [{ kind: "paragraph", content: [{ kind: "citation", entry: head.entry }] }],
+      },
+    ],
+  });
+  await editProfile(env, peer, {
+    profileVersion: person.profileVersion,
+    displayName: "小青",
+    bio: "",
+    contacts: "",
+  });
+  const expected = "@小青 先听江面那段";
+  assert.equal((await posts(env, peer, { space: "commons" }))[0].summary, expected);
+  assert.equal((await myPosts(env, me))[0].summary, expected);
+  assert.equal((await citations(env, peer, { id: head.post }))[0].summary, expected);
+  const reading = await readPost(env, me, { id: head.post });
+  assert.equal(reading.targets[head.entry].summary, expected);
+  assert.equal(reading.opening.summary, expected);
+  assert.equal((await activity(env, me)).subjects[head.post], expected);
+});
+
+// #107: active order reflects live replies. Published order still follows the opening.
+test("active order uses the visible reply time and forgets a removed reply", async (t) => {
+  const start = Date.UTC(2027, 2, 8, 7);
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const { env, messages } = await site();
+  const owner = await bootstrap(env, messages);
+  const a = await publish(env, owner, opening("沿岸的声音"));
+  t.mock.timers.tick(60_000);
+  const b = await publish(env, owner, opening("周末选片"));
+  t.mock.timers.tick(60_000);
+  const last = await publish(env, owner, { ...opening("补一段水声"), post: a.post });
+  const list = () => posts(env, owner, { space: "commons" });
+  const visible = await list();
+  assert.deepEqual(
+    visible.map((row) => row.id),
+    [a.post, b.post],
+  );
+  assert.equal(visible[0].lastReply, start + 120_000);
+  assert.equal(visible[0].created, start);
+  assert.deepEqual(
+    (await posts(env, owner, { space: "commons", order: "created" })).map((row) => row.id),
+    [b.post, a.post],
+  );
+  await erase(env, owner, { kind: "entry", id: last.entry, fromTrash: false, confirm: true });
+  const remaining = await list();
+  assert.deepEqual(
+    remaining.map((row) => row.id),
+    [b.post, a.post],
+  );
+  assert.equal(remaining[1].lastReply, null);
 });

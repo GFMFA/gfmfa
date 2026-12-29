@@ -31,11 +31,41 @@ function mediaOrigin(reconnect: boolean) {
   return session;
 }
 
-export function useMedia() {
+const targets = new WeakMap<Element, () => void>();
+const viewport = new IntersectionObserver(
+  (entries, observer) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue;
+      observer.unobserve(target);
+      targets.get(target)?.();
+    }
+  },
+  // A short lead helps while scrolling. A full row can fetch several original images.
+  { rootMargin: "0px 0px 48px" },
+);
+
+export function useVisible<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  const [visible, show] = useState(false);
+  useEffect(() => {
+    const target = ref.current;
+    if (!target) return;
+    targets.set(target, () => show(true));
+    viewport.observe(target);
+    return () => {
+      targets.delete(target);
+      viewport.unobserve(target);
+    };
+  }, []);
+  return { ref, visible };
+}
+
+export function useMedia(enabled = true) {
   const [origin, set] = useState("");
   const [failed, fail] = useState(false);
   const [attempt, retry] = useState(0);
   useEffect(() => {
+    if (!enabled) return;
     let current = true;
     mediaOrigin(attempt > 0).then(
       (url) => {
@@ -48,7 +78,7 @@ export function useMedia() {
     return () => {
       current = false;
     };
-  }, [attempt]);
+  }, [attempt, enabled]);
   return {
     origin,
     failed,
@@ -59,19 +89,33 @@ export function useMedia() {
   };
 }
 
-export function Thumb({ asset, fallback }: { asset: Asset; fallback?: ReactNode }) {
-  const { origin, failed } = useMedia();
+type ThumbnailProps = { asset: Asset; fallback?: ReactNode };
+
+export function Thumb(props: ThumbnailProps) {
+  return <Thumbnail key={props.asset.id} {...props} />;
+}
+
+function Thumbnail({ asset, fallback }: ThumbnailProps) {
+  const { ref, visible } = useVisible<HTMLSpanElement>();
+  const { origin, failed } = useMedia(visible);
   const [broken, hide] = useState(false);
   if (broken || failed) return fallback ?? <span className="muted">暂无预览</span>;
   return origin ? (
     <img
       alt={asset.name}
       decoding="async"
-      loading="lazy"
+      fetchPriority="high"
       src={`${origin}/m/${asset.id}?thumb=1`}
       onError={() => hide(true)}
     />
-  ) : null;
+  ) : (
+    <span
+      ref={ref}
+      aria-hidden="true"
+      className="thumb-placeholder"
+      style={{ placeSelf: "stretch" }}
+    />
+  );
 }
 
 export interface Picture extends Asset {
@@ -164,17 +208,23 @@ export function Viewer({
       <div className="viewer">
         {origin && <Full asset={current} url={url} key={url} />}
         <ErrorText message={failed ? "无法连接媒体服务，请重试。" : ""} retry={repeat} />
-        <div className="row wrap">
+        <div className="viewer-tools row wrap">
           <div className="viewer-info">
+            <div className="viewer-label" key={current.key ?? current.id}>
+              {current.caption ? (
+                <>
+                  {current.caption}
+                  <small>{current.name}</small>
+                </>
+              ) : (
+                current.name
+              )}
+            </div>
             {files.length > 1 && (
               <span className="time">
                 {index + 1} / {files.length}
               </span>
             )}
-            <small className="grow">
-              {current.name}
-              {current.caption && ` · ${current.caption}`}
-            </small>
           </div>
           {files.length > 1 && (
             <div className="viewer-arrows row">
@@ -185,7 +235,17 @@ export function Viewer({
                 disabled={index === 0}
                 onClick={() => move(files[index - 1])}
               >
-                ←
+                <svg
+                  aria-hidden="true"
+                  width="18"
+                  height="18"
+                  viewBox="0 0 18 18"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                >
+                  <path d="M12 3 6 9l6 6" />
+                </svg>
               </button>
               <button
                 className="cap"
@@ -194,7 +254,17 @@ export function Viewer({
                 disabled={index === last}
                 onClick={() => move(files[index + 1])}
               >
-                →
+                <svg
+                  aria-hidden="true"
+                  width="18"
+                  height="18"
+                  viewBox="0 0 18 18"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                >
+                  <path d="m6 3 6 6-6 6" />
+                </svg>
               </button>
             </div>
           )}
@@ -215,7 +285,7 @@ export function Viewer({
               回到 #{current.seq} 讨论
             </button>
           )}
-          <button type="button" className="cap" onClick={close}>
+          <button type="button" className="cap viewer-close" onClick={close}>
             关闭
           </button>
         </div>

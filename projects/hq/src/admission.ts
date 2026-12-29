@@ -250,13 +250,23 @@ export async function actor(tx: Change, token: string) {
   return member;
 }
 
-export async function home(env: Env, token: string) {
+export async function home(
+  env: Env,
+  token: string,
+  { descriptions }: { descriptions?: boolean } = {},
+) {
   return transact(env, async (tx) => {
     const me = await actor(tx, token);
     const all = await tx.list("space");
     const spaces = all
       .filter((space) => canRead(space, me))
       .sort((a, b) => Number(b.commons) - Number(a.commons) || a.created - b.created);
-    return { me, spaces: spaces.map((space) => summary(space, me)) };
+    return {
+      me,
+      spaces: spaces.map((space) => ({
+        ...summary(space, me),
+        ...(descriptions && { description: space.description }),
+      })),
+    };
   });
 }

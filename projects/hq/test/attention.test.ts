@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { acknowledge, activity, unread } from "../src/activity.ts";
 import { home } from "../src/admission.ts";
+import { editProfile } from "../src/directory.ts";
 import { folder } from "../src/drive.ts";
 import { correctName } from "../src/members.ts";
-import { lock, publish, readPost, revise } from "../src/posts.ts";
+import { lock, posts, publish, readPost, revise } from "../src/posts.ts";
 import { archive, createSpace, follow } from "../src/spaces.ts";
 import { restore, trash, trashItem } from "../src/trash.ts";
 import { opening, prose } from "./post-data.ts";
@@ -216,4 +217,101 @@ test("an expired parent also hides prior reasons for the children it removed", a
   assert.deepEqual(await reasons(writer), ["保密", "请补署名"]);
   t.mock.timers.tick(30 * 86400000);
   assert.deepEqual(await reasons(await login(setup, "li@example.org")), []);
+});
+
+// #107 and ADR 0018: equal replies need context, but a retracted opening supplies none.
+test("activity identifies a reply by only a visible opening", async () => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const author = await bootstrap(env, messages);
+  const reader = await colleague(setup, author);
+  const writer = await colleague(setup, author, "third@example.org", "沈行");
+  const ferry = await publish(env, author, { ...opening("水声"), title: "渡口" });
+  const market = await publish(env, author, opening("早市"));
+  for (const head of [ferry, market]) {
+    await acknowledge(env, reader, {
+      post: head.post,
+      through: (await activity(env, reader)).through,
+    });
+    await publish(env, writer, { ...opening("明天补上"), post: head.post });
+  }
+  const before = await activity(env, reader);
+  assert.deepEqual(before.subjects, { [ferry.post]: "渡口", [market.post]: "早市" });
+  await trash(env, author, { kind: "entry", id: ferry.entry });
+  const after = await activity(env, reader);
+  assert.equal(after.ambient.length, 2);
+  assert.doesNotMatch(JSON.stringify(after), /渡口|水声/);
+  assert.equal(after.subjects[market.post], "早市");
+});
+
+// #107: a mention alone is a live opening. Use its current public name, never the email.
+test("a mention alone still identifies the Post across activity and listings", async () => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const member = await bootstrap(env, messages);
+  const peer = await colleague(setup, member, "lian@example.org", "连青");
+  const { me } = await home(env, peer);
+  const post = await publish(env, member, {
+    ...opening(""),
+    blocks: [
+      {
+        ...prose(""),
+        data: [{ kind: "paragraph", content: [{ kind: "mention", member: me.id }] }],
+      },
+    ],
+  });
+  await publish(env, peer, { ...opening("我在"), post: post.post });
+  const updates = await activity(env, member);
+  assert.equal(updates.subjects[post.post], "@连青");
+  assert.equal((await posts(env, member, { space: "commons" }))[0].summary, "@连青");
+  assert.doesNotMatch(JSON.stringify(updates), /lian@example/);
+});
+
+// ADR 0018: include readable citations in the excerpt, not stale copies of their targets.
+test("activity preserves the words around mentions and readable citations", async () => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const author = await bootstrap(env, messages);
+  const peer = await colleague(setup, author, "lian@example.org", "连青");
+  const member = (await home(env, peer)).me.id;
+  const head = await publish(env, author, opening("水声"));
+  await publish(env, peer, { ...opening("好"), post: head.post });
+  const response = await publish(env, author, {
+    ...opening(""),
+    post: head.post,
+    blocks: [mention(member, head.entry, " 请看 ")],
+  });
+  const excerpt = async () => (await activity(env, peer)).previews[response.entry];
+  assert.equal(await excerpt(), "@连青 请看 #1");
+  await trash(env, author, { kind: "entry", id: head.entry });
+  assert.equal(await excerpt(), "@连青 请看 此内容不可用");
+});
+
+// #107: two identical replies can come from different Members. Show only the current byline.
+test("unread signals use current bylines without directory details", async () => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const me = await bootstrap(env, messages);
+  const one = await colleague(setup, me, "one@example.org", "张晓");
+  const two = await colleague(setup, me, "two@example.org", "赵宁");
+  const { post } = await publish(env, me, opening("还有谁一起去？"));
+  await publish(env, one, { ...opening("我去"), post });
+  await publish(env, two, { ...opening("我去"), post });
+  const profile = (await home(env, one)).me;
+  await editProfile(env, one, {
+    profileVersion: profile.profileVersion,
+    displayName: "阿晓",
+    bio: "常去西岸",
+    contacts: "",
+  });
+  const inbox = await activity(env, me);
+  assert.deepEqual(
+    inbox.direct.map((row) => row.author),
+    ["赵宁", "阿晓"],
+  );
+  assert.deepEqual(
+    inbox.ambient.map((row) => row.author),
+    ["赵宁", "阿晓"],
+  );
+  assert.doesNotMatch(JSON.stringify(inbox), /常去西岸|@example|张晓/);
 });

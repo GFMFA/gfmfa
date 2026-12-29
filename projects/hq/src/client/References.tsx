@@ -1,7 +1,7 @@
-import { useContext, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { Reference } from "../content.ts";
 import type { DriveItem } from "../records.ts";
-import { useLoad } from "./api.ts";
+import { call, useLoad } from "./api.ts";
 import { Dialog, ErrorText } from "./Controls.tsx";
 import { Glyph } from "./Folders.tsx";
 import { VisibleSpaces } from "./scope.ts";
@@ -93,42 +93,77 @@ export function Browse({
   );
 }
 
-export function Links({
-  links,
+export type ResolvedLinks = Record<string, DriveItem>;
+
+export function useDriveLinks(ids: string[]) {
+  const key = JSON.stringify(ids);
+  const [loaded, show] = useState<{ key: string; items: ResolvedLinks }>();
+  const [error, fail] = useState("");
+  const revision = useRef(0);
+  // Copying and foreground refreshes can race. Only the latest read can disclose a name.
+  const refresh = useCallback(async () => {
+    const current = ++revision.current;
+    const targets: string[] = JSON.parse(key);
+    try {
+      const items = targets.length ? await call("links", { ids: targets }) : {};
+      if (current !== revision.current) return;
+      show({ key, items });
+      fail("");
+      return items;
+    } catch (e) {
+      if (current !== revision.current) return;
+      show(undefined);
+      fail((e as Error).message);
+    }
+  }, [key]);
+  const active = ids.length > 0;
+  useEffect(() => {
+    void refresh();
+    if (!active) return;
+    window.addEventListener("hq-refresh", refresh);
+    return () => {
+      revision.current++;
+      window.removeEventListener("hq-refresh", refresh);
+    };
+  }, [active, refresh]);
+  return { items: loaded?.key === key ? loaded.items : undefined, error, refresh };
+}
+
+export function Link({
+  part,
   current,
+  items,
   remove,
 }: {
-  links: Reference[];
+  part: Reference;
   current: string;
-  remove?: (id: string) => void;
+  items?: ResolvedLinks;
+  remove?: () => void;
 }) {
-  const { data, error, reload } = useLoad("links", { ids: links.map((b) => b.data.target) });
+  const resolved = items?.[part.data.target];
+  const space = useContext(VisibleSpaces).find((row) => row.id === resolved?.space);
+  const item = space && resolved;
+  const source = space && space.id !== current ? space : undefined;
   return (
-    <>
-      <ErrorText message={error} retry={reload} />
-      <div className="row wrap">
-        {links.map((b) => {
-          const item = data?.[b.data.target];
-          return (
-            <span className="chip row" key={b.id}>
-              <Glyph folder={b.data.kind === "folder"} />
-              <span>{item?.name ?? (data ? "此内容不可用" : "正在读取")}</span>
-              {remove && (
-                <button
-                  aria-label={`移除链接${item?.name ?? ""}`}
-                  type="button"
-                  onClick={() => remove(b.id)}
-                >
-                  ×
-                </button>
-              )}
-            </span>
-          );
-        })}
-      </div>
-      {data && Object.values(data).some((item) => item.space !== current) && (
-        <small>链接不会授予访问权限。只有能查看原件的成员才能打开。</small>
+    <span className="chip row">
+      {item && <Glyph folder={item.kind === "folder"} />}
+      <span>
+        <span>{item?.name ?? (items ? "此内容不可用" : "正在读取")}</span>
+        {source && (
+          <small>
+            {source.name} · {source.private ? "仅该空间成员可见" : "全员可见"}
+          </small>
+        )}
+      </span>
+      {remove && (
+        <button
+          aria-label={`移除链接${item?.name ?? ""}${source ? `，来自${source.name}` : ""}`}
+          type="button"
+          onClick={remove}
+        >
+          移除
+        </button>
       )}
-    </>
+    </span>
   );
 }

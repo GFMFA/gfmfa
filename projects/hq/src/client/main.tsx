@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
 import type { Start } from "../index.ts";
 import { Admission } from "./Admission.tsx";
-import { cleanDrafts, deviceStorage } from "./session.ts";
+import { cleanDrafts, deviceStorage, saveScroll } from "./session.ts";
 import "./theme.css";
 
 document.documentElement.dataset.theme =
@@ -18,7 +18,7 @@ document.addEventListener(
     const link = event.target instanceof Element ? event.target.closest("a") : null;
     if (!link || link.origin !== location.origin || link.target || event.metaKey || event.ctrlKey)
       return;
-    history.replaceState({ ...history.state, readingY: scrollY }, "");
+    saveScroll();
   },
   true,
 );
@@ -36,7 +36,9 @@ async function render(start: Start) {
       import("./Shell.tsx"),
       post ? import("./Reader.tsx") : undefined,
     ]);
-    app.render(<Shell name={start.name} home={start.home} reading={reading?.default} />);
+    app.render(
+      <Shell name={start.name} mark={start.mark} home={start.home} reading={reading?.default} />,
+    );
   } else app.render(<Admission start={start} />);
 }
 void render(start);

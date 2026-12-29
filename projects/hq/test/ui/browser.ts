@@ -12,8 +12,8 @@ export async function capture(page: Page, name: string) {
     await page.screenshot({ path: join(process.env.HQ_SCREENSHOTS, `${name}.png`) });
 }
 
-// Sample a narrow strip at the visible control's midline, including outside its bounds.
-export async function colorsAt(item: Locator, offset: number, width = 1) {
+// Sample a narrow strip relative to the visible control's midline, including outside its bounds.
+export async function colorsAt(item: Locator, offset: number, width = 1, vertical = 0) {
   const page = item.page();
   const box = await item.boundingBox();
   if (!box) throw new Error("Missing visible target");
@@ -22,7 +22,7 @@ export async function colorsAt(item: Locator, offset: number, width = 1) {
     scale: "css",
     clip: {
       x: Math.round(box.x + offset),
-      y: Math.floor(box.y + box.height / 2),
+      y: Math.floor(box.y + box.height / 2 + vertical),
       width,
       height: 1,
     },

@@ -3,43 +3,75 @@ import type { Member } from "../records.ts";
 import { useLoad, useTask } from "./api.ts";
 import { Dialog, ErrorText } from "./Controls.tsx";
 import { hash, send } from "./upload.ts";
-import { useMedia } from "./Viewer.tsx";
+import { useMedia, useVisible } from "./Viewer.tsx";
 
 function Photo({ id, name }: { id: string; name: string }) {
   const { origin } = useMedia();
   const [failed, hide] = useState(false);
   if (!origin || failed) return Array.from(name)[0];
-  return <img alt={`${name}的头像`} src={`${origin}/m/${id}`} onError={() => hide(true)} />;
+  return (
+    <img
+      fetchPriority="low"
+      alt={`${name}的头像`}
+      src={`${origin}/m/${id}`}
+      onError={() => hide(true)}
+    />
+  );
 }
 
 export function Avatar({ name, id }: { name: string; id?: string }) {
+  const { ref, visible } = useVisible<HTMLSpanElement>();
   return (
-    <span className="portrait">
-      {id ? <Photo id={id} key={id} name={name} /> : Array.from(name)[0]}
+    <span className="portrait" ref={ref}>
+      {id && visible ? <Photo id={id} key={id} name={name} /> : Array.from(name)[0]}
+    </span>
+  );
+}
+
+type Details = Pick<Member, "realName" | "displayName" | "orgAdmin" | "bio" | "avatar">;
+
+export function Identity({
+  person,
+  contacts,
+  children,
+}: {
+  person: Details;
+  contacts?: string;
+  children?: React.ReactNode;
+}) {
+  const name = person.displayName || person.realName;
+  return (
+    <span className="person">
+      <span aria-hidden="true">
+        <Avatar id={person.avatar} name={name} />
+      </span>
+      <span className="person-details">
+        <span className="person-name">
+          <strong>{name}</strong>
+          {person.displayName && <span>{person.realName}</span>}
+          {children ?? (person.orgAdmin && <small>组织管理员</small>)}
+        </span>
+        {person.bio && <span className="person-bio">{person.bio}</span>}
+        {contacts && <span className="person-contacts">{contacts}</span>}
+      </span>
     </span>
   );
 }
 
 function Card({ member, close }: { member: string; close: () => void }) {
-  const people = useLoad("directory", {});
-  const person = people.data?.find((row) => row.id === member);
+  const people = useLoad("directory", { member });
+  const person = people.data?.[0];
   return (
     <Dialog title="成员资料" close={close}>
       <div className="stack">
         <ErrorText message={people.error} retry={people.reload} />
-        {people.data && !person && <p>已停用</p>}
-        {person && (
-          <>
-            <div className="row">
-              <Avatar id={person.avatar} name={person.displayName || person.realName} />
-              <strong>{person.displayName || person.realName}</strong>
-              {person.displayName && <span>{person.realName}</span>}
-              {person.orgAdmin && <small>组织管理员</small>}
-            </div>
-            {person.bio && <p>{person.bio}</p>}
-            {person.contacts && <p>{person.contacts}</p>}
-          </>
+        {!people.data && !people.error && (
+          <p className="muted" role="status">
+            正在读取成员资料…
+          </p>
         )}
+        {people.data && !person && <p>已停用</p>}
+        {person && <Identity person={person} contacts={person.contacts} />}
         <button className="end" type="button" onClick={close}>
           关闭
         </button>
@@ -65,8 +97,13 @@ export function Byline({
     );
   return (
     <>
-      <button type="button" className="row byline" onClick={() => show(true)}>
-        {author.avatar && <Avatar id={author.avatar} name={author.name} />}
+      <button
+        type="button"
+        aria-label={author.name}
+        className="row byline"
+        onClick={() => show(true)}
+      >
+        <Avatar id={author.avatar} name={author.name} />
         <strong>{author.name}</strong>
       </button>
       {open && <Card member={id} close={() => show(false)} />}
@@ -94,12 +131,22 @@ async function resize(file: File) {
   return new File([image], "头像.webp", { type: image.type });
 }
 
-export function ProfilePhoto({ me, update }: { me: Member; update: (m: Member) => void }) {
+export function ProfilePhoto({
+  me,
+  update,
+}: {
+  me: Member;
+  update: React.Dispatch<React.SetStateAction<Member>>;
+}) {
   const input = useRef<HTMLInputElement>(null);
   const task = useTask();
   return (
-    <div className="row wrap">
+    <div className="row wrap profile-photo">
       <Avatar name={me.displayName || me.realName} id={me.avatar} />
+      <div className="grow">
+        <strong>{me.realName}</strong>
+        <p className="muted">更正真实姓名，请联系组织管理员。</p>
+      </div>
       <input
         hidden
         ref={input}
@@ -125,7 +172,7 @@ export function ProfilePhoto({ me, update }: { me: Member; update: (m: Member) =
               },
               () => {},
             );
-            update({ ...me, avatar: result.handle });
+            update((current) => ({ ...current, avatar: result.handle }));
           });
         }}
       />
@@ -133,9 +180,10 @@ export function ProfilePhoto({ me, update }: { me: Member; update: (m: Member) =
         type="button"
         className="link"
         disabled={task.busy}
+        aria-busy={task.busy}
         onClick={() => input.current?.click()}
       >
-        更换头像
+        {task.busy ? "正在更新头像…" : "更换头像"}
       </button>
       <ErrorText message={task.error} />
     </div>

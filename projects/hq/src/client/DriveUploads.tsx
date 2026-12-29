@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { call, useLoad } from "./api.ts";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { call, HttpError, useLoad } from "./api.ts";
 import { Confirm, ErrorText } from "./Controls.tsx";
 import { hash, type Input, type Progress, relay } from "./upload.ts";
 
@@ -14,11 +14,33 @@ interface Step {
   file?: File;
   request?: Input;
   error?: string;
+  suggestion?: string;
+  restart?: boolean;
+  waiting?: boolean;
 }
 interface Props {
   space: string;
   parent?: string;
   reload: () => void;
+}
+
+function showSuffix(input: HTMLInputElement | null) {
+  if (input) input.scrollLeft = input.scrollWidth;
+}
+
+function recovery(cause: unknown, registered: boolean, proposedName?: string) {
+  const error = (cause as Error).message;
+  if (!(cause instanceof HttpError)) return { error };
+  if (cause.status === 400 && proposedName) return { error, suggestion: proposedName };
+  if (cause.status !== 409 || !cause.suggestedName) return { error };
+  if (!registered)
+    return { error: "已有同名文件或文件夹，原件会保留。", suggestion: cause.suggestedName };
+  // The registered name is part of the File's resume identity.
+  return {
+    restart: true,
+    error:
+      "上传期间出现了同名文件。请先处理本批其他文件，再点“关闭批次”，把本机原文件改名后重新上传。",
+  };
 }
 
 export function DriveUploads({ space, parent, reload }: Props) {
@@ -29,6 +51,29 @@ export function DriveUploads({ space, parent, reload }: Props) {
   const [confirm, ask] = useState("");
   const [closed, close] = useState<string[]>([]);
   const input = useRef<HTMLInputElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const returnTo = useRef("");
+  useLayoutEffect(() => {
+    if (busy || !returnTo.current) return;
+    const target = document.getElementById(returnTo.current) ?? trigger.current;
+    returnTo.current = "";
+    if (document.activeElement === document.body) target?.focus({ preventScroll: true });
+  }, [busy]);
+  const [dirty, refresh] = useState(false);
+  const nextRefresh = useRef(0);
+  // Show the first success promptly, keep updating during slow batches and flush on completion.
+  useEffect(() => {
+    if (!dirty) return;
+    const timer = window.setTimeout(
+      () => {
+        nextRefresh.current = performance.now() + 600;
+        refresh(false);
+        reload();
+      },
+      busy ? Math.max(0, nextRefresh.current - performance.now()) : 0,
+    );
+    return () => window.clearTimeout(timer);
+  }, [busy, dirty, reload]);
   const items: Step[] = [
     ...local,
     ...(pending.data ?? [])
@@ -37,12 +82,15 @@ export function DriveUploads({ space, parent, reload }: Props) {
   ].filter((row) => !closed.includes(row.id));
   const batches = Map.groupBy(items, (row) => row.batch);
   function update(step: Step) {
-    set((rows) => [...rows.filter((row) => row.id !== step.id), step]);
+    set((rows) => {
+      const index = rows.findIndex((row) => row.id === step.id);
+      return index === -1 ? [...rows, step] : rows.with(index, step);
+    });
   }
   const done = (id: string) => {
     close((previous) => [...previous, id]);
     set((rows) => rows.filter((row) => row.id !== id));
-    reload();
+    refresh(true);
   };
 
   async function upload(
@@ -50,14 +98,21 @@ export function DriveUploads({ space, parent, reload }: Props) {
     file: File,
     mode: "begin" | "prepare" | "continue" | "register",
   ) {
-    let current = { ...step, error: "" };
+    let current: Step = { ...step, error: "", suggestion: undefined, waiting: mode === "register" };
     update(current);
+    if (mode === "prepare" && file.name.trim() !== step.name) {
+      update({
+        ...current,
+        error: `文件名不符。如果上传时改过名，请先将本机原文件改名为“${step.name}”再选择。`,
+      });
+      return;
+    }
     try {
       const request = step.request ?? {
         space,
         kind: "file",
         parent: step.parent,
-        name: file.name,
+        name: mode === "prepare" ? file.name : step.name,
         id: step.id,
         batch: step.batch,
         bytes: file.size,
@@ -73,8 +128,9 @@ export function DriveUploads({ space, parent, reload }: Props) {
       if (mode === "prepare" && !progress.complete) return;
       await relay(file, progress, (offset) => update({ ...current, offset }));
       done(step.id);
-    } catch (e) {
-      update({ ...current, error: (e as Error).message });
+    } catch (cause) {
+      const registered = mode === "prepare" || !!current.request;
+      update({ ...current, ...recovery(cause, registered, step.suggestion && step.name) });
     }
   }
 
@@ -87,6 +143,7 @@ export function DriveUploads({ space, parent, reload }: Props) {
       batch,
       file,
       name: file.name,
+      waiting: true,
       bytes: file.size,
       offset: 0,
     }));
@@ -110,12 +167,17 @@ export function DriveUploads({ space, parent, reload }: Props) {
   }
 
   function progress(row: Step) {
+    const field = `rename-${row.id}`;
     return (
       <div key={row.id}>
         <div className="row wrap">
           <span className="grow">{row.name}</span>
-          <small>{Math.floor((100 * row.offset) / row.bytes)}%</small>
-          {!busy && row.file ? (
+          {row.waiting && !row.error ? (
+            <small>等待上传</small>
+          ) : row.bytes > 0 && !row.suggestion ? (
+            <small>{Math.floor((100 * row.offset) / row.bytes)}%</small>
+          ) : null}
+          {!busy && !row.restart && row.file && !row.suggestion ? (
             <button
               type="button"
               className="link"
@@ -129,7 +191,7 @@ export function DriveUploads({ space, parent, reload }: Props) {
               {row.error ? "重试上传" : "继续上传"}
             </button>
           ) : null}
-          {!busy && !row.file && (
+          {!busy && !row.restart && !row.file && (
             <label>
               重新选择文件
               <input
@@ -144,8 +206,37 @@ export function DriveUploads({ space, parent, reload }: Props) {
             </label>
           )}
         </div>
-        <progress aria-label={row.name} max={row.bytes} value={row.offset} />
+        {!row.suggestion && row.bytes > 0 && (
+          <progress aria-label={row.name} max={row.bytes} value={row.offset} />
+        )}
         <ErrorText message={row.error} />
+        {row.suggestion && row.file && (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              const name = String(new FormData(event.currentTarget).get("name")).trim();
+              if (!name || !row.file || busy) return;
+              if (event.currentTarget.contains(document.activeElement)) returnTo.current = field;
+              void repeat({ ...row, name }, row.file, "begin");
+            }}
+          >
+            <label htmlFor={field}>新文件名</label>
+            <div className="row">
+              <input
+                className="grow"
+                ref={showSuffix}
+                id={field}
+                name="name"
+                maxLength={240}
+                required
+                defaultValue={row.suggestion.length <= 240 ? row.suggestion : ""}
+              />
+              <button type="submit" disabled={busy} className="link">
+                改名上传
+              </button>
+            </div>
+          </form>
+        )}
       </div>
     );
   }
@@ -166,6 +257,7 @@ export function DriveUploads({ space, parent, reload }: Props) {
         }}
       />
       <button
+        ref={trigger}
         className="primary"
         type="button"
         disabled={busy}
@@ -187,6 +279,7 @@ export function DriveUploads({ space, parent, reload }: Props) {
           {rows.map(progress)}
           {batch === confirm && (
             <Confirm
+              destructive
               title="关闭批次"
               confirm="确认关闭"
               close={() => ask("")}

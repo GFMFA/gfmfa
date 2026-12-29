@@ -35,7 +35,10 @@ test("ordinary Members create Spaces without exposing private names to Org Admin
   });
   const inside = await overview(env, member, closed);
   assert.ok(inside.steward);
-  const outside = await home(env, orgAdmin);
+  const detailed = await home(env, member, { descriptions: true });
+  assert.equal(detailed.spaces.find((space) => space.id === closed.id)?.description, "新场地");
+  assert.doesNotMatch(JSON.stringify(await home(env, member)), /新场地/);
+  const outside = await home(env, orgAdmin, { descriptions: true });
   assert.deepEqual(
     outside.spaces.map((s) => s.name),
     ["广场"],

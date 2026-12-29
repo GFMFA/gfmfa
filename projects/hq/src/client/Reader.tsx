@@ -1,20 +1,21 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Calls } from "../http.ts";
 import type { Entry } from "../records.ts";
 import { Actions } from "./Actions.tsx";
 import { call, useLoad } from "./api.ts";
 import { Blocks } from "./Blocks.tsx";
-import { ErrorText, Loading, Switch } from "./Controls.tsx";
-import { ReadContext } from "./Inline.tsx";
+import { ErrorText, Loading, Switch, Unavailable } from "./Controls.tsx";
+import { EntryPreview, ReadContext } from "./Inline.tsx";
 import { arrive, OrderMenu, usePostPath, useUpdate, views } from "./Navigation.tsx";
+import { Composer } from "./Page.tsx";
 import { stamp } from "./PostList.tsx";
 import { Byline } from "./Profiles.tsx";
 import { ReactionPicker, Responses } from "./Responses.tsx";
 import { type Summary, spacePath } from "./scope.ts";
+import { restoreScroll } from "./session.ts";
 import { Checklist, Versions } from "./Versions.tsx";
 import Visuals from "./Visuals.tsx";
 
-const Composer = lazy(() => import("./Composer.tsx"));
 type Reading = Calls["readPost"]["output"];
 
 function Contribution({
@@ -44,7 +45,6 @@ function Contribution({
       </article>
     );
   const author = reading.bylines[entry.author];
-  const target = entry.replyTo ? reading.targets[entry.replyTo] : undefined;
   return (
     <article
       tabIndex={-1}
@@ -59,36 +59,42 @@ function Contribution({
     >
       <Responses entry={entry} reading={reading} me={me} disabled={!editable}>
         <header className="row meta">
-          <Byline id={entry.author} author={author} />
-          <span className="cap sequence">#{entry.seq}</span>
-          <time className="time" dateTime={new Date(entry.created).toISOString()}>
-            {stamp(entry.created)}
-          </time>
-          {entry.version > 1 && (
-            <button type="button" onClick={() => show(true)}>
-              已编辑
-            </button>
-          )}
-          <span className="end" />
-          <Actions
-            entry={entry}
-            space={space}
-            me={me}
-            reading={reading}
-            edit={() => editing(true)}
-            reload={reload}
-          />
-          {editable && <ReactionPicker />}
-          {respond && (
-            <button type="button" className="link" onClick={() => respond(entry)}>
-              回复
-            </button>
-          )}
+          <div className="row signature wrap">
+            <Byline id={entry.author} author={author} />
+            <span className="cap sequence">#{entry.seq}</span>
+            <time className="time" dateTime={new Date(entry.created).toISOString()}>
+              {stamp(entry.created)}
+            </time>
+          </div>
+          <div className="row entry-actions end">
+            {entry.version > 1 && (
+              <button type="button" onClick={() => show(true)}>
+                已编辑
+              </button>
+            )}
+            <Actions
+              entry={entry}
+              space={space}
+              me={me}
+              reading={reading}
+              edit={() => editing(true)}
+              reload={reload}
+            />
+            {editable && <ReactionPicker />}
+            {respond && (
+              <button type="button" className="link" onClick={() => respond(entry)}>
+                回复
+              </button>
+            )}
+          </div>
         </header>
         {entry.replyTo && (
-          <p className="relation">{target ? `回复 #${target.seq}` : "回复 此内容不可用"}</p>
+          <div className="relation">
+            <EntryPreview id={entry.replyTo} reply />
+          </div>
         )}
         <Blocks
+          entry={entry}
           blocks={entry.blocks}
           assets={reading.assets}
           links={reading.links}
@@ -109,24 +115,23 @@ function Contribution({
       </Responses>
       {history && <Versions space={space} entry={entry} close={() => show(false)} />}
       {edit && me === entry.author && (
-        <Suspense>
-          <Composer
-            frozen={!editable}
-            space={space}
-            me={me}
-            edit={entry}
-            assets={reading.assets}
-            post={entry.post}
-            entries={[reading.opening, ...reading.replies].filter(
-              (r) => !r.unavailable && r.seq < entry.seq,
-            )}
-            close={() => editing(false)}
-            sent={() => {
-              editing(false);
-              reload();
-            }}
-          />
-        </Suspense>
+        <Composer
+          frozen={!editable}
+          space={space}
+          me={me}
+          edit={entry}
+          refresh={reload}
+          assets={reading.assets}
+          post={entry.post}
+          entries={[reading.opening, ...reading.replies].filter(
+            (r) => !r.unavailable && r.seq < entry.seq,
+          )}
+          close={() => editing(false)}
+          sent={() => {
+            editing(false);
+            reload();
+          }}
+        />
       )}
     </article>
   );
@@ -135,36 +140,83 @@ function Contribution({
 function useJumps(
   loaded: Reading | undefined,
   data: Reading | undefined,
-  target: string | undefined,
+  { target, view, cursor }: ReturnType<typeof usePostPath>["path"],
   go: ReturnType<typeof usePostPath>["go"],
 ) {
+  const pending = useRef<string | undefined>(undefined);
+  function turn(page: string | undefined) {
+    pending.current = page;
+    go({ cursor: page, target: undefined });
+  }
+  useLayoutEffect(() => {
+    if (!loaded || !pending.current || pending.current !== cursor) return;
+    const start = loaded.replies[0]?.id;
+    if (!start) return;
+    const url = new URL(location.href);
+    url.searchParams.set("target", start);
+    history.replaceState(history.state, "", url);
+    const first = document.getElementById(`entry-${start}`);
+    if (!first) return;
+    pending.current = undefined;
+    first.focus({ preventScroll: true });
+    first.scrollIntoView({ block: "start" });
+  }, [loaded, cursor]);
   const last = useRef<string | undefined>(undefined);
+  const destination = target ? `${view}:${target}` : undefined;
   const [fold, collapse] = useState(false);
   useLayoutEffect(() => {
-    const y = history.state?.readingY;
-    if (!loaded || !Number.isFinite(y)) return;
-    if (target) last.current = target;
-    window.scrollTo({ top: y, behavior: "instant" });
-    history.replaceState(null, "");
-  }, [loaded, target]);
-  useEffect(() => {
+    if (loaded && restoreScroll()) last.current = destination;
+  }, [loaded, destination]);
+  useLayoutEffect(() => {
     if (!target) last.current = undefined;
-    if (data && target && last.current !== target && arrive(target)) last.current = target;
-  }, [target, data]);
+    // A filtered result can already contain the target, but not its neighbors.
+    if (loaded && target && last.current !== destination && arrive(target))
+      last.current = destination;
+  }, [target, loaded, destination]);
   function jump(id: string) {
-    if (id === target && arrive(id)) return;
+    if (view === "discussion" && id === target && arrive(id)) return;
     if (data?.opening.id === id) collapse(false);
     go({ view: "discussion", target: id, cursor: undefined });
   }
-  return { fold, collapse, jump };
+  return { fold, collapse, jump, turn };
 }
-function PostHead({
+function useReadingSize(opening: string | undefined, folded: boolean) {
+  const reading = useRef<HTMLElement>(null);
+  const [long, setLong] = useState(false);
+  const [overflows, setOverflow] = useState(false);
+  useLayoutEffect(() => {
+    const section = reading.current;
+    if (!section || !opening) return;
+    const body = folded ? null : document.getElementById(`entry-${opening}`);
+    // Exclude the footer itself, so revealing it cannot change this decision.
+    function measure() {
+      if (body) setLong(body.offsetHeight > 180);
+      if (section) setOverflow(section.offsetHeight > window.innerHeight);
+    }
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(section);
+    if (body) observer.observe(body);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [opening, folded]);
+  return { reading, long: folded || long, overflows };
+}
+
+function Opening({
   space,
   me,
   data,
   reload,
   reply,
+  fold,
+  collapse,
 }: {
+  fold: boolean;
+  collapse?: (next: boolean) => void;
   space: Summary;
   me: string;
   data: Reading;
@@ -175,11 +227,33 @@ function PostHead({
   const editable = !space.archived && !post.locked;
   return (
     <>
-      {" "}
       <div className="row post-head">
-        <a href={spacePath(space.id)}>{space.name}</a>/<a href={spacePath(space.id)}>帖子</a>
+        <a href={spacePath(space.id)}>
+          <svg
+            aria-hidden="true"
+            width="16"
+            height="16"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          >
+            <path d="M10 3 5 8l5 5" />
+          </svg>
+          帖子
+        </a>
         {!!post.pinned && <span className="pin">置顶</span>}
         <span className="end" />
+        {collapse && !opening.unavailable ? (
+          <button
+            className="fold-post"
+            type="button"
+            aria-expanded={!fold}
+            onClick={() => collapse(!fold)}
+          >
+            {fold ? "展开主帖" : "收起主帖"}
+          </button>
+        ) : null}
         {space.steward && (
           <Actions space={space} me={me} entry={opening} reading={data} govern reload={reload} />
         )}
@@ -194,12 +268,29 @@ function PostHead({
           {space.archived ? "空间已归档，只能阅读和下载。" : "帖子已锁定，暂时不能回复或编辑。"}
         </p>
       )}
+      {opening.title && <h1>{opening.title}</h1>}
+      {fold && !opening.title && !opening.unavailable && (
+        <p className="subject">{opening.summary}</p>
+      )}
+      {(!fold || opening.unavailable) && (
+        <Contribution
+          entry={opening}
+          reading={data}
+          me={me}
+          editable={editable}
+          space={space}
+          reload={reload}
+        />
+      )}
     </>
   );
 }
 
-function useReading(id: string, query: Calls["readPost"]["input"]) {
-  const { data: loaded, error, reload } = useLoad("readPost", query);
+function useReading(id: string, path: ReturnType<typeof usePostPath>["path"]) {
+  const { view, target, cursor, filter } = path;
+  const order = view === "discussion" ? path.order : path[view];
+  const query = { id, order, target, cursor, view, filter: view === "table" ? filter : undefined };
+  const { data: loaded, ready, error, reload } = useLoad("readPost", query);
   const update = useUpdate(loaded, query);
   const visible = update?.reading ?? loaded;
   const data =
@@ -216,41 +307,59 @@ function useReading(id: string, query: Calls["readPost"]["input"]) {
       current = false;
     };
   }, [through, id]);
-  return { data, update, loaded, readError, errorAt, through, error, reload };
+  const progress = ready ? "" : error ? "未更新" : "正在更新…";
+  return {
+    data,
+    order,
+    update,
+    loaded: ready ? loaded : undefined,
+    ready,
+    progress,
+    readError,
+    errorAt,
+    through,
+    error,
+    reload,
+  };
 }
 
 export default function Reader({ space, id, me }: { space: Summary; id: string; me: string }) {
-  const { path, go } = usePostPath();
-  const { view, target, cursor } = path;
-  const order = view === "discussion" ? path.order : path[view];
-  const [filter, search] = useState("");
-  const query = { id, order, target, cursor, view, filter: view === "table" ? filter : undefined };
-  const { data, update, loaded, readError, errorAt, through, error, reload } = useReading(
-    id,
-    query,
-  );
-  const { fold, collapse, jump } = useJumps(loaded, data, target, go);
+  const { path, go, search } = usePostPath(`filter:${me}:${space.id}:${space.accessSince}:${id}:`);
+  const { view, filter } = path;
+  const {
+    data,
+    order,
+    update,
+    loaded,
+    ready,
+    progress,
+    readError,
+    errorAt,
+    through,
+    error,
+    reload,
+  } = useReading(id, path);
+  const { fold, collapse, jump, turn } = useJumps(loaded, data, path, go);
+  const { reading, long, overflows } = useReadingSize(data?.opening.id, fold);
   const [reply, setReply] = useState<Entry | true | null>(null);
-  if (update === null || (!data && error === "此内容不可用")) return <h2>此内容不可用</h2>;
+  const [sent, confirmSent] = useState<{ entry: string; after: number }>();
+  if (update === null || (!data && error === "此内容不可用")) return <Unavailable />;
   if (!data) return error ? <ErrorText message={error} retry={reload} /> : <Loading post />;
-  if (data.post.space !== space.id) return <h2>此内容不可用</h2>;
+  if (data.post.space !== space.id) return <Unavailable />;
   const { post, opening, replies } = data;
   const editable = !space.archived && !post.locked;
   return (
     <ReadContext.Provider value={{ ...data, jump }}>
-      <section className="reading">
-        <PostHead space={space} me={me} data={data} reload={reload} reply={() => setReply(true)} />
-        {opening.title && <h1>{opening.title}</h1>}
-        {!fold && (
-          <Contribution
-            entry={opening}
-            reading={data}
-            me={me}
-            editable={editable}
-            space={space}
-            reload={reload}
-          />
-        )}
+      <section className="reading" ref={reading}>
+        <Opening
+          space={space}
+          me={me}
+          data={data}
+          reload={reload}
+          reply={() => setReply(true)}
+          fold={fold}
+          collapse={long ? collapse : undefined}
+        />
         <div className="tools row wrap">
           <Switch
             name="帖子视图"
@@ -258,11 +367,6 @@ export default function Reader({ space, id, me }: { space: Summary; id: string; 
             active={view}
             select={(view) => go({ view, cursor: undefined, target: undefined })}
           />
-          {opening.blocks.length > 1 || opening.summary.length >= 100 ? (
-            <button type="button" onClick={() => collapse(!fold)}>
-              {fold ? "展开主帖" : "收起主帖"}
-            </button>
-          ) : null}
           <OrderMenu
             value={order}
             group={view === "discussion"}
@@ -282,7 +386,8 @@ export default function Reader({ space, id, me }: { space: Summary; id: string; 
           <button
             type="button"
             className="link"
-            onClick={() => go({ cursor: data.previous, target: undefined })}
+            disabled={!ready}
+            onClick={() => turn(data.previous)}
           >
             上一页
           </button>
@@ -297,6 +402,9 @@ export default function Reader({ space, id, me }: { space: Summary; id: string; 
             )
           }
         />
+        {view === "discussion" && ready && !replies.length && !reply && !update?.first && (
+          <p className="empty">还没有回复。</p>
+        )}
         {view === "discussion" ? (
           replies.map((entry) => (
             <Contribution
@@ -316,45 +424,64 @@ export default function Reader({ space, id, me }: { space: Summary; id: string; 
             table={view === "table"}
             jump={jump}
             filter={filter}
+            progress={progress}
             search={(value) => {
               if (view === "gallery")
                 go({ view: "discussion", target: undefined, cursor: undefined });
-              else {
-                search(value);
-                if (cursor) go({ cursor: undefined });
-              }
+              else search(value);
             }}
           />
         )}
+      </section>
+      <div className="row post-end">
         {data.next && (
-          <button
-            type="button"
-            className="link"
-            onClick={() => go({ cursor: data.next, target: undefined })}
-          >
+          <button type="button" className="link" disabled={!ready} onClick={() => turn(data.next)}>
             下一页
           </button>
         )}
-        {reply && (
-          <Suspense>
-            <Composer
-              photos={view !== "discussion"}
-              frozen={!editable}
-              space={space}
-              me={me}
-              key={reply === true ? "reply" : reply.id}
-              post={id}
-              entries={[opening, ...replies].filter((r) => !r.unavailable)}
-              replyTo={reply === true ? undefined : reply}
-              close={() => setReply(null)}
-              sent={() => {
-                setReply(null);
-                reload();
-              }}
-            />
-          </Suspense>
+        {editable && !reply && overflows && (
+          <button className="primary end" type="button" onClick={() => setReply(true)}>
+            回复本帖
+          </button>
         )}
-      </section>
+      </div>
+      {!reply &&
+        sent &&
+        view !== "discussion" &&
+        data.through > sent.after &&
+        !replies.some((row) => row.id === sent.entry) && (
+          <button
+            className="link"
+            type="button"
+            onClick={() => {
+              jump(sent.entry);
+              confirmSent(undefined);
+            }}
+          >
+            查看刚发的回复
+          </button>
+        )}
+      {reply && (
+        <Composer
+          photos={view !== "discussion"}
+          frozen={!editable}
+          space={space}
+          me={me}
+          key={reply === true ? "reply" : reply.id}
+          post={id}
+          entries={[opening, ...replies].filter((r) => !r.unavailable)}
+          replyTo={reply === true ? undefined : reply}
+          close={() => setReply(null)}
+          sent={(_, entry) => {
+            setReply(null);
+            if (view === "discussion") jump(entry);
+            else {
+              confirmSent({ entry, after: data.through });
+              reload();
+            }
+          }}
+        />
+      )}
     </ReadContext.Provider>
   );
 }

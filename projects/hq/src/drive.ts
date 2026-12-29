@@ -1,6 +1,6 @@
 import type { Env } from "../cloudflare.config.ts";
 import { actor } from "./admission.ts";
-import { type Change, requireThat, transact } from "./database.ts";
+import { type Change, Refusal, requireThat, transact } from "./database.ts";
 import type { DriveItem, Member } from "./records.ts";
 import { access, canRead, writable } from "./scope.ts";
 import { opaque } from "./secrets.ts";
@@ -84,7 +84,7 @@ export async function uniqueName(tx: Change, destination: FolderInput, except = 
   do {
     suggestion = `${base}（${n++}）${ext}`;
   } while (existing.has(suggestion));
-  requireThat(false, `已有同名文件或文件夹，可改为“${suggestion}”。`, 409);
+  throw new Refusal(`已有同名文件或文件夹，可改为“${suggestion}”。`, 409, suggestion);
 }
 
 export async function folder(env: Env, token: string, input: FolderInput) {

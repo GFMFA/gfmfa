@@ -275,3 +275,31 @@ test("a delayed restore cannot undo a second removal", async () => {
   await assert.rejects(restore(env, member, first), /已变化/);
   assert.deepEqual(await posts(env, member, { space }), []);
 });
+
+// #107: show enough context for a decision, without disclosing a removed parent.
+test("Trash distinguishes identical replies only by still-readable Posts", async () => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const author = await bootstrap(env, messages);
+  const reader = await colleague(setup, author);
+  const first = await publish(env, author, { ...opening("六点见"), title: "早市" });
+  const second = await publish(env, author, { ...opening("七点见"), title: "渡口" });
+  const remove = async (post: string) => {
+    const reply = await publish(env, reader, { ...opening("收到"), post });
+    await trash(env, reader, { kind: "entry", id: reply.entry });
+    return reply.entry;
+  };
+  const a = await remove(first.post);
+  const b = await remove(second.post);
+  const mine = () => bin(env, reader, { space: "commons" });
+  const replies = await mine();
+  assert.equal(replies.find((row) => row.id === a)?.context, "早市");
+  assert.equal(replies.find((row) => row.id === b)?.context, "渡口");
+  await trash(env, author, { kind: "entry", id: first.entry });
+  await trash(env, author, { kind: "post", id: second.post });
+  assert.doesNotMatch(JSON.stringify(await mine()), /早市|渡口|六点见|七点见/);
+  const parent = (await bin(env, author, { space: "commons" })).find(
+    (row) => row.id === second.post,
+  );
+  assert.match(parent?.label ?? "", /渡口/);
+});

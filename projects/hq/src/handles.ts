@@ -76,9 +76,11 @@ export async function usage(tx: Change, space: string) {
 }
 
 export async function claimAttachments(tx: Change, entry: Entry) {
+  let firstName: string | undefined;
   for (const block of entry.blocks.filter(isAttachment)) {
     const handle = await tx.get("handle", block.data.handle);
     requireThat(handle && handle.space === entry.space);
+    firstName ??= handle.name;
     if (handle.kind === "attachment" && handle.owner === entry.id) continue;
     requireThat(
       handle.kind === "draft" &&
@@ -95,6 +97,7 @@ export async function claimAttachments(tx: Change, entry: Entry) {
       expires: undefined,
     });
   }
+  return firstName;
 }
 
 export type Asset = Pick<Handle, "id" | "name" | "bytes" | "mime">;

@@ -1,54 +1,110 @@
+import { useRef } from "react";
 import { call, useLoad, useTask } from "./api.ts";
 import { ErrorText, Loading } from "./Controls.tsx";
 import { stamp } from "./PostList.tsx";
 import { type Summary, spacePath } from "./scope.ts";
+import { useReturnScroll } from "./session.ts";
+
+function MarkRead({
+  post,
+  through,
+  reload,
+}: {
+  post: string;
+  through: number;
+  reload: () => void;
+}) {
+  const task = useTask();
+  const attempted = useRef(through);
+  function mark(revision: number) {
+    attempted.current = revision;
+    task.run(async () => {
+      await call("acknowledge", { post, through: revision });
+      reload();
+    });
+  }
+  return (
+    <div className="read-action">
+      <button type="button" className="link" disabled={task.busy} onClick={() => mark(through)}>
+        整帖标为已读
+      </button>
+      <ErrorText message={task.error} retry={() => mark(attempted.current)} />
+    </div>
+  );
+}
 
 export default function Activity({ spaces }: { spaces: Summary[] }) {
   const { data, error, reload } = useLoad("activity", {});
-  const task = useTask();
+  useReturnScroll(!!data);
   if (!data) return error ? <ErrorText message={error} retry={reload} /> : <Loading />;
   const direct = new Set(data.direct.map((row) => row.entry));
+  const asked = new Set(data.direct.map((row) => row.post));
+  const ambient = data.ambient.filter((row) => !direct.has(row.entry));
+  const others = Map.groupBy(
+    ambient.filter((row) => asked.has(row.post)),
+    (row) => row.post,
+  );
+  const names = new Map(spaces.map((space) => [space.id, space.name]));
   const group = (title: string, rows: typeof data.ambient) =>
     rows.length > 0 && (
       <section>
         <h3>{title}</h3>
-        {rows.map((item) => (
-          <div key={item.entry} className="row list-row">
-            <a
-              className="grow"
-              href={`${spacePath(item.space)}?post=${item.post}&target=${item.entry}`}
-            >
-              <span>{data.previews[item.entry] || "查看帖子"}</span>
-              <small>
-                {spaces.find((space) => space.id === item.space)?.name} · #{item.seq} ·{" "}
-                {stamp(item.at)}
-              </small>
-            </a>
-            <button
-              type="button"
-              title="标记整篇帖子"
-              disabled={task.busy}
-              onClick={() =>
-                task.run(async () => {
-                  await call("acknowledge", { post: item.post, through: data.through });
-                  reload();
-                })
-              }
-            >
-              标为已读
-            </button>
-          </div>
-        ))}
+        {Array.from(
+          Map.groupBy(rows, (row) => row.post),
+          ([post, items]) => {
+            const first = items[0];
+            const related = others.get(post) ?? [];
+            const head = [...items, ...related].find((row) => row.seq === 1);
+            const subject = head
+              ? data.previews[head.entry] || "查看帖子"
+              : data.subjects[post] || "主帖内容不可用";
+            const url = `${spacePath(first.space)}?post=${post}`;
+            const signals = (rows: typeof items) =>
+              rows.map(
+                (item) =>
+                  item.seq > 1 && (
+                    <a
+                      className="signal row-hit"
+                      key={item.entry}
+                      href={`${url}&target=${item.entry}`}
+                    >
+                      <small className="cap sequence">#{item.seq}</small>
+                      <span>
+                        <strong>{item.author}</strong>：
+                        <span>{data.previews[item.entry] || "查看回复"}</span>
+                      </span>
+                    </a>
+                  ),
+              );
+            return (
+              <section key={post} className="list-row thread" aria-label={subject}>
+                <div className="row">
+                  <a className="grow row-hit" href={head ? `${url}&target=${head.entry}` : url}>
+                    <strong className="subject">{subject}</strong>
+                    <small>
+                      {head && `${head.author} · `}
+                      {names.get(first.space)} · {stamp(first.at)}
+                    </small>
+                  </a>
+                  <MarkRead post={post} through={data.through} reload={reload} />
+                </div>
+                {signals(items)}
+                {related.some((row) => row.seq > 1) && <small>同帖其他未读</small>}
+                {signals(related)}
+              </section>
+            );
+          },
+        )}
       </section>
     );
   return (
     <section className="stack feed">
       <h2>动态</h2>
-      <ErrorText message={error || task.error} retry={reload} />
+      <ErrorText message={error} retry={reload} />
       {group("@ 我和回复", data.direct)}
       {group(
         "空间未读",
-        data.ambient.filter((row) => !direct.has(row.entry)),
+        ambient.filter((row) => !asked.has(row.post)),
       )}
       {!data.direct.length && !data.ambient.length && (
         <div>

@@ -18,47 +18,108 @@ dialog:has(.viewer) h2 {
   border: 1px solid var(--line);
   background: var(--chip);
 }
-.viewer > .row {
-  margin-top: 10px;
+.viewer-tools {
+  margin-top: 12px;
   font-size: 13px;
-  gap: 8px;
+  gap: 8px 16px;
+  color: var(--secondary);
+  justify-content: flex-end;
 }
 .viewer-info {
-  display: contents;
+  display: flex;
+  flex: 1;
+  gap: 12px;
+  align-items: center;
+  min-width: 0;
+}
+.viewer-label {
+  flex: 1;
+  max-height: 44px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  text-wrap: pretty;
+}
+.viewer-label small {
+  display: block;
+}
+.viewer-tools .time {
+  flex: none;
+}
+.viewer-tools button {
+  font-size: inherit;
+}
+.viewer-tools .cap {
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border-color: var(--edge);
+}
+.viewer-tools .link {
+  padding-inline: 2px;
+}
+.viewer-tools a {
+  text-decoration: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .viewer-tools a:hover {
+    text-decoration: underline;
+  }
 }
 .viewer-arrows {
-  gap: 6px;
+  gap: 4px;
+}
+.viewer-arrows button:disabled {
+  background: var(--subtle);
+  color: var(--muted);
 }
 @media (max-width: 767px), (pointer: coarse) {
   dialog:has(.viewer) {
     padding: 8px;
-    width: calc(100% - 16px);
-  }
-  .viewer-info {
-    display: flex;
-    gap: 8px;
-    align-items: baseline;
-    flex-basis: 100%;
-    height: 40px;
-    overflow: auto;
-  }
-  .viewer > .row {
-    column-gap: 6px;
-    justify-content: space-between;
-  }
-  .viewer-arrows .cap {
-    width: 44px;
-    font-size: 16px;
-  }
-  .viewer-info .time {
-    flex: none;
+    width: min(870px, 100vw - 16px);
+    max-width: none;
   }
   .viewer .original {
-    height: 56dvh;
+    height: min(68dvh, 100dvh - 156px);
   }
-  .viewer a {
-    display: flex;
-    align-items: center;
-    min-height: 44px;
+  .viewer-tools {
+    margin-top: 8px;
+    gap: 6px 10px;
+    padding-inline: 2px;
+  }
+  .viewer-info {
+    flex-basis: 100%;
+    height: 44px;
+    align-items: baseline;
+  }
+  .viewer-arrows {
+    margin-right: auto;
+  }
+  .viewer-tools .cap {
+    width: 44px;
+    padding-inline: 0;
+  }
+}
+@media (max-width: 767px) and (orientation: portrait) {
+  /* Grow the frame up from stable controls as photo proportions change. */
+  dialog:has(.viewer img.original) {
+    --dock: max(12px, env(safe-area-inset-bottom), min(19dvh, (100dvh - 100vw - 122px) / 2));
+    inset: auto 0 var(--dock);
+    margin-block: 0;
+  }
+  .viewer img.original {
+    height: auto;
+    max-height: calc(100dvh - var(--dock) - 140px);
+  }
+}
+@media (max-width: 365px) {
+  .viewer-tools {
+    gap: 6px;
+  }
+  .viewer-info {
+    order: -2;
+    flex-basis: calc(100% - 50px);
+  }
+  .viewer-close {
+    order: -1;
   }
 }

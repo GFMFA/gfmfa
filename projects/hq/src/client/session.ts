@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import type { Start } from "../index.ts";
 import { call } from "./api.ts";
 
@@ -6,15 +6,15 @@ type Home = NonNullable<Start["home"]>;
 
 const revoked = new Set<string>();
 
-function removeDrafts(home?: Home) {
-  for (const key of Object.keys(localStorage)) {
+function removeStale(storage: Storage, kind: string, home?: Home) {
+  for (const key of Object.keys(storage)) {
     const [type, member, space, since] = key.split(":");
     if (
-      type === "draft" &&
+      type === kind &&
       (member !== home?.me.id ||
         !home?.spaces.some((s) => s.id === space && String(s.accessSince) === since))
     )
-      localStorage.removeItem(key);
+      storage.removeItem(key);
   }
 }
 
@@ -34,13 +34,20 @@ export function deviceStorage<T>(access: () => T) {
 }
 
 export function cleanDrafts(home?: Home) {
-  deviceStorage(() => removeDrafts(home));
-  if (!home) deviceStorage(() => sessionStorage.clear());
+  deviceStorage(() => removeStale(localStorage, "draft", home));
+  deviceStorage(() =>
+    home ? removeStale(sessionStorage, "filter", home) : sessionStorage.clear(),
+  );
 }
 
 const removedPosts = new Set<string>();
 export function forgetPost(id: string) {
   removedPosts.add(id);
+  deviceStorage(() => {
+    for (const key of Object.keys(sessionStorage)) {
+      if (key.startsWith("filter:") && key.split(":")[4] === id) sessionStorage.removeItem(key);
+    }
+  });
   deviceStorage(() => {
     for (const key of Object.keys(localStorage)) {
       const [kind, , , , post] = key.split(":");
@@ -63,6 +70,10 @@ function markLost(previous: Home, current: Home) {
   }
 }
 
+export function refreshHome() {
+  return call("home", { descriptions: location.pathname === "/spaces" });
+}
+
 export function useSession(
   initial: Home,
   spaces: (s: Home["spaces"]) => void,
@@ -81,7 +92,7 @@ export function useSession(
       busy = true;
       outdated = false;
       try {
-        const current = await call("home", {}).catch(() => {
+        const current = await refreshHome().catch(() => {
           console.warn(
             "Unable to refresh HQ access. Will retry on reconnect or the next foreground check.",
           );
@@ -133,4 +144,24 @@ export function useSession(
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [initial, spaces, identity]);
+}
+
+export function saveScroll() {
+  history.replaceState({ ...history.state, readingY: scrollY }, "");
+}
+
+// The browser may attempt restoration before a lazy page has any rows.
+export function restoreScroll() {
+  const y = history.state?.readingY;
+  if (!Number.isFinite(y)) return false;
+  window.scrollTo({ top: y, behavior: "instant" });
+  const { readingY: _y, ...state } = history.state;
+  history.replaceState(state, "");
+  return true;
+}
+
+export function useReturnScroll(ready: boolean) {
+  useLayoutEffect(() => {
+    if (ready) restoreScroll();
+  }, [ready]);
 }

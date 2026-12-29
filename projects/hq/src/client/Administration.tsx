@@ -1,14 +1,31 @@
 import { useState } from "react";
 import type { Calls } from "../http.ts";
+import { matches } from "../recognition.ts";
 import { call, useLoad, useTask } from "./api.ts";
-import { Confirm, Dialog, ErrorText } from "./Controls.tsx";
+import { Confirm, Dialog, ErrorText, Loading } from "./Controls.tsx";
 import { fileSize } from "./file-size.ts";
 import { Invitations } from "./Invitations.tsx";
+import { Identity } from "./Profiles.tsx";
+import { useReturnScroll } from "./session.ts";
+import "./governance.css";
+import { memberLabel, type Person as Profile } from "./Picker.tsx";
 
-type Person = Calls["roster"]["output"][number];
+type Person = Calls["roster"]["output"][number] & { profile?: Profile };
 type Settings = { person: Person; close: () => void; done: () => void };
 const reset =
   "重新启用后，仅恢复在广场和全员可见空间的访问权限。原有角色、关注和私密空间成员资格不会恢复。";
+
+function Subject({ person }: { person: Person }) {
+  return (
+    <div className="decision-subject">
+      {person.profile ? (
+        <Identity person={{ ...person.profile, ...person }} />
+      ) : (
+        <strong>{memberLabel(person)}</strong>
+      )}
+    </div>
+  );
+}
 
 function Restore({ person, close, done }: Settings) {
   const task = useTask();
@@ -17,7 +34,7 @@ function Restore({ person, close, done }: Settings) {
   const [sent, setSent] = useState(false);
   const id = person.id;
   return (
-    <Dialog title={`重新启用成员 · ${person.realName}`} close={close}>
+    <Dialog title="重新启用成员" close={close}>
       <form
         className="stack"
         onSubmit={(event) => {
@@ -39,6 +56,7 @@ function Restore({ person, close, done }: Settings) {
           });
         }}
       >
+        <Subject person={person} />
         <p>默认继续使用原邮箱。{reset}</p>
         <label className="choice">
           <input
@@ -101,17 +119,22 @@ function Manage({ person, reload }: { person: Person; reload: () => void }) {
     ? ["更正真实姓名", role, "强制退出登录", "停用成员"]
     : ["更正真实姓名", "重新启用成员"];
   return (
-    <div className="stack">
-      <div className="row wrap">
+    <div className="stack member-actions">
+      <div className="action-set">
         {actions.map((name) => (
-          <button className="cap" type="button" key={name} onClick={() => setDialog(name)}>
+          <button
+            className={name === "停用成员" ? "destructive" : undefined}
+            type="button"
+            key={name}
+            onClick={() => setDialog(name)}
+          >
             {name}
           </button>
         ))}
       </div>
       {dialog === "更正真实姓名" && (
         <form
-          className="row wrap"
+          className="row wrap correct-name"
           onSubmit={(event) => {
             event.preventDefault();
             const name = String(new FormData(event.currentTarget).get("name"));
@@ -136,7 +159,7 @@ function Manage({ person, reload }: { person: Person; reload: () => void }) {
       <ErrorText message={task.error} />
       {dialog === role && (
         <Confirm
-          title={`${role} · ${realName}`}
+          title={role}
           confirm="确认更改"
           close={close}
           accept={async () => {
@@ -144,6 +167,7 @@ function Manage({ person, reload }: { person: Person; reload: () => void }) {
             done();
           }}
         >
+          <Subject person={person} />
           <p>
             {orgAdmin
               ? "此成员签发的有效邀请将同时撤销。"
@@ -153,7 +177,7 @@ function Manage({ person, reload }: { person: Person; reload: () => void }) {
       )}
       {dialog === "强制退出登录" && (
         <Confirm
-          title={`强制退出登录 · ${realName}`}
+          title="强制退出登录"
           confirm="确认退出"
           close={close}
           accept={async () => {
@@ -161,12 +185,14 @@ function Manage({ person, reload }: { person: Person; reload: () => void }) {
             done();
           }}
         >
+          <Subject person={person} />
           <p>此成员将从所有设备退出，仍可通过邮箱验证码登录。</p>
         </Confirm>
       )}
       {dialog === "停用成员" && (
         <Confirm
-          title={`停用成员 · ${realName}`}
+          destructive
+          title="停用成员"
           confirm="确认停用"
           close={close}
           accept={async () => {
@@ -174,11 +200,13 @@ function Manage({ person, reload }: { person: Person; reload: () => void }) {
             done();
           }}
         >
+          <Subject person={person} />
           <p>
-            此成员将立即退出登录，失去所有角色和私密空间的访问权限。头像、简介和联系方式将被清除。
+            此成员将在所有设备上退出登录，失去管理权限、关注和私密空间的访问权限。头像、简介和联系方式将被清除。
+            {orgAdmin && "此成员签发的有效邀请也将撤销。"}
           </p>
           <p className="error">
-            若私密空间因此没有成员，该空间将永久无法访问。请先提醒本人安排交接。
+            若私密空间因此不再有成员，该空间将永久无法访问。请先提醒本人交接。
           </p>
         </Confirm>
       )}
@@ -188,75 +216,156 @@ function Manage({ person, reload }: { person: Person; reload: () => void }) {
 }
 
 export default function Administration({ self }: { self: string }) {
-  const list = useLoad("roster", {});
-  const [selected, select] = useState("");
-  const names = new Map(list.data?.map((row) => [row.id, row.realName]));
+  const section = new URLSearchParams(location.search).get("section");
+  const members = section === "members";
+  const orphans = section === "orphans";
   return (
-    <div className="stack">
-      <h2>组织管理</h2>
-      <Invitations names={names} />
-      <h3 className="block">成员管理</h3>
-      <ErrorText message={list.error} retry={list.reload} />
-      <div>
-        {list.data?.map((person) => (
-          <section className="list-row" key={person.id}>
-            <div className="row wrap">
-              <strong>{person.realName}</strong>
-              {person.displayName && <span>{person.displayName}</span>}
-              {person.orgAdmin && <span className="muted">组织管理员</span>}
-              {!person.active && <span className="cap">已停用</span>}
-              <button
-                type="button"
-                aria-label={`管理${person.realName}`}
-                className="end link"
-                aria-expanded={selected === person.id}
-                onClick={() => select(selected === person.id ? "" : person.id)}
-              >
-                {selected === person.id ? "收起" : "管理"}
-              </button>
-            </div>
-            {selected === person.id && (
-              <Manage
-                person={person}
-                reload={() => {
-                  if (person.id === self) location.reload();
-                  else list.reload();
-                }}
-              />
-            )}
-          </section>
-        ))}
+    <div className="stack organization">
+      <div className="row">
+        <h2>组织管理</h2>
+        <a className="end" href="/members">
+          成员通讯录
+        </a>
       </div>
-      <Orphans />
+      <nav className="row" aria-label="组织管理">
+        <a href="/admin" aria-current={!members && !orphans ? "page" : undefined}>
+          邀请成员
+        </a>
+        <a href="?section=members" aria-current={members ? "page" : undefined}>
+          成员管理
+        </a>
+        <a href="?section=orphans" aria-current={orphans ? "page" : undefined}>
+          无成员空间
+        </a>
+      </nav>
+      {orphans ? <Orphans /> : members ? <Members self={self} /> : <Invitations />}
     </div>
+  );
+}
+
+function Members({ self }: { self: string }) {
+  const list = useLoad("roster", {});
+  const directory = useLoad("directory", {});
+  const [selected, select] = useState("");
+  const [query, search] = useState("");
+  useReturnScroll(!!list.data && !!directory.data);
+  const profiles = new Map(directory.data?.map((profile) => [profile.id, profile]));
+  const people = list.data?.map((person) => ({
+    ...person,
+    profile: person.active ? profiles.get(person.id) : undefined,
+  }));
+  const results = people?.filter((person) =>
+    matches(person.profile ?? { keys: [person.realName, person.displayName] }, query),
+  );
+  function reload() {
+    if (selected === self) location.reload();
+    else {
+      list.reload();
+      directory.reload();
+    }
+  }
+  return (
+    <section className="stack">
+      <input
+        type="search"
+        aria-label="查找成员"
+        className="short"
+        placeholder="姓名、显示名或拼音"
+        value={query}
+        onChange={(event) => {
+          search(event.target.value);
+          select("");
+        }}
+      />
+      <ErrorText message={list.error} retry={list.reload} />
+      <ErrorText message={directory.error} retry={directory.reload} />
+      {(!list.data || !directory.data) && !list.error && !directory.error && <Loading />}
+      {results?.length === 0 && <p className="empty">没有找到成员，请换个姓名或清空搜索。</p>}
+      {results &&
+        (directory.data || directory.error) &&
+        [true, false].map((active) => {
+          const group = results.filter((p) => p.active === active);
+          if (!group.length) return null;
+          return (
+            <section key={String(active)} className="roster">
+              <h3>
+                {active ? "组织成员" : "已停用成员"} <small>{group.length} 人</small>
+              </h3>
+              {group.map((person) => (
+                <section className="list-row" key={person.id}>
+                  <div className="row">
+                    <div className="grow">
+                      {person.profile ? (
+                        <Identity person={{ ...person.profile, ...person }} />
+                      ) : (
+                        <div className="row wrap member-name">
+                          <strong>{person.displayName || person.realName}</strong>
+                          {person.displayName && <span>{person.realName}</span>}
+                          {person.orgAdmin && <small>组织管理员</small>}
+                          {!person.active && <span className="cap">已停用</span>}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={`管理${memberLabel(person)}`}
+                      className="link"
+                      aria-expanded={selected === person.id}
+                      onClick={() => select(selected === person.id ? "" : person.id)}
+                    >
+                      {selected === person.id ? "收起" : "管理"}
+                    </button>
+                  </div>
+                  {selected === person.id && <Manage person={person} reload={reload} />}
+                </section>
+              ))}
+            </section>
+          );
+        })}
+    </section>
   );
 }
 
 function Orphans() {
   const list = useLoad("orphans", {});
   const [chosen, choose] = useState("");
-  if (!list.data?.length) return <ErrorText message={list.error} retry={list.reload} />;
+  useReturnScroll(!!list.data);
+  if (!list.data)
+    return list.error ? <ErrorText message={list.error} retry={list.reload} /> : <Loading />;
   const details = (row: Calls["orphans"]["output"][number]) => (
-    <div className="stack">
+    <div className="orphan-facts">
       <code>{row.id}</code>
       <div>
-        <p>创建于 {new Date(row.created).toLocaleString("zh-CN")}</p>
-        <p>最后一名成员离开于 {new Date(row.orphaned).toLocaleString("zh-CN")}</p>
-        <p>占用空间　{fileSize(row.bytes)}</p>
+        <p>
+          创建时间 <time className="time">{new Date(row.created).toLocaleString("zh-CN")}</time>
+        </p>
+        <p>
+          最后一人离开{" "}
+          <time className="time">{new Date(row.orphaned).toLocaleString("zh-CN")}</time>
+        </p>
+        <p>
+          占用空间 <span className="time">{fileSize(row.bytes)}</span>
+        </p>
       </div>
     </div>
   );
   return (
-    <section className="block">
-      <h3>无成员空间</h3>
+    <section>
+      <ErrorText message={list.error} retry={list.reload} />
+      {!list.data.length && (
+        <p className="empty">
+          当前没有需要处置的无成员空间。<a href="?section=members">查看成员</a>
+        </p>
+      )}
       {list.data.map((row) => (
         <div key={row.id} className="list-row row wrap">
           {details(row)}
-          <button type="button" className="end" onClick={() => choose(row.id)}>
+          <button type="button" className="end destructive" onClick={() => choose(row.id)}>
             永久删除无成员空间
           </button>
           {chosen === row.id && (
             <Confirm
+              destructive
               title="永久删除无成员空间"
               confirm="确认永久删除"
               close={() => choose("")}
@@ -265,8 +374,8 @@ function Orphans() {
                 list.reload();
               }}
             >
-              {details(row)}
-              <p className="error">所有内容都将永久删除，无法恢复。其他空间的副本会保留。</p>
+              <div className="decision-subject">{details(row)}</div>
+              <p>所有内容都将永久删除，无法恢复。其他空间的副本会保留。</p>
             </Confirm>
           )}
         </div>

@@ -4,6 +4,7 @@ import { elements } from "./content.ts";
 import { type Change, requireThat, transact } from "./database.ts";
 import type { Entry, Member, Space } from "./records.ts";
 import { access, canRead } from "./scope.ts";
+import { labelReferences, staticSummary } from "./view-index.ts";
 
 function mentions(entry: Entry) {
   return new Set(
@@ -77,8 +78,10 @@ function inbox(tx: Change, member: Member, visible: Space[], fields: "*" | "coun
     });
   const sql = `WITH items AS (
    SELECT e.id AS entry,p.id AS post,json_extract(e.data,'$.space') AS space,json_extract(e.data,'$.seq') AS seq,
+     (SELECT coalesce(nullif(json_extract(m.data,'$.displayName'),''),json_extract(m.data,'$.realName'))
+      FROM current m WHERE m.kind='member' AND m.id=json_extract(e.data,'$.author')) AS author,
      json_extract(e.data,'$.created') AS at,json_extract(e.data,'$.published') AS published,
-     coalesce(nullif(json_extract(e.data,'$.title'),''),json_extract(e.data,'$.summary')) AS preview,
+     coalesce(nullif(json_extract(e.data,'$.title'),''),${staticSummary}) AS summary,
      a.since AS revision,json_extract(a.data,'$.at') AS signalled,
      json_extract(e.data,'$.published')>max(coalesce(json_extract(p.data,'$.quietThrough'),0),
         coalesce(json_extract(e.data,'$.quietThrough'),0),coalesce(json_extract(r.data,'$.through'),0),json_extract(s.value,'$.ambient')) AS ambient,
@@ -95,9 +98,16 @@ function inbox(tx: Change, member: Member, visible: Space[], fields: "*" | "coun
   return tx.sql(sql, JSON.stringify(spaces), member.id);
 }
 
-type Signal = { entry: string; post: string; seq: number; at: number; space: string };
+type Signal = {
+  author: string;
+  entry: string;
+  post: string;
+  seq: number;
+  at: number;
+  space: string;
+};
 type Item = Signal & {
-  preview: string;
+  summary: string;
   signalled: number;
   published: number;
   direct: number;
@@ -139,7 +149,26 @@ export async function activity(env: Env, token: string) {
       }
     }
     const { results } = await inbox(tx, member, visible, "*").all<Item>();
-    const summary = ({ entry, post, seq, at, space }: Item): Signal => ({
+    const threads = new Set(results.filter((row) => row.seq > 1).map((row) => row.post));
+    const subjects: Record<string, string> = {};
+    let heads: { entry: string; post: string; summary: string }[] = [];
+    if (threads.size) {
+      const openings = await tx
+        .sql(
+          `SELECT id AS entry,json_extract(data,'$.post') AS post,
+           coalesce(nullif(json_extract(data,'$.title'),''),${staticSummary}) AS summary
+           FROM current e WHERE kind='entry' AND json_extract(data,'$.seq')=1
+           AND json_extract(data,'$.post') IN (SELECT value FROM json_each(?))
+           AND NOT coalesce(json_extract(data,'$.trashed'),0)`,
+          JSON.stringify([...threads]),
+        )
+        .all<(typeof heads)[number]>();
+      heads = openings.results;
+    }
+    await labelReferences(tx, member, [...heads, ...results]);
+    for (const row of heads) subjects[row.post] = row.summary;
+    const summary = ({ author, entry, post, seq, at, space }: Item): Signal => ({
+      author,
       entry,
       post,
       seq,
@@ -154,11 +183,12 @@ export async function activity(env: Env, token: string) {
       .filter((item) => item.ambient)
       .sort((a, b) => b.published - a.published)
       .map(summary);
-    const previews = Object.fromEntries(results.map((row) => [row.entry, row.preview]));
+    const previews = Object.fromEntries(results.map((row) => [row.entry, row.summary]));
     return {
       direct,
       ambient,
       previews,
+      subjects,
       through: tx.revision,
       notices: current.map((row) => ({ ...row, text: descriptions[row.kind] })),
     };

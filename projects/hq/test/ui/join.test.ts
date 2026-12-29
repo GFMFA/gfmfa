@@ -15,6 +15,8 @@ test("an invited Member joins on a phone and arrives in Commons", async (t) => {
   const { link } = await invite(env, orgAdmin);
   await page.goto(link);
   await page.getByRole("heading", { name: "受邀加入 HQ" }).waitFor();
+  assert.ok(await page.getByText("H", { exact: true }).isVisible());
+  assert.doesNotMatch(await page.getByRole("main").innerText(), /样例/);
   await capture(page, "foyer-mobile");
   const email = "guest@example.org";
   const mailbox = page.getByLabel("工作或常用邮箱");
@@ -28,6 +30,8 @@ test("an invited Member joins on a phone and arrives in Commons", async (t) => {
   await code.fill(codeFor(messages, email));
   await page.getByRole("button", { name: "验证邮箱" }).tap();
   await page.getByLabel("真实姓名").fill("赵意");
+  await page.getByRole("heading", { name: "加入 样例 HQ" }).waitFor();
+  assert.equal(await page.getByText("H", { exact: true }).count(), 0);
   await page.getByLabel("显示名").fill("小意");
   await page.getByRole("button", { name: "完成加入" }).tap();
   await page.getByRole("heading", { name: "广场", exact: true }).waitFor();
@@ -43,6 +47,7 @@ test("desktop sign-in keeps focus and supports changing the address after an err
   await page.getByRole("heading", { name: "邮箱验证码登录" }).waitFor();
   await page.getByText(/联系组织管理员/).waitFor();
   await capture(page, "login-light");
+  assert.equal(await page.getByText("H", { exact: true }).count(), 0);
   const email = page.getByLabel("工作或常用邮箱");
   await email.fill("unknown@example.org");
   await page.keyboard.press("Enter");

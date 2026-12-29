@@ -1,13 +1,53 @@
 import type { EditorView } from "prosemirror-view";
-import { type RefObject, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import type { Entry } from "../records.ts";
-import { useLoad } from "./api.ts";
+import { call, useLoad } from "./api.ts";
 import { Dialog, ErrorText } from "./Controls.tsx";
-import { format, insert } from "./editor.ts";
+import { format, insert, relabel, tokens } from "./editor.ts";
 import { Picker } from "./Picker.tsx";
 
 type Candidate = Pick<Entry, "id" | "seq" | "summary">;
 type Trigger = "" | "@" | "#" | "link";
+
+export function DraftTargets({
+  views,
+  post,
+  before,
+}: Pick<Options, "post" | "before"> & { views: RefObject<Map<string, EditorView>> }) {
+  const [error, change] = useState("");
+  const retry = useRef<() => void>(() => {});
+  useEffect(() => {
+    let revision = 0;
+    async function refresh() {
+      const current = ++revision;
+      const targets = [...views.current.values()].flatMap(tokens);
+      if (!targets.length) return;
+      try {
+        const [people, rows] = await Promise.all([
+          targets.some(({ item }) => item.kind === "mention") ? call("directory", {}) : [],
+          post && targets.some(({ item }) => item.kind === "citation")
+            ? call("citations", { id: post, before })
+            : [],
+        ]);
+        if (current !== revision) return;
+        const names = new Map(people.map((p) => [p.id, `@${p.displayName || p.realName}`]));
+        const numbers = new Map(rows.map((row) => [row.id, `#${row.seq}`]));
+        for (const view of views.current.values()) relabel(view, names, numbers);
+        change("");
+      } catch (e) {
+        if (current === revision) change((e as Error).message);
+      }
+    }
+    retry.current = refresh;
+    void refresh();
+    window.addEventListener("hq-refresh", refresh);
+    return () => {
+      revision++;
+      window.removeEventListener("hq-refresh", refresh);
+    };
+  }, [views, post, before]);
+  return <ErrorText message={error} retry={() => retry.current()} />;
+}
 interface Options {
   editor: RefObject<EditorView | null>;
   picker: Trigger;
@@ -17,9 +57,11 @@ interface Options {
 }
 
 function Mention({
+  privateSpace,
   select,
   close,
 }: {
+  privateSpace?: string;
   select: (member: string, name: string) => void;
   close: () => void;
 }) {
@@ -28,6 +70,7 @@ function Mention({
   return (
     <Picker
       title="提及成员"
+      mentionSpace={privateSpace}
       close={close}
       people={list.data}
       select={(p) => select(p.id, p.displayName || p.realName)}
@@ -129,22 +172,28 @@ function citation({ editor, picker, setPicker }: Options) {
   };
 }
 
-export function QuickCitations({ entries, ...options }: Options & { entries: Entry[] }) {
+type References = Options & { entries: Entry[]; replyingTo?: string };
+
+function QuickCitations({ entries, replyingTo, ...options }: References) {
   const cite = citation(options);
-  return entries.slice(-3).map((row) => (
+  const addressed = entries.find((row) => row.id === replyingTo);
+  const quick = addressed
+    ? [addressed, ...entries.filter((row) => row !== addressed).slice(-2)]
+    : entries.slice(-3);
+  return quick.map((row) => (
     <button
       type="button"
-      className="cap"
+      className="quick-citation"
       key={row.id}
       aria-label={`快速引用 #${row.seq}`}
       onClick={() => cite(row)}
     >
-      #{row.seq}
+      <span className="cap">#{row.seq}</span>
     </button>
   ));
 }
 
-export function Insert(options: Options) {
+export function Insert(options: References & { privateSpace?: string }) {
   const { editor, picker, setPicker, post, before } = options;
   const close = () => setPicker("");
   const cite = citation(options);
@@ -183,17 +232,21 @@ export function Insert(options: Options) {
         <button type="button" onClick={() => setPicker("@")}>
           @ 提及成员
         </button>
-        {post && before !== 1 && (
-          <button type="button" onClick={() => setPicker("#")}>
-            # 帖内引用
-          </button>
-        )}
         <button type="button" onClick={() => setPicker("link")}>
           网页链接
         </button>
+        {post && before !== 1 && (
+          <fieldset className="row wrap target" aria-label="帖内引用">
+            <button type="button" onClick={() => setPicker("#")}>
+              # 帖内引用
+            </button>
+            <QuickCitations {...options} />
+          </fieldset>
+        )}
       </div>
       {picker === "@" && (
         <Mention
+          privateSpace={options.privateSpace}
           close={close}
           select={(member, name) => {
             close();

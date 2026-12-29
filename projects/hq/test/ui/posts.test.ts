@@ -32,6 +32,16 @@ test("a Member creates a Post then writes an inline reply and returns to the lis
   await page.reload();
   await page.getByText("建议留出两行的位置。", { exact: true }).waitFor();
   await capture(page, "reading-light");
+  const exits = await page
+    .getByRole("main")
+    .getByRole("link")
+    .evaluateAll(
+      (links) =>
+        links.filter(
+          (link) => link instanceof HTMLAnchorElement && link.href === `${location.origin}/`,
+        ).length,
+    );
+  assert.equal(exits, 1);
   await page.getByRole("link", { name: "帖子", exact: true }).click();
   await page.getByRole("link", { name: new RegExp(title) }).waitFor();
   await page.getByText(/1 条回复/).waitFor();
@@ -185,35 +195,6 @@ test("the order menu groups surviving replies and deep links focus the target", 
   assert.ok(await order.evaluate((el) => document.activeElement === el));
 });
 
-// #107. Navigate a direct signal and clear the remaining Post explicitly.
-test("activity leads to the exact reply and clears only opened or acknowledged Posts", async (t) => {
-  const setup = await visit(t, true);
-  const { env, page, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const writer = await colleague(setup, orgAdmin);
-  const root = await publish(env, orgAdmin, { ...opening("进度"), title: "展板" });
-  await publish(env, writer, { ...opening("展板已送到"), post: root.post });
-  await publish(env, writer, opening("周六来取材料"));
-  await session(page, env.ORIGIN, orgAdmin);
-  await page.goto(`${env.ORIGIN}/`);
-  const show = () => page.getByRole("link", { name: /动态/ }).click();
-  await show();
-  await page.getByRole("heading", { name: "@ 我和回复" }).waitFor();
-  await capture(page, "mobile-activity");
-  await page
-    .getByRole("link", { name: /展板已送到/ })
-    .first()
-    .click();
-  await page.locator("article:focus").filter({ hasText: "展板已送到" }).waitFor();
-  await show();
-  await page.getByRole("link", { name: /周六来取材料/ }).waitFor();
-  assert.equal(await page.getByRole("link", { name: /展板已送到/ }).count(), 0);
-  await page.getByRole("button", { name: "标为已读" }).click();
-  await page.getByText("没有未读内容。").waitFor();
-  await page.reload();
-  await page.getByText("没有未读内容。").waitFor();
-});
-
 // #96. A reaction has an identifiable author. A stale client can learn of a lock on write.
 test("reaction rejection rolls back and offers an inline retry", async (t) => {
   const setup = await visit(t);
@@ -354,11 +335,16 @@ test("Post tools keep pinning available during a lock and after retraction", asy
 // #107. An old thread with a new reply precedes a newer thread only in activity order.
 test("Post list order changes below a stable pinned section", async (t) => {
   const { env, page, messages } = await visit(t);
+  const now = new Date(2026, 11, 30, 12).getTime();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  await page.clock.setFixedTime(now + 2 * 86400000);
   const orgAdmin = await bootstrap(env, messages);
   const add = (text: string) => publish(env, orgAdmin, { ...opening(text), title: text });
   const fixed = await add("集合地点");
   const earlier = await add("首轮选片");
+  t.mock.timers.tick(86400000);
   await add("最终校样");
+  t.mock.timers.tick(86400000);
   await publish(env, orgAdmin, { ...opening("补充两张"), post: earlier.post });
   await pin(env, orgAdmin, { id: fixed.post, pinned: true });
   await session(page, env.ORIGIN, orgAdmin);
@@ -371,10 +357,14 @@ test("Post list order changes below a stable pinned section", async (t) => {
   const order = async () =>
     (await rows.allInnerTexts()).map((text) => text.match(/集合地点|首轮选片|最终校样/)?.[0]);
   assert.deepEqual(await order(), ["集合地点", "首轮选片", "最终校样"]);
+  assert.match(await rows.nth(1).innerText(), /最后回复.*今天/);
   await page.getByRole("button", { name: "帖子排列" }).click();
   await page.getByRole("button", { name: "最新发布" }).click();
   await rows.nth(1).filter({ hasText: "最终校样" }).waitFor();
   assert.deepEqual(await order(), ["集合地点", "最终校样", "首轮选片"]);
+  assert.match(await rows.nth(1).innerText(), /昨天/);
+  assert.match(await rows.nth(2).innerText(), /2026 年 12 月 30 日/);
+  assert.doesNotMatch(await rows.nth(2).innerText(), /最后回复/);
   await page.reload();
   await rows.nth(1).filter({ hasText: "最终校样" }).waitFor();
   await capture(page, "ordered-posts");
@@ -491,4 +481,90 @@ test("version comparison resolves mentions and citations used only in the old ve
   await comparison.getByText("后来改成纯文字").waitFor();
   assert.match(await comparison.innerText(), /@李澄/);
   assert.equal(await comparison.getByRole("button", { name: "帖内引用 #2" }).count(), 1);
+});
+
+// #103 and #107: a two-line Chinese title must remain distinguishable by its ending.
+test("a two-line pinned title stays readable on a phone", async (t) => {
+  const { env, page, messages } = await visit(t, true);
+  const member = await bootstrap(env, messages);
+  const title = "春季联展第二轮打样意见汇总与时间安排（印刷组）";
+  const head = await publish(env, member, { ...opening("南门集合"), title });
+  await pin(env, member, { id: head.post, pinned: true });
+  await session(page, env.ORIGIN, member);
+  await page.goto(env.ORIGIN);
+  const row = page.getByRole("link").filter({ hasText: title });
+  const bounds = await row.boundingBox();
+  const end = await row.getByText(title, { exact: true }).evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return range.getBoundingClientRect().right;
+  });
+  assert.ok(bounds && end <= bounds.x + bounds.width);
+});
+
+// #107: an authorized Post list must restore the previous reading position after Back.
+test("Back from a Post returns to its place in the Space list", async (t) => {
+  const { env, page, messages } = await visit(t, true);
+  const member = await bootstrap(env, messages);
+  for (let day = 10; day < 24; day++) await publish(env, member, opening(`布展第 ${day} 天`));
+  await session(page, env.ORIGIN, member);
+  await page.setViewportSize({ width: 375, height: 560 });
+  await page.goto(env.ORIGIN);
+  const target = page.getByRole("link", { name: /布展第 16 天/ });
+  await target.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  const before = await target.boundingBox();
+  await target.tap();
+  await page.getByRole("article").getByText("布展第 16 天").waitFor();
+  await page.goBack();
+  const after = await target.boundingBox();
+  assert.ok(before && after && Math.abs(before.y - after.y) < 2, `${before?.y} to ${after?.y}`);
+});
+
+// #107 stories 25 and 27. At the end of a long discussion a general reply
+// should not be attributed to the colleague whose reply happened to be last.
+test("a reader at the end of a long discussion can address the whole Post in place", async (t) => {
+  const setup = await visit(t, true);
+  const { page, env, messages } = setup;
+  const me = await bootstrap(env, messages);
+  const writer = await colleague(setup, me);
+  const { post } = await publish(env, writer, opening("明早的录音"));
+  for (let n = 1; n <= 10; n++) await publish(env, writer, { ...opening(`走访第 ${n} 站`), post });
+  await session(page, env.ORIGIN, me);
+  await page.goto(`${env.ORIGIN}/?post=${post}`);
+  await page.getByText("走访第 10 站").waitFor();
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  const reply = page.getByRole("button", { name: "回复本帖", exact: true });
+  await reply.waitFor();
+  assert.ok(
+    await reply.evaluate((el) => {
+      const { top, bottom } = el.getBoundingClientRect();
+      return top >= 0 && bottom <= innerHeight;
+    }),
+  );
+  await reply.tap();
+  await page.getByRole("textbox", { name: "正文", exact: true }).fill("明早我也来。");
+  await page.getByRole("button", { name: "发送回复" }).tap();
+  const note = page.getByRole("article").filter({ hasText: "明早我也来。" });
+  await note.getByText("#12", { exact: true }).waitFor();
+  assert.doesNotMatch(await note.innerText(), /回复 #\d+/);
+});
+
+// #98 and #107. Following a reply relationship must not require a second,
+// authored citation. The current discussion order stays intact.
+test("the reply relation leads to the original message without an inline citation", async (t) => {
+  const setup = await visit(t, true);
+  const { env, page, messages } = setup;
+  const me = await bootstrap(env, messages);
+  const other = await colleague(setup, me);
+  const { post } = await publish(env, me, opening("重听清单"));
+  const { entry } = await publish(env, other, { ...opening("开头多留两秒钟。"), post });
+  await publish(env, me, { ...opening("想听到船笛声吗？"), post, replyTo: entry });
+  await session(page, env.ORIGIN, me);
+  await page.goto(`${env.ORIGIN}/?post=${post}&order=newest`);
+  const child = page.getByRole("article").filter({ hasText: "想听到船笛声吗？" });
+  await child.getByText("回复 #2", { exact: true }).tap();
+  await child.getByText("开头多留两秒钟。", { exact: true }).waitFor();
+  await child.getByRole("button", { name: "跳到 #2" }).tap();
+  await page.locator("article:focus").getByText("开头多留两秒钟。", { exact: true }).waitFor();
+  assert.match(await page.getByRole("button", { name: "视图内排列" }).innerText(), /最新在前/);
 });

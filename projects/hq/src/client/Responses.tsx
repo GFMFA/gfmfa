@@ -80,8 +80,9 @@ export function ReactionPicker() {
       className="reaction-pick"
       caption={
         <svg
-          width="16"
-          height="16"
+          width="18"
+          height="18"
+          strokeWidth="1.15"
           viewBox="0 0 16 16"
           stroke="currentColor"
           fill="none"

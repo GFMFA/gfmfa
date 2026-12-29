@@ -30,7 +30,7 @@ export function pack(blocks: Block[], assets: Record<string, Asset>) {
   return runs;
 }
 
-export type Photo = Asset & { key: string; source?: URL; caption?: string };
+export type Photo = Asset & { key: string; sourceId?: string; source?: URL; caption?: string };
 type LiveFile = { id: string; name: string; handle?: string; bytes?: number; mime?: string };
 export function sources(blocks: Block[]) {
   const urls = new Map<string, URL>();
@@ -55,7 +55,13 @@ export function pictures(
       const { handle, caption, source } = block.data;
       const asset = assets[handle];
       if (asset?.mime.startsWith("image/"))
-        visible.push({ ...asset, key, caption, source: source ? urls.get(source) : undefined });
+        visible.push({
+          ...asset,
+          key,
+          caption,
+          sourceId: source,
+          source: source ? urls.get(source) : undefined,
+        });
     } else if (reference(block)) {
       const item = links[block.data.target];
       if (item?.handle && item.mime?.startsWith("image/")) {

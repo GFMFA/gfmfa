@@ -15,7 +15,7 @@ test("a phone can create a private Space and switch between it and Commons", asy
   await page.goto(env.ORIGIN);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const link = (name: string) => page.getByRole("link", { name, exact: true });
-  await button("空间").tap();
+  await page.getByRole("button", { name: /^空间，/ }).tap();
   await link("全部空间").tap();
   await button("创建空间").tap();
   const dialog = page.getByRole("dialog");
@@ -25,7 +25,7 @@ test("a phone can create a private Space and switch between it and Commons", asy
   await dialog.getByRole("button", { name: "创建", exact: true }).tap();
   await page.getByRole("heading", { name: "筹备小组", exact: true }).waitFor();
   await capture(page, "space-mobile");
-  await button("空间").tap();
+  await page.getByRole("button", { name: /^空间，/ }).tap();
   await link("广场").tap();
   await page.getByRole("heading", { name: "广场", exact: true }).waitFor();
   await page.goBack();
@@ -160,6 +160,7 @@ test("an Org Admin disposes of an orphan without seeing the Space name", async (
   await leave(env, writer, { ...room, confirm: true });
   await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/admin`);
+  await page.getByRole("link", { name: "无成员空间" }).click();
   await page.getByText(room.id, { exact: true }).waitFor();
   assert.doesNotMatch(await page.locator("body").innerText(), /保密名册/);
   await page.getByRole("button", { name: "永久删除无成员空间" }).click();
@@ -259,4 +260,234 @@ test("a lost follow response reconciles the rail with the authoritative result",
   await active.waitFor();
   await page.getByRole("navigation", { name: "常用空间" }).getByText("联展").waitFor();
   assert.equal(await page.getByRole("alert").count(), 0);
+});
+
+// #107: the phone's Space picker carries the same context as the desktop header.
+test("the mobile top bar names the open Space before and after switching", async (t) => {
+  const { env, page, messages } = await visit(t, true);
+  const member = await bootstrap(env, messages);
+  const room = await createSpace(env, member, { name: "展览筹备", private: true });
+  await session(page, env.ORIGIN, member);
+  await page.goto(`${env.ORIGIN}/s/${room.id}`);
+  const bar = page.getByRole("banner");
+  const picker = bar.getByRole("button", { name: /^空间/ });
+  assert.match(await picker.innerText(), /展览筹备/);
+  await picker.tap();
+  await bar.getByRole("link", { name: "广场" }).tap();
+  await page.getByRole("heading", { name: "广场", exact: true }).waitFor();
+  assert.match(await picker.innerText(), /广场/);
+});
+
+// #103 mobile inset, #104 touch targets. The header and reading sheet share a left edge.
+test("the mobile identity follows the reading margin without shrinking navigation targets", async (t) => {
+  const { env, page, messages } = await visit(t, true);
+  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  await page.goto(env.ORIGIN);
+  const bar = page.getByRole("banner");
+  const heading = await page.getByRole("heading", { name: "广场" }).boundingBox();
+  const home = await bar.getByRole("link", { name: "样例 HQ" }).boundingBox();
+  assert.equal(heading?.x, 16);
+  assert.equal(home?.x, 16);
+  for (const link of await bar.getByRole("link").all()) {
+    const box = await link.boundingBox();
+    assert.ok(box && box.height >= 44);
+  }
+});
+
+// #107: a tablet without hover still needs to distinguish two private Spaces.
+test("the folded rail distinguishes private Spaces without a hover tooltip", async (t) => {
+  const { env, page, messages } = await visit(t, true);
+  await page.setViewportSize({ width: 960, height: 740 });
+  const member = await bootstrap(env, messages);
+  for (const name of ["印刷", "外拍"]) await createSpace(env, member, { name, private: true });
+  await session(page, env.ORIGIN, member);
+  await page.goto(env.ORIGIN);
+  await page.getByRole("button", { name: "收起" }).tap();
+  const rail = page.getByRole("navigation", { name: "常用空间" });
+  const print = rail.getByRole("link", { name: "印刷" });
+  const outside = rail.getByRole("link", { name: "外拍" });
+  assert.notEqual(await print.innerText(), await outside.innerText());
+  await outside.tap();
+  await page.getByRole("heading", { name: "外拍" }).waitFor();
+});
+
+// #107: at narrow phone widths the Member should see both short names, including HQ.
+test("the narrow top bar fits a short Organization and current Space", async (t) => {
+  const { page, env, messages } = await visit(t, true);
+  await page.setViewportSize({ width: 320, height: 720 });
+  const member = await bootstrap(env, messages);
+  const room = await createSpace(env, member, { name: "展览筹备" });
+  await session(page, env.ORIGIN, member);
+  await page.goto(`${env.ORIGIN}/s/${room.id}`);
+  const bar = page.getByRole("banner");
+  for (const label of ["样例 HQ", "展览筹备"]) {
+    const fits = await bar
+      .getByText(label, { exact: true })
+      .filter({ visible: true })
+      .evaluate((el) => {
+        const text = document.createRange();
+        text.selectNodeContents(el);
+        return text.getBoundingClientRect().right <= el.getBoundingClientRect().right + 1;
+      });
+    assert.ok(fits, label);
+  }
+});
+
+// #103 aligns the primary action with the Space name. #104 requires touch height.
+test("Space actions stay next to a short heading on a narrow phone", async (t) => {
+  const { env, page, messages } = await visit(t, true);
+  await page.setViewportSize({ width: 320, height: 720 });
+  const member = await bootstrap(env, messages);
+  const room = await createSpace(env, member, { name: "展览筹备" });
+  await session(page, env.ORIGIN, member);
+  await page.goto(`${env.ORIGIN}/s/${room.id}`);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("关注").tap();
+  const title = await page.getByRole("heading", { name: "展览筹备" }).boundingBox();
+  assert.ok(title);
+  for (const name of ["取消关注", "发新帖"]) {
+    const action = await button(name).boundingBox();
+    assert.ok(
+      action && action.height >= 44 && action.y <= title.y && action.x + action.width <= 320,
+      name,
+    );
+  }
+});
+
+// Adjacent hover fills leave the same breathing room as the rail's 4 px gap.
+test("consecutive Post hover fills leave a visible gap", async (t) => {
+  const { env, messages, page } = await visit(t);
+  const author = await bootstrap(env, messages);
+  await publish(env, author, opening("渡口"));
+  await publish(env, author, opening("早市"));
+  await session(page, env.ORIGIN, author);
+  await page.goto(env.ORIGIN);
+  const links = page
+    .getByRole("main")
+    .getByRole("link")
+    .filter({ hasText: /渡口|早市/ });
+  await links.last().waitFor();
+  const first = await links.first().boundingBox();
+  const second = await links.last().boundingBox();
+  assert.ok(first && second);
+  const midpoint = (first.y + first.height + second.y) / 2;
+  for (const [index, box] of [first, second].entries()) {
+    const link = links.nth(index);
+    const gap = () =>
+      colorsAt(
+        link,
+        box.width / 2,
+        1,
+        midpoint - (box.y + box.height / 2) + (index === 0 ? -1.5 : 1.5),
+      );
+    await page.mouse.move(0, 0);
+    const normal = await colorsAt(link, box.width / 2);
+    const edge = await gap();
+    await link.hover();
+    assert.notDeepEqual(await colorsAt(link, box.width / 2), normal);
+    assert.deepEqual(await gap(), edge);
+  }
+});
+
+// #107: reduced motion removes scaling without losing press feedback.
+test("the primary action retains static press feedback with reduced motion", async (t) => {
+  const { page, env, messages } = await visit(t);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  await page.goto(env.ORIGIN);
+  const create = page.getByRole("button", { name: "发新帖", exact: true });
+  await create.hover();
+  const resting = await colorsAt(create, 6);
+  const bounds = await create.boundingBox();
+  await page.mouse.down();
+  assert.notDeepEqual(await colorsAt(create, 6), resting);
+  assert.deepEqual(await create.boundingBox(), bounds);
+  await page.mouse.move(0, 0);
+  await page.mouse.up();
+  assert.equal(await page.getByRole("dialog").count(), 0);
+});
+
+// #107: plain controls need a visible response even when scaling is disabled.
+test("plain links and switches show a static pressed state without navigating on cancel", async (t) => {
+  const { page, env, messages } = await visit(t);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  await page.goto(env.ORIGIN);
+  for (const target of [
+    page.getByRole("link", { name: "成员", exact: true }),
+    page.getByRole("button", { name: "网盘", exact: true }),
+  ]) {
+    await target.hover();
+    const resting = await colorsAt(target, 1);
+    await page.mouse.down();
+    assert.notDeepEqual(await colorsAt(target, 1), resting);
+    await page.mouse.move(0, 0);
+    await page.mouse.up();
+  }
+  await page.getByRole("button", { name: "帖子", pressed: true, exact: true }).waitFor();
+});
+
+// #107: the first visit may lose its connection before either UI or data arrives.
+test("an offline tab change can be retried at the same Space after reconnecting", async (t) => {
+  const { page, env, messages } = await visit(t, true);
+  const me = await bootstrap(env, messages);
+  const space = await createSpace(env, me, { name: "渡口接力", private: true });
+  await session(page, env.ORIGIN, me);
+  await page.goto(`${env.ORIGIN}/s/${space.id}`);
+  const drive = page.getByRole("button", { name: "网盘", exact: true });
+  await drive.waitFor();
+  await page.context().setOffline(true);
+  try {
+    await drive.tap();
+    await page.getByRole("alert").getByRole("button", { name: "重试" }).waitFor({ timeout: 3000 });
+  } finally {
+    await page.context().setOffline(false);
+  }
+  await page.getByRole("button", { name: "重试", exact: true }).click();
+  await page.getByRole("heading", { name: "渡口接力", exact: true }).waitFor();
+  await page.getByRole("link", { name: "网盘首页", exact: true }).waitFor();
+});
+
+// #107 stories 14–17. An open and a private Space may have the same name.
+test("Members can distinguish Spaces of the same name and open the intended one", async (t) => {
+  const { page, env, messages } = await visit(t, true);
+  const me = await bootstrap(env, messages);
+  await createSpace(env, me, { name: "候选名单", description: "向大家征集作品" });
+  const jury = await createSpace(env, me, {
+    name: "候选名单",
+    description: "核对落款",
+    private: true,
+  });
+  await session(page, env.ORIGIN, me);
+  await page.goto(`${env.ORIGIN}/spaces`);
+  const main = page.getByRole("main");
+  await main.getByText("候选名单", { exact: true }).first().waitFor();
+  assert.match(await main.innerText(), /向大家征集作品/);
+  const choice = main.getByRole("link", { name: /候选名单.*私密.*核对落款/ });
+  await choice.tap();
+  await page.getByRole("heading", { name: "候选名单" }).waitFor();
+  assert.equal(new URL(page.url()).pathname, `/s/${jury.id}`);
+});
+
+// #107. Two Post lists reached from different points in history can use different orders.
+test("Back across Space tabs restores the original list order", async (t) => {
+  const { env, page, messages } = await visit(t, true);
+  const lead = await bootstrap(env, messages);
+  await publish(env, lead, opening("共听会"));
+  await session(page, env.ORIGIN, lead);
+  await page.goto(env.ORIGIN);
+  const action = (name: string) => page.getByRole("button", { name, exact: true });
+  const order = action("帖子排列");
+  await order.tap();
+  await action("最新发布").tap();
+  await action("网盘").tap();
+  await page.getByRole("link", { name: "网盘首页" }).waitFor();
+  await action("帖子").tap();
+  await order.tap();
+  await action("最近活跃").tap();
+  await page.goBack();
+  await page.getByRole("link", { name: "网盘首页" }).waitFor();
+  await page.goBack();
+  await page.getByRole("link", { name: /共听会/ }).waitFor();
+  assert.match(await order.innerText(), /最新发布/);
 });

@@ -5,9 +5,11 @@ import { opaque } from "./secrets.ts";
 
 export class Refusal extends Error {
   status: number;
-  constructor(message: string, status = 400) {
+  suggestedName?: string;
+  constructor(message: string, status = 400, suggestedName?: string) {
     super(message);
     this.status = status;
+    this.suggestedName = suggestedName;
   }
 }
 

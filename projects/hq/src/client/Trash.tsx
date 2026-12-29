@@ -18,9 +18,14 @@ export default function Trash({ space }: { space: Summary }) {
       {!list.data && !list.error && <Loading />}
       <ErrorText message={list.error || task.error} retry={list.reload} />
       {list.data?.map((row) => (
-        <div key={row.id} className="list-row row wrap">
+        <fieldset
+          key={row.id}
+          className="list-row row wrap"
+          aria-label={[row.context, row.label].filter(Boolean).join(" · ")}
+        >
           <div className="grow">
             <strong>{row.label}</strong>
+            {row.context && <div>{row.context}</div>}
             <div>
               <small>将于 {new Date(row.expires).toLocaleString("zh-CN")} 永久删除</small>
             </div>
@@ -41,12 +46,12 @@ export default function Trash({ space }: { space: Summary }) {
               >
                 恢复
               </button>
-              <button type="button" onClick={() => set(row.removal)}>
+              <button type="button" className="warn" onClick={() => set(row.removal)}>
                 永久删除
               </button>
             </>
           )}
-        </div>
+        </fieldset>
       ))}
       {list.data?.length === 0 && (
         <div>
@@ -55,6 +60,7 @@ export default function Trash({ space }: { space: Summary }) {
       )}
       {chosen && (
         <Confirm
+          destructive
           title="永久删除"
           confirm="确认永久删除"
           close={() => set(undefined)}
@@ -77,8 +83,11 @@ export default function Trash({ space }: { space: Summary }) {
             list.reload();
           }}
         >
-          <strong>{chosen.label}</strong>
-          <p className="error">
+          <div className="decision-subject">
+            <strong>{chosen.label}</strong>
+            {chosen.context && <div>{chosen.context}</div>}
+          </div>
+          <p>
             {chosen.kind === "post"
               ? "整篇帖子和全部回复（包括已移入回收站的回复）"
               : chosen.kind === "folder"

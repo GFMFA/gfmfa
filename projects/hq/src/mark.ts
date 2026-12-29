@@ -1,1 +1,1 @@
-export const mark = "M3 3h3v10H3zM9 3h4v5H9zM9 10h2v3H9z";
+export const mark = "M2 2h5v8H2zm0 10h5v2H2zM9 2h5v2H9zm0 4h5v8H9z";

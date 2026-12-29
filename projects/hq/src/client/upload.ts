@@ -1,5 +1,5 @@
 import type { Calls } from "../http.ts";
-import { call } from "./api.ts";
+import { call, HttpError } from "./api.ts";
 
 export type Progress = Calls["begin"]["output"];
 export type Input = Calls["begin"]["input"];
@@ -39,11 +39,7 @@ export async function relay(file: File, start: Progress, progress: (bytes: numbe
       throw new Error("网络连接中断，请检查网络后重试。");
     });
     if (response.status === 401) window.dispatchEvent(new Event("hq-session-ended"));
-    if (!response.ok)
-      throw new Error(
-        (await response.json<{ error: string }>().catch(() => undefined))?.error ||
-          "上传中断，请重试上传。",
-      );
+    if (!response.ok) throw await HttpError.from(response, "上传中断，请重试上传。");
     const next = await response.json<Progress>();
     if (!next.complete && next.offset <= item.offset) throw new Error("上传中断，请重试上传。");
     item = next;

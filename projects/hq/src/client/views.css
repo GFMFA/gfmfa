@@ -2,7 +2,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
-  margin-top: 14px;
+  margin-top: 16px;
 }
 .picture {
   display: grid;
@@ -24,17 +24,63 @@
   height: 100%;
   object-fit: cover;
 }
+.photos:empty {
+  display: none;
+}
+.reading article .photos:has(> :only-child) {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 608px;
+}
+.reading article .photos:has(> :only-child) img {
+  object-fit: contain;
+}
 .photos figcaption {
   font-size: 13px;
   padding-top: 6px;
   color: var(--secondary);
+  line-height: 1.65;
+  text-wrap: pretty;
 }
 .photos .meta {
-  gap: 6px;
+  gap: 2px 6px;
+  margin-bottom: 2px;
+}
+.photos :where(.meta) .link {
+  font-size: 13px;
+  padding-inline: 2px;
+}
+.photo-note {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 6px;
+}
+.photo-note:has(.host) p,
+.photo-note > a:not(.host) {
+  grid-column: 1 / -1;
+}
+.copy-photo {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  padding: 0;
+  color: var(--secondary);
 }
 .host {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
   text-decoration: none;
   font-size: 13px;
+}
+.host svg {
+  flex: none;
+}
+.host > span {
+  min-width: 0;
+  text-wrap: balance;
 }
 .chip {
   font-size: 13px;
@@ -48,43 +94,76 @@
   text-decoration: none;
   max-width: 100%;
 }
+.filter-line {
+  border-bottom: 1px solid var(--rule);
+  padding-block: 14px;
+}
 .filter {
-  width: min(220px, 65%);
-  font-size: 13px;
+  width: min(360px, 75%);
+}
+.table-view,
+.table-view thead,
+.table-view tbody {
+  display: block;
 }
 .table-view {
+  font-size: 14px;
+  line-height: 1.75;
+  text-align: left;
+  border-spacing: 0;
+}
+.table-view th {
+  font-weight: 500;
+  text-align: left;
   font-size: 13px;
 }
 .view-row {
   display: grid;
-  grid-template-columns: 170px minmax(0, 1fr) max-content;
+  grid-template-columns: 148px minmax(0, 1fr) 80px;
   gap: 6px;
   border-bottom: 1px solid var(--rule);
   align-items: start;
 }
-.view-row > div,
-.view-row > strong {
+.view-row > :is(td, th) {
   padding: 9px 6px;
   min-width: 0;
 }
+.view-row > :first-child {
+  padding-left: 0;
+}
+.view-row > :last-child {
+  text-align: right;
+  padding-right: 0;
+}
 .view-row .meta {
-  gap: 6px;
+  gap: 2px 8px;
+}
+.view-row .time {
+  flex-basis: 100%;
 }
 .view-row .picture {
-  width: 54px;
+  width: 64px;
   min-height: 38px;
+  flex: none;
 }
-.view-row > button {
-  margin-top: 4px;
+.view-row .row.wrap:not(:empty) + .row:not(:empty),
+.view-row td > div:not(:empty) + .table-photos:not(:empty) {
+  margin-top: 8px;
 }
-.file-row button,
-.photos .row,
-.photos .row button {
+.view-row .link {
   font-size: 13px;
+  padding-inline: 0;
 }
-.view-row .row:not(:empty):nth-child(2),
-.view-row .row:not(:empty) + .row:not(:empty) {
-  margin-top: 6px;
+.table-photos figure {
+  max-width: 100%;
+}
+.table-photos figcaption {
+  min-width: 0;
+}
+.table-photos .host {
+  padding: 2px 6px;
+  background: var(--chip);
+  border-radius: 3px;
 }
 @media (hover: hover) and (pointer: fine) {
   .host:hover,
@@ -96,43 +175,48 @@
   }
 }
 @container (max-width: 580px) {
+  .filter {
+    flex: 1;
+    width: auto;
+  }
   .view-row {
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 0;
     padding-block: 8px;
   }
-  .view-row > div {
+  .view-row > td {
     padding: 4px 0;
   }
-  .view-row > div:not(.meta) {
+  .view-row .time {
+    flex-basis: auto;
+  }
+  .view-row > td:nth-child(2) {
     grid-area: 2 / 1 / auto / -1;
   }
-  .view-row.muted {
-    display: none;
+  .table-view thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
   }
-  .photos .meta {
-    gap: 4px;
+  .photos .meta .link,
+  .photos .host {
+    font-size: 12px;
   }
-  .photos figcaption > .row {
-    gap: 2px 4px;
-  }
-  .photos .meta + .host {
-    order: 1;
-  }
-  .photos .sequence,
-  .photos .time {
-    display: none;
+  .table-photos {
+    gap: 8px;
   }
 }
 @media (max-width: 767px), (pointer: coarse) {
-  .view-row .picture {
+  .view-row .picture,
+  .host,
+  .chip {
     min-height: 44px;
   }
-  .chip,
-  .host {
+  .chip {
     display: inline-flex;
     align-items: center;
-    min-height: 44px;
   }
 }
 .chips,
@@ -144,9 +228,6 @@
   padding-block: 4px;
   font-size: 13px;
 }
-.photos .row .link {
-  padding-inline: 0;
-}
-.photos .grow {
-  flex: auto;
+.file-row button {
+  font-size: 13px;
 }

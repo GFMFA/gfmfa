@@ -35,6 +35,13 @@ test("the directory finds colleagues by names or pinyin without exposing email o
     assert.equal(person.bio, "平面设计");
     assert.equal(person.displayName, "小满");
   }
+  const selected = await directory(env, orgAdmin, { member: id });
+  assert.deepEqual(
+    selected.map((person) => person.realName),
+    ["林雨"],
+  );
+  assert.equal(selected[0].contacts, "内线 101");
+  assert.doesNotMatch(JSON.stringify(selected), /example.org|李文/);
   const peers = await directory(env, member);
   assert.equal(peers.find((m) => m.realName === "李文")?.orgAdmin, true);
   assert.doesNotMatch(JSON.stringify(peers), /example.org|email|spaces|commons/i);

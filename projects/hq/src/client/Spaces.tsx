@@ -1,8 +1,38 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { call, useTask } from "./api.ts";
 import { Dialog, ErrorText, Popover, Switch } from "./Controls.tsx";
+import { onDemand, Page } from "./Page.tsx";
 import { NewPost, PostList } from "./PostList.tsx";
 import { type Summary, spacePath } from "./scope.ts";
+import { refreshHome, useReturnScroll } from "./session.ts";
+
+export function SpaceIcon({ space }: { space?: Summary }) {
+  const name = !space ? "all" : space.commons ? "commons" : space.private ? "private" : "open";
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.25"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path
+        d={
+          name === "private"
+            ? "M3 7h10v8H3zM5 7V5a3 3 0 0 1 6 0v2"
+            : name === "open"
+              ? "M2 2h12v12H2zM6 2v12"
+              : name === "commons"
+                ? "M1 8 8 2l7 6M3 6v8h10V6"
+                : "M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z"
+        }
+      />
+    </svg>
+  );
+}
 
 function Create({ close }: { close: () => void }) {
   const task = useTask();
@@ -85,7 +115,7 @@ export function Follow({ space, update }: { space: Summary; update: Update }) {
         await call("follow", { id: space.id, following });
         update({ ...space, following });
       } catch (error) {
-        const current = await call("home", {}).catch(() => undefined);
+        const current = await refreshHome().catch(() => undefined);
         const latest = current?.spaces.find((row) => row.id === space.id);
         update(latest ?? space);
         if (latest?.following !== following) throw error;
@@ -113,8 +143,9 @@ export function Follow({ space, update }: { space: Summary; update: Update }) {
 
 export function Spaces({ spaces, update }: { spaces: Summary[]; update: Update }) {
   const [open, setOpen] = useState(false);
+  useReturnScroll(true);
   return (
-    <section className="stack">
+    <section className="stack space-index">
       <div className="row">
         <h2>全部空间</h2>
         <button className="primary end" type="button" onClick={() => setOpen(true)}>
@@ -128,11 +159,15 @@ export function Spaces({ spaces, update }: { spaces: Summary[]; update: Update }
             {archive && <h3>已归档</h3>}
             {group.map((space) => (
               <div className="list-row row" key={space.id}>
-                <a className="grow" href={spacePath(space.id)}>
-                  {space.name}
+                <a className="grow row-hit" href={spacePath(space.id)}>
+                  <SpaceIcon space={space} />
+                  <div>
+                    <strong>{space.name}</strong>
+                    {space.private && <small>私密</small>}
+                    {space.description && <p>{space.description}</p>}
+                  </div>
                 </a>
                 <Follow space={space} update={update} />
-                {space.private && <small>私密</small>}
               </div>
             ))}
           </div>
@@ -143,14 +178,18 @@ export function Spaces({ spaces, update }: { spaces: Summary[]; update: Update }
   );
 }
 
-const Drive = lazy(() => import("./Drive.tsx"));
-const Management = lazy(() => import("./Management.tsx"));
+const drive = onDemand(() => import("./Drive.tsx"));
+const management = onDemand(() => import("./Management.tsx"));
 const sorts = { activity: "最近活跃", created: "最新发布" };
 const modes = { posts: "帖子", drive: "网盘", manage: "管理" };
 function currentTab() {
   const value = new URL(location.href).searchParams.get("tab");
   return value === "manage" || value === "drive" ? value : "posts";
 }
+function currentOrder() {
+  return new URLSearchParams(location.search).get("sort") === "created" ? "created" : "activity";
+}
+
 export function SpacePage({
   space,
   update,
@@ -163,9 +202,7 @@ export function SpacePage({
   reader?: typeof import("./Reader.tsx").default;
 }) {
   const [tab, setTab] = useState<keyof typeof modes>(currentTab);
-  const [sort, setSort] = useState<keyof typeof sorts>(() =>
-    new URLSearchParams(location.search).get("sort") === "created" ? "created" : "activity",
-  );
+  const [sort, setSort] = useState<keyof typeof sorts>(currentOrder);
   function order(key: keyof typeof sorts) {
     const url = new URL(location.href);
     if (key === "activity") url.searchParams.delete("sort");
@@ -174,7 +211,11 @@ export function SpacePage({
     setSort(key);
   }
   useEffect(() => {
-    const back = () => setTab(currentTab());
+    const back = () => {
+      const tab = currentTab();
+      if (tab === "posts") setSort(currentOrder());
+      setTab(tab);
+    };
     window.addEventListener("popstate", back);
     return () => window.removeEventListener("popstate", back);
   }, []);
@@ -191,8 +232,8 @@ export function SpacePage({
   const post = new URL(location.href).searchParams.get("post");
   if (post && Reader) return <Reader space={space} id={post} me={me} />;
   return (
-    <section>
-      <div className="row wrap">
+    <section className="space">
+      <div className="space-title row wrap">
         <h2>{space.name}</h2>
         <small>{space.private ? "私密" : "全员可见"}</small>
         {space.archived && <strong className="cap">已归档</strong>}
@@ -222,20 +263,13 @@ export function SpacePage({
         )}
       </div>
       {tab === "posts" && <PostList space={space} order={sort} />}
-      {tab === "drive" && (
-        <Suspense>
-          <Drive space={space} me={me} />
-        </Suspense>
-      )}
+      {tab === "drive" && <Page source={drive} params={{ space, me }} />}
       {tab === "manage" && (
-        <Suspense>
-          <Management
-            key={`${space.steward}:${space.archived}`}
-            space={space}
-            me={me}
-            update={update}
-          />
-        </Suspense>
+        <Page
+          key={`${space.steward}:${space.archived}`}
+          source={management}
+          params={{ space, me, update }}
+        />
       )}
     </section>
   );

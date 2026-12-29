@@ -138,7 +138,7 @@ function nodes(items: Inline[]): PMNode[] {
       return [
         schema.node("token", {
           item,
-          label: item.kind === "web" ? item.label : item.kind === "mention" ? "@成员" : "#引用",
+          label: item.kind === "web" ? item.label : "正在读取",
         }),
       ];
     if (!item.text) return [];
@@ -204,7 +204,7 @@ export function createEditor(
     state,
     dispatchTransaction(this: EditorView, transaction) {
       this.updateState(this.state.apply(transaction));
-      if (transaction.docChanged) changed();
+      if (transaction.docChanged && transaction.getMeta("addToHistory") !== false) changed();
     },
     handleTextInput(view, from, _to, text) {
       const node = view.state.doc.resolve(from);
@@ -236,6 +236,36 @@ export function insert(view: EditorView, item: Inline, label: string, hash = fal
     tr.delete(start - 1, start);
   view.dispatch(tr.replaceSelectionWith(schema.node("token", { item, label })).scrollIntoView());
   view.focus();
+}
+
+export function tokens(view: EditorView) {
+  const items: {
+    position: number;
+    item: Exclude<Inline, { kind: "text" | "web" }>;
+    label: string;
+  }[] = [];
+  view.state.doc.descendants((node, position) => {
+    if (node.type.name === "token" && node.attrs.item.kind !== "web") {
+      items.push({ position, item: node.attrs.item, label: node.attrs.label });
+    }
+  });
+  return items;
+}
+
+export function relabel(
+  view: EditorView,
+  names: Map<string, string>,
+  numbers: Map<string, string>,
+) {
+  const tr = view.state.tr;
+  for (const token of tokens(view)) {
+    const { item, position } = token;
+    const label =
+      (item.kind === "mention" ? names.get(item.member) : numbers.get(item.entry)) ??
+      "此内容不可用";
+    if (label !== token.label) tr.setNodeMarkup(position, undefined, { item, label });
+  }
+  if (tr.docChanged) view.dispatch(tr.setMeta("addToHistory", false));
 }
 
 export function format(view: EditorView, style: string) {
@@ -275,7 +305,15 @@ function lineData(row: PMNode): ProseLine {
   };
 }
 
-export function readEditor(view: EditorView, id: string): Prose[] {
+export function readEditor(view: EditorView, id: string): Prose {
   const data = view.state.doc.children.map(lineData);
-  return [{ id, schemaVersion: 1, type: "prose", data }];
+  return { id, schemaVersion: 1, type: "prose", data };
+}
+
+export function copyText(view: EditorView) {
+  const doc = view.state.doc;
+  return doc.textBetween(0, doc.content.size, "\n", (node) => {
+    const { item, label } = node.attrs;
+    return item?.kind === "web" && item.url !== label ? `${label} ${item.url}` : (label ?? "");
+  });
 }

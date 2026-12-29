@@ -70,7 +70,19 @@ function line(item: ProseLine, toggle?: () => void) {
       );
     }
     default:
-      return <p>{inline(item.content)}</p>;
+      // A single link can wrap with its sentence. Adjacent targets need separate hit boxes.
+      return (
+        <p
+          className={
+            item.content.filter((part) => part.kind === "web" || part.kind === "citation")
+              .length === 1
+              ? "single-target"
+              : undefined
+          }
+        >
+          {inline(item.content)}
+        </p>
+      );
   }
 }
 

@@ -7,7 +7,7 @@ import { discussion, type Link, type Order, type Position } from "./reading.ts";
 import type { Entry, Member, Post } from "./records.ts";
 import { digest, same } from "./secrets.ts";
 import { collaborative } from "./trash.ts";
-import { narrow, sentence } from "./view-index.ts";
+import { labelReferences, narrow, sentence, staticSummary } from "./view-index.ts";
 
 export interface Query {
   id: string;
@@ -88,7 +88,7 @@ function placeholder(post: Post, seq: number, id = ""): Entry {
   };
 }
 
-async function references(tx: Change, post: string, all: Entry[]) {
+async function references(tx: Change, me: Member, post: string, all: Entry[]) {
   const ids = all.flatMap((row) => [
     ...(row.replyTo ? [row.replyTo] : []),
     ...elements(row.blocks).flatMap((i) => (i.kind === "citation" ? [i.entry] : [])),
@@ -97,23 +97,25 @@ async function references(tx: Change, post: string, all: Entry[]) {
   const { results } = await tx
     .sql(
       `SELECT id,json_extract(data,'$.author') AS author,json_extract(data,'$.seq') AS seq,
-   json_extract(data,'$.summary') AS summary FROM current WHERE kind='entry'
+   ${staticSummary} AS summary FROM current e WHERE kind='entry'
    AND json_extract(data,'$.post')=? AND NOT coalesce(json_extract(data,'$.trashed'),0)
    AND id IN (SELECT value FROM json_each(?))`,
       post,
       JSON.stringify(ids),
     )
     .all<Pick<Entry, "author" | "id" | "seq" | "summary">>();
+  await labelReferences(tx, me, results);
   return Object.fromEntries(results.map((row) => [row.id, row]));
 }
 
 export async function identify(
   tx: Change,
+  me: Member,
   post: string,
   entries: Entry[],
   additional: string[] = [],
 ) {
-  const targets = await references(tx, post, entries);
+  const targets = await references(tx, me, post, entries);
   const people = entries.flatMap((row) => [
     row.author,
     ...elements(row.blocks).flatMap((i) => (i.kind === "mention" ? [i.member] : [])),
@@ -186,20 +188,23 @@ export async function page(
     "json_extract(data,'$.entry') IN (SELECT value FROM json_each(?))",
     JSON.stringify([...map.keys()]),
   );
-  const { targets, bylines } = await identify(tx, post.id, entries, [
+  const { targets, bylines } = await identify(tx, me, post.id, entries, [
     me.id,
     ...reactions.map((row) => row.member),
   ]);
-  if (query.view === "table")
-    for (const row of replies) {
-      if (row.lead) row.summary = sentence(row.lead, bylines, targets);
-    }
+  for (const row of [opening, ...replies]) {
+    if (row.lead) row.summary = sentence(row.lead, bylines, targets);
+  }
   const count = results.filter((row) => row.seq > 1 && !row.unavailable).length;
   const links = await resolveItems(
     tx,
     me,
     entries.flatMap((row) => row.blocks.filter(isReference).map((b) => b.data.target)),
   );
+  if (!opening.summary) {
+    const link = opening.blocks.find(isReference);
+    if (link) opening.summary = links[link.data.target]?.name ?? "此内容不可用";
+  }
   const shared = opening.author === me.id && (await collaborative(tx, post, opening));
   return {
     post,

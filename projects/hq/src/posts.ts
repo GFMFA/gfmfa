@@ -4,13 +4,14 @@ import { actor } from "./admission.ts";
 import { type Block, body, elements, firstLine } from "./content.ts";
 import { type Change, requireThat, transact } from "./database.ts";
 import { resolveItems } from "./drive.ts";
-import { assets, claimAttachments } from "./handles.ts";
+import { type Asset, assets, claimAttachments } from "./handles.ts";
 import { checksum } from "./ledger.ts";
 import { identify, page, type Query } from "./page.ts";
 import { reference as isReference } from "./projections.ts";
 import type { Entry, Member } from "./records.ts";
 import { access, canRead, writable } from "./scope.ts";
 import { opaque } from "./secrets.ts";
+import { labelReferences, staticSummary } from "./view-index.ts";
 
 export interface Submission {
   space: string;
@@ -67,7 +68,9 @@ async function checkTargets(
   );
 }
 
-function storeEntry(tx: Change, entry: Entry) {
+async function storeEntry(tx: Change, entry: Entry, plain: string) {
+  const file = await claimAttachments(tx, entry);
+  if (!plain) entry.summary = file ?? "";
   requireThat(
     new TextEncoder().encode(JSON.stringify(entry)).byteLength <= 1_000_000,
     "每条内容上限为 1 MB，请精简文字或拆分回复。",
@@ -95,7 +98,7 @@ export async function publish(env: Env, token: string, input: Submission) {
       return { post: retry.post, entry: retry.entry, seq: retry.seq };
     }
     writable(space);
-    const { blocks, summary } = body(input.blocks);
+    const { blocks, plain, summary } = body(input.blocks);
     const post = input.post ?? opaque();
     const current = await tx.get("post", post);
     if (input.post) requireThat(current?.space === space.id && !current.trashed && !input.title);
@@ -126,13 +129,29 @@ export async function publish(env: Env, token: string, input: Submission) {
       summary,
       replyTo: input.replyTo,
     };
-    await claimAttachments(tx, row);
-    storeEntry(tx, row);
+    await storeEntry(tx, row, plain);
     await signal(tx, space, row);
     const result = { post, entry, seq };
     tx.put("submission", { id: key, space: space.id, fingerprint, ...result });
     return result;
   });
+}
+
+// Follow the opening's current blocks, never handles retained for edit history.
+const firstPhoto = `(SELECT json_object('id',h.id,'name',json_extract(h.data,'$.name'),
+    'mime',json_extract(h.data,'$.mime'),'bytes',json_extract(h.data,'$.bytes'))
+  FROM json_each(e.data,'$.blocks') b
+  JOIN current h ON h.kind='handle' AND h.id=json_extract(b.value,'$.data.handle')
+  WHERE json_extract(b.value,'$.type')='attachment' AND json_extract(b.value,'$.schemaVersion')=1
+   AND json_extract(h.data,'$.kind')='attachment' AND json_extract(h.data,'$.owner')=e.id
+   AND json_extract(h.data,'$.mime') LIKE 'image/%' ORDER BY b.key LIMIT 1)`;
+
+function withPhoto<T extends { photo: string | null; entry: string | null }>({
+  photo,
+  entry: _entry,
+  ...row
+}: T) {
+  return { ...row, photo: photo ? (JSON.parse(photo) as Asset) : undefined };
 }
 
 export async function posts(
@@ -141,16 +160,27 @@ export async function posts(
   { space, order = "activity" }: { space: string; order?: "activity" | "created" },
 ) {
   return transact(env, async (tx) => {
-    await access(tx, await actor(tx, token), space);
+    const me = await actor(tx, token);
+    await access(tx, me, space);
     const rows = await tx
       .sql(
-        `SELECT p.id,json_extract(p.data,'$.created') AS created,json_extract(p.data,'$.locked') AS locked,json_extract(p.data,'$.pinned') AS pinned,coalesce(json_extract(e.data,'$.title'),'') AS title,
-      coalesce(json_extract(e.data,'$.summary'),'此内容不可用') AS summary,
-      (SELECT count(*) FROM current c WHERE c.kind='entry' AND json_extract(c.data,'$.post')=p.id
-        AND json_extract(c.data,'$.seq')>1 AND NOT coalesce(json_extract(c.data,'$.trashed'),0)) AS replies
+        `WITH replies AS (
+        SELECT json_extract(data,'$.post') AS post, count(*) AS n,
+          max(json_extract(data,'$.published')) AS activity, max(json_extract(data,'$.created')) AS latest
+        FROM current WHERE kind='entry' AND json_extract(data,'$.space')=?1
+          AND json_extract(data,'$.seq')>1 AND NOT coalesce(json_extract(data,'$.trashed'),0)
+        GROUP BY json_extract(data,'$.post')
+      )
+      SELECT p.id,json_extract(p.data,'$.created') AS created,json_extract(p.data,'$.locked') AS locked,json_extract(p.data,'$.pinned') AS pinned,coalesce(json_extract(e.data,'$.title'),'') AS title,
+      coalesce(${staticSummary},'此内容不可用') AS summary,e.id AS entry,${firstPhoto} AS photo,
+      coalesce(nullif(json_extract(m.data,'$.displayName'),''),json_extract(m.data,'$.realName')) AS author,
+      coalesce(r.n,0) AS replies,r.latest AS lastReply
       FROM current p LEFT JOIN current e ON e.kind='entry' AND NOT coalesce(json_extract(e.data,'$.trashed'),0) AND json_extract(e.data,'$.post')=p.id AND json_extract(e.data,'$.seq')=1
-      WHERE p.kind='post' AND NOT coalesce(json_extract(p.data,'$.trashed'),0) AND json_extract(p.data,'$.space')=? ORDER BY pinned IS NULL,pinned,
-      CASE WHEN ?='created' THEN json_extract(p.data,'$.published') ELSE json_extract(p.data,'$.activity') END DESC`,
+      LEFT JOIN current m ON m.kind='member' AND m.id=json_extract(e.data,'$.author')
+      LEFT JOIN replies r ON r.post=p.id
+      WHERE p.kind='post' AND NOT coalesce(json_extract(p.data,'$.trashed'),0) AND json_extract(p.data,'$.space')=?1
+      ORDER BY pinned IS NULL,pinned,
+      coalesce(CASE WHEN ?2='activity' THEN r.activity END,json_extract(p.data,'$.published')) DESC`,
         space,
         order,
       )
@@ -161,9 +191,14 @@ export async function posts(
         pinned: number | null;
         title: string;
         summary: string;
+        author: string | null;
         replies: number;
+        lastReply: number | null;
+        photo: string | null;
+        entry: string | null;
       }>();
-    return rows.results;
+    await labelReferences(tx, me, rows.results);
+    return rows.results.map(withPhoto);
   });
 }
 
@@ -189,13 +224,14 @@ export async function citations(
     await access(tx, me, post.space);
     const { results } = await tx
       .sql(
-        `SELECT id,json_extract(data,'$.seq') AS seq,json_extract(data,'$.summary') AS summary
-       FROM current WHERE kind='entry' AND json_extract(data,'$.post')=? AND json_extract(data,'$.seq')<?
+        `SELECT id,json_extract(data,'$.seq') AS seq,${staticSummary} AS summary
+       FROM current e WHERE kind='entry' AND json_extract(data,'$.post')=? AND json_extract(data,'$.seq')<?
        AND NOT coalesce(json_extract(data,'$.trashed'),0) ORDER BY seq`,
         id,
         before ?? post.last + 1,
       )
       .all<Pick<Entry, "id" | "seq" | "summary">>();
+    await labelReferences(tx, me, results);
     return results;
   });
 }
@@ -220,7 +256,7 @@ export async function revise(
     requireThat(parent && !parent.trashed);
     requireThat(!parent.locked, "帖子已锁定，暂时不能编辑。", 409);
     requireThat(input.version === entry.version, "内容已更新，请先查看最新版本。", 409);
-    const { blocks, summary } = body(input.blocks, entry.blocks);
+    const { blocks, plain, summary } = body(input.blocks, entry.blocks);
     await checkTargets(tx, me, entry.post, entry.seq, blocks, undefined, entry.blocks);
     tx.put("edition", { ...entry, id: opaque(), source: entry.id });
     const next = {
@@ -231,8 +267,7 @@ export async function revise(
       edited: tx.now,
       version: entry.version + 1,
     };
-    await claimAttachments(tx, next);
-    storeEntry(tx, next);
+    await storeEntry(tx, next, plain);
     await signal(tx, space, next, entry);
   });
 }
@@ -256,7 +291,7 @@ export async function history(env: Env, token: string, { id }: { id: string }) {
       me,
       versions.flatMap((v) => v.blocks.filter(isReference).map((link) => link.data.target)),
     );
-    return { versions, assets: files, links, ...(await identify(tx, entry.post, versions)) };
+    return { versions, assets: files, links, ...(await identify(tx, me, entry.post, versions)) };
   });
 }
 
@@ -402,7 +437,7 @@ export async function myPosts(env: Env, token: string) {
       .sql(
         `SELECT p.id,json_extract(p.data,'$.created') AS created,
     json_extract(p.data,'$.space') AS space,json_extract(e.data,'$.title') AS title,
-    json_extract(e.data,'$.summary') AS summary FROM current e JOIN current p
+    ${staticSummary} AS summary,e.id AS entry,${firstPhoto} AS photo FROM current e JOIN current p
      ON p.kind='post' AND p.id=json_extract(e.data,'$.post')
     WHERE e.kind='entry' AND json_extract(e.data,'$.author')=? AND json_extract(e.data,'$.seq')=1
      AND NOT coalesce(json_extract(e.data,'$.trashed'),0) AND NOT coalesce(json_extract(p.data,'$.trashed'),0)
@@ -411,7 +446,16 @@ export async function myPosts(env: Env, token: string) {
         me.id,
         JSON.stringify(visible),
       )
-      .all<{ id: string; created: number; space: string; title: string; summary: string }>();
-    return results;
+      .all<{
+        id: string;
+        created: number;
+        space: string;
+        title: string;
+        summary: string;
+        entry: string;
+        photo: string | null;
+      }>();
+    await labelReferences(tx, me, results);
+    return results.map(withPhoto);
   });
 }

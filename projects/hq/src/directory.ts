@@ -19,9 +19,17 @@ export async function people(members: Member[]) {
   });
 }
 
-export async function directory(env: Env, token: string, { query = "" }: { query?: string } = {}) {
+export async function directory(
+  env: Env,
+  token: string,
+  { member, query = "" }: { member?: string; query?: string } = {},
+) {
   const members = await transact(env, async (tx) => {
     await actor(tx, token);
+    if (member) {
+      const person = await tx.get("member", member);
+      return person?.active ? [person] : [];
+    }
     return tx.list("member", "json_extract(data,'$.active')");
   });
   return (await people(members)).filter((member) => matches(member, query));

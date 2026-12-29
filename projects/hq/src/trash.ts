@@ -7,6 +7,7 @@ import type { Effect } from "./ledger.ts";
 import type { DriveItem, Entry, Member, Post, Removal } from "./records.ts";
 import { access, steward, writable } from "./scope.ts";
 import { opaque } from "./secrets.ts";
+import { labelReferences, staticSummary } from "./view-index.ts";
 
 export type Target = { kind: "post" | "entry"; id: string };
 
@@ -199,18 +200,6 @@ export async function bin(env: Env, token: string, { space }: { space: string })
       tx.now,
     );
     const allowed = rows.filter((row) => canUndo(row, me, steward(scope, me)));
-    const ids = JSON.stringify(allowed.map((row) => row.id));
-    const { results } = await tx
-      .sql(
-        `SELECT e.id,json_extract(e.data,'$.post') AS post,json_extract(e.data,'$.seq') AS seq,
-    json_extract(e.data,'$.title') AS title,json_extract(e.data,'$.summary') AS summary
-    FROM current e WHERE e.kind='entry' AND (e.id IN (SELECT value FROM json_each(?)) OR
-      (json_extract(e.data,'$.seq')=1 AND json_extract(e.data,'$.post') IN (SELECT value FROM json_each(?))
-      AND NOT coalesce(json_extract(e.data,'$.trashed'),0)))`,
-        ids,
-        ids,
-      )
-      .all<{ id: string; post: string; seq: number; title: string; summary: string }>();
     const parents = new Map(
       (
         await tx.list(
@@ -220,8 +209,36 @@ export async function bin(env: Env, token: string, { space }: { space: string })
         )
       ).map((row) => [row.id, row]),
     );
+    const readable = allowed
+      .filter((row) => row.kind === "post" || !parents.get(row.post)?.trashed)
+      .map((row) => row.post);
+    const ids = JSON.stringify(allowed.map((row) => row.id));
+    const { results } = await tx
+      .sql(
+        `SELECT e.id,json_extract(e.data,'$.post') AS post,json_extract(e.data,'$.seq') AS seq,
+    json_extract(e.data,'$.title') AS title,${staticSummary} AS summary,json_extract(e.data,'$.trashed') AS hidden
+    FROM current e WHERE e.kind='entry' AND (e.id IN (SELECT value FROM json_each(?)) OR
+      (json_extract(e.data,'$.seq')=1 AND json_extract(e.data,'$.post') IN (SELECT value FROM json_each(?))
+      AND NOT coalesce(json_extract(e.data,'$.trashed'),0)))`,
+        ids,
+        JSON.stringify(readable),
+      )
+      .all<{
+        id: string;
+        post: string;
+        seq: number;
+        title: string;
+        summary: string;
+        hidden: number | null;
+      }>();
+    await labelReferences(tx, me, results);
+    const entriesById = new Map(results.map((row) => [row.id, row]));
+    const openings = new Map(
+      results.filter((row) => row.seq === 1 && !row.hidden).map((row) => [row.post, row]),
+    );
     const posts = allowed.map((row) => {
-      const item = results.find((e) => (row.kind === "post" ? e.post === row.id : e.id === row.id));
+      const head = openings.get(row.post);
+      const item = row.kind === "post" ? head : entriesById.get(row.id);
       const kind =
         row.kind === "post" ? "帖子" : item?.seq === 1 ? "主帖内容" : `回复 #${item?.seq}`;
       const parent = parents.get(row.post);
@@ -234,6 +251,8 @@ export async function bin(env: Env, token: string, { space }: { space: string })
       return {
         ...row,
         label: [kind, item?.title || item?.summary].filter(Boolean).join(" · "),
+        context:
+          item && item.seq > 1 && !parent?.trashed ? head?.title || head?.summary : undefined,
         restriction,
       };
     });
@@ -254,6 +273,7 @@ export async function bin(env: Env, token: string, { space }: { space: string })
     const entries = visible.map((row) => ({
       ...row,
       label: `${row.kind === "folder" ? "文件夹" : "文件"} · ${items.get(row.id)?.name}`,
+      context: undefined,
       restriction: row.parent && items.get(row.parent)?.removed ? "请先恢复上级文件夹。" : "",
     }));
     return [...posts, ...entries].sort((a, b) => b.at - a.at);

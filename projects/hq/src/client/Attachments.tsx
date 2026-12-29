@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import type { Attachment, Block, Inline, Prose } from "../content.ts";
 import type { Asset } from "../handles.ts";
-import { attachment, prose, sourceParagraphs } from "../projections.ts";
+import { attachment, sourceParagraphs } from "../projections.ts";
 import { call } from "./api.ts";
 import { ErrorText } from "./Controls.tsx";
 import { hash, type Input, relay } from "./upload.ts";
@@ -55,12 +55,14 @@ export function existingFiles(blocks: Block[], assets: Record<string, Asset>) {
       },
     ];
   });
-  return { uploads, block: blocks.filter(prose).find((part) => !labels.includes(part)) };
+  return uploads;
 }
 
+// A pending file occupies its final position before it has a usable handle.
+export type Part = Block | { id: string; upload: true };
 export function attached(
   files: DraftFile[],
-  originals: Block[],
+  originals: Part[],
   assets: Record<string, Asset>,
   sourceGroup: string,
 ): Block[] {
@@ -94,13 +96,17 @@ export function attached(
     };
     parts.push(links);
   }
-  const labels = sourceParagraphs(originals, assets);
+  const labels = sourceParagraphs(
+    originals.filter((row) => "type" in row),
+    assets,
+  );
   const replacements = new Map(parts.map((part) => [part.id, part]));
   const result: Block[] = [];
   for (const item of originals) {
     const updated = replacements.get(item.id);
     if (updated) result.push(updated);
     else if (
+      "type" in item &&
       !(attachment(item) && assets[item.data.handle]) &&
       !labels.some((label) => label.id === item.id)
     )
@@ -130,7 +136,7 @@ interface Props {
   change: (rows: DraftFile[]) => void;
 }
 
-export default function Attachments({ assets, space, post, photos, frozen, rows, change }: Props) {
+export function useAttachments({ assets, space, post, photos, frozen, rows, change }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const originals = useRef(new Map<string, File>());
   const sending = useRef(new Set<string>());
@@ -195,107 +201,102 @@ export default function Attachments({ assets, space, post, photos, frozen, rows,
       if (current.current.some((r) => r.id === row.id)) await transfer(row, files[i]);
     }
   }
-  return (
-    <>
-      {!frozen && (
+  const choose = !frozen && (
+    <div className="row wrap">
+      <input
+        hidden
+        type="file"
+        multiple
+        ref={input}
+        accept={photos ? "image/jpeg,image/png,image/webp,image/gif,image/avif" : undefined}
+        aria-label={photos ? "添加图片" : "添加附件"}
+        onChange={(e) => {
+          const files = Array.from(e.currentTarget.files ?? []);
+          e.currentTarget.value = "";
+          if (files.length) void add(files);
+        }}
+      />
+      <button className="link" type="button" onClick={() => input.current?.click()}>
+        {photos ? "添加图片" : "添加附件"}
+      </button>
+    </div>
+  );
+  function preview(row: DraftFile) {
+    const busy = sending.current.has(row.id);
+    const file = originals.current.get(row.id);
+    return (
+      <div key={row.id} className="draft-file">
         <div className="row wrap">
-          <input
-            hidden
-            type="file"
-            multiple
-            ref={input}
-            accept={photos ? "image/jpeg,image/png,image/webp,image/gif,image/avif" : undefined}
-            aria-label={photos ? "添加图片" : "添加附件"}
-            onChange={(e) => {
-              const files = Array.from(e.currentTarget.files ?? []);
-              e.currentTarget.value = "";
-              if (files.length) void add(files);
-            }}
-          />
-          <button className="cap" type="button" onClick={() => input.current?.click()}>
-            {photos ? "添加图片" : "添加附件"}
-          </button>
-        </div>
-      )}
-      {rows.map((row) => {
-        const busy = sending.current.has(row.id);
-        const file = originals.current.get(row.id);
-        return (
-          <div key={row.id} className="draft-file">
-            <div className="row wrap">
-              {row.image && file && <LocalPreview file={file} />}
-              {row.image && !file && row.handle && assets[row.handle] && (
-                <Thumb asset={assets[row.handle]} />
-              )}
-              <span className="grow">{row.name}</span>
-              {!row.handle && <small>{Math.floor((row.offset * 100) / row.bytes) || 0}%</small>}
-              {!frozen &&
-                !row.handle &&
-                !busy &&
-                (file ? (
-                  <button type="button" className="link" onClick={() => void transfer(row, file)}>
-                    重试上传
-                  </button>
-                ) : (
-                  <label>
-                    继续上传
-                    <input
-                      type="file"
-                      aria-label={`重新选择${row.name}`}
-                      onChange={(e) => {
-                        const file = e.currentTarget.files?.[0];
-                        e.currentTarget.value = "";
-                        if (file) void transfer(row, file);
-                      }}
-                    />
-                  </label>
-                ))}
-              {!frozen && (
-                <button
-                  type="button"
-                  aria-label={`移除${row.name}`}
-                  onClick={() => {
-                    originals.current.delete(row.id);
-                    update(current.current.filter((item) => item.id !== row.id));
-                  }}
-                >
-                  移除
-                </button>
-              )}
-            </div>
-            {!row.handle && (
-              <progress max={row.bytes || 1} value={row.offset} aria-label={row.name} />
-            )}
-            <ErrorText message={row.error} />
-            <div className="row wrap">
-              <label className="grow">
-                {row.image ? "图片说明" : "附件说明"}
+          {row.image && file && <LocalPreview file={file} />}
+          {row.image && !file && row.handle && assets[row.handle] && (
+            <Thumb asset={assets[row.handle]} />
+          )}
+          <span className="grow">{row.name}</span>
+          {!row.handle && <small>{Math.floor((row.offset * 100) / row.bytes) || 0}%</small>}
+          {!frozen &&
+            !row.handle &&
+            !busy &&
+            (file ? (
+              <button type="button" className="link" onClick={() => void transfer(row, file)}>
+                重试上传
+              </button>
+            ) : (
+              <label>
+                继续上传
                 <input
-                  maxLength={1000}
-                  placeholder="选填"
-                  readOnly={frozen}
-                  value={row.caption}
-                  onChange={(e) => patch(row.id, { caption: e.target.value })}
+                  type="file"
+                  aria-label={`重新选择${row.name}`}
+                  onChange={(e) => {
+                    const file = e.currentTarget.files?.[0];
+                    e.currentTarget.value = "";
+                    if (file) void transfer(row, file);
+                  }}
                 />
               </label>
-              {row.image && !row.inline && (photos || row.group || row.source) && (
-                <label className="grow">
-                  来源网址
-                  <input
-                    type="url"
-                    inputMode="url"
-                    maxLength={4096}
-                    placeholder="https://"
-                    readOnly={frozen}
-                    value={row.source}
-                    onChange={(e) => patch(row.id, { source: e.target.value })}
-                  />
-                </label>
-              )}
-            </div>
-          </div>
-        );
-      })}
-    </>
-  );
+            ))}
+          {!frozen && (
+            <button
+              type="button"
+              aria-label={`移除${row.name}`}
+              onClick={() => {
+                originals.current.delete(row.id);
+                update(current.current.filter((item) => item.id !== row.id));
+              }}
+            >
+              移除
+            </button>
+          )}
+        </div>
+        {!row.handle && <progress max={row.bytes || 1} value={row.offset} aria-label={row.name} />}
+        <ErrorText message={row.error} />
+        <div className="row wrap">
+          <label className="grow">
+            {row.image ? "图片说明" : "附件说明"}
+            <input
+              maxLength={1000}
+              placeholder="选填"
+              readOnly={frozen}
+              value={row.caption}
+              onChange={(e) => patch(row.id, { caption: e.target.value })}
+            />
+          </label>
+          {row.image && !row.inline && (photos || row.group || row.source) && (
+            <label className="grow">
+              来源网址
+              <input
+                type="url"
+                inputMode="url"
+                maxLength={4096}
+                placeholder="https://"
+                readOnly={frozen}
+                value={row.source}
+                onChange={(e) => patch(row.id, { source: e.target.value })}
+              />
+            </label>
+          )}
+        </div>
+      </div>
+    );
+  }
+  return { choose, preview };
 }

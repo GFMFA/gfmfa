@@ -1,16 +1,23 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import type { Asset } from "../handles.ts";
 import type { DriveItem } from "../records.ts";
 import { call, useLoad, useTask } from "./api.ts";
-import { Confirm, Dialog, ErrorText, Loading, Popover, Switch } from "./Controls.tsx";
+import { Confirm, Dialog, ErrorText, Loading, MoreIcon, Popover, Switch } from "./Controls.tsx";
 import { Copy } from "./Copy.tsx";
 import { DriveUploads } from "./DriveUploads.tsx";
 import { Folders, Glyph } from "./Folders.tsx";
-import { NewPost } from "./PostList.tsx";
+import { fileSize } from "./file-size.ts";
+import { NewPostDialog } from "./PostList.tsx";
 import type { Summary } from "./scope.ts";
+import { restoreScroll } from "./session.ts";
 import { Thumb, Viewer } from "./Viewer.tsx";
 import "./drive.css";
 
 const layouts = { list: "列表", grid: "网格" };
+const layoutIcons = {
+  list: "M2 4h2m2 0h10M2 9h2m2 0h10M2 14h2m2 0h10",
+  grid: "M2 2h5v5H2zM11 2h5v5h-5zM2 11h5v5H2zM11 11h5v5h-5z",
+};
 type Layout = keyof typeof layouts;
 
 function Name({
@@ -98,14 +105,21 @@ function Move({ item, done, close }: { item: DriveItem; done: () => void; close:
 function Tools({
   item,
   reload,
-  canRemove,
-  steward,
+  space,
+  me,
+  share,
+  file,
 }: {
   item: DriveItem;
   reload: () => void;
-  canRemove: boolean;
-  steward: boolean;
+  space: Summary;
+  me: string;
+  share: () => void;
+  file?: Asset;
 }) {
+  const [copy, copied] = useState("");
+  const { steward } = space;
+  const canRemove = steward || item.creator === me;
   const [dialog, set] = useState("");
   const [reason, change] = useState("");
   const permanent = dialog === "立即永久删除";
@@ -119,26 +133,46 @@ function Tools({
   };
   return (
     <>
-      <Popover label={`${item.name}的操作`} caption="···" className="more">
-        {["重命名", "移动", ...(canRemove ? ["移入回收站", "立即永久删除"] : [])].map((action) => (
+      <Popover label={`${item.name}的操作`} caption={<MoreIcon />} className="more">
+        {!space.archived && (
           <button
-            key={action}
             type="button"
             onClick={(event) => {
               event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
-              set(action);
+              share();
             }}
           >
-            {action}
+            分享到帖子
           </button>
-        ))}
+        )}
+        {file && <Copy asset={file} current={space} copied={copied} />}
+        {!space.archived &&
+          ["重命名", "移动", ...(canRemove ? ["移入回收站", "立即永久删除"] : [])].map((action) => (
+            <button
+              key={action}
+              className={action === "立即永久删除" ? "warn" : undefined}
+              type="button"
+              onClick={(event) => {
+                event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+                set(action);
+              }}
+            >
+              {action}
+            </button>
+          ))}
       </Popover>
+      {copy && (
+        <a className="copy-result" href={copy}>
+          查看副本
+        </a>
+      )}
       {dialog === "重命名" && (
         <Name item={item} space={item.space} parent={item.parent} close={close} done={done} />
       )}
       {(permanent || dialog === "移入回收站") && (
         <Confirm
-          title={`${dialog} · ${item.name}`}
+          title={dialog}
+          destructive={permanent}
           confirm={permanent ? "确认永久删除" : "确认移入"}
           close={close}
           accept={async () => {
@@ -148,8 +182,9 @@ function Tools({
             done();
           }}
         >
+          <strong className="decision-subject">{item.name}</strong>
           {permanent ? (
-            <p className="error">
+            <p>
               {item.kind === "folder" ? "文件夹及其全部内容（包括已移入回收站的项目）" : "这个文件"}
               将永久删除，无法恢复。独立副本会保留。
             </p>
@@ -181,6 +216,7 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
   const linked = useRef<HTMLButtonElement>(null);
   const ready = !!list.data;
   useLayoutEffect(() => {
+    if (ready && restoreScroll()) return;
     const el = linked.current;
     if (!target || !ready || !el) return;
     el.focus({ preventScroll: true });
@@ -191,13 +227,15 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
   }, [target, ready]);
   const [layout, set] = useState<Layout>(query.get("layout") === "grid" ? "grid" : "list");
   const [add, create] = useState(false);
+  const [shared, share] = useState<DriveItem>();
   const [selected, view] = useState("");
   const files = (list.data?.items ?? []).flatMap((item) =>
     item.handle && item.mime
       ? [{ id: item.handle, name: item.name, bytes: item.bytes ?? 0, mime: item.mime }]
       : [],
   );
-  const chosen = files.find((file) => file.id === selected);
+  const byHandle = new Map(files.map((file) => [file.id, file]));
+  const chosen = byHandle.get(selected);
   useLayoutEffect(() => {
     if (selected && !chosen) view("");
   }, [selected, chosen]);
@@ -209,109 +247,120 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
     set(key);
   }
   return (
-    <section className="drive">
-      <div className="tools row wrap">
-        <nav className="crumbs row wrap" aria-label="当前位置">
-          <a href={href()}>网盘首页</a>
-          {list.data?.path.map((p) => (
-            <span key={p.id}>
-              {" "}
-              / <a href={href(p.id)}>{p.name}</a>
-            </span>
-          ))}
-        </nav>
-        <div className="row wrap end">
-          {ready && !space.archived && (
-            <DriveUploads parent={parent} space={space.id} reload={list.reload} />
-          )}
-          {ready && !space.archived && (
-            <button type="button" className="link" onClick={() => create(true)}>
-              新建文件夹
-            </button>
-          )}
-          <Switch name="网盘视图" items={layouts} active={layout} select={select} />
-        </div>
+    <>
+      <div className="tools layouts">
+        <Switch
+          name="网盘视图"
+          items={layouts}
+          icons={layoutIcons}
+          active={layout}
+          select={select}
+        />
       </div>
-      {!list.data && !list.error && <Loading />}
-      <ErrorText message={list.error} retry={list.reload} />
-      <div className={layout === "grid" ? "drive-grid" : "drive-list"}>
-        {list.data?.items.map((item) => {
-          const file = files.find((f) => f.id === item.handle);
-          return (
-            <div key={item.id} className="drive-item">
-              {file ? (
-                <button
-                  type="button"
-                  ref={item.id === target ? linked : undefined}
-                  className="drive-name"
-                  aria-label={`预览${item.name}`}
-                  onClick={() => view(file.id)}
-                >
-                  {layout === "grid" && (
-                    <span className="tile">
-                      <Thumb asset={file} fallback={<Glyph folder={false} />} />
+      <section className="drive">
+        <div className="location">
+          <nav className="crumbs row wrap" aria-label="当前位置">
+            <a href={href()}>网盘首页</a>
+            {list.data?.path.map((p) => (
+              <span key={p.id}>
+                {" "}
+                / <a href={href(p.id)}>{p.name}</a>
+              </span>
+            ))}
+          </nav>
+          {ready && !space.archived && (
+            <>
+              <button type="button" className="create-folder" onClick={() => create(true)}>
+                新建文件夹
+              </button>
+              <DriveUploads parent={parent} space={space.id} reload={list.reload} />
+            </>
+          )}
+        </div>
+        {!list.data && !list.error && <Loading />}
+        <ErrorText message={list.error} retry={list.reload} />
+        <div className={layout === "grid" ? "drive-grid" : "drive-list"}>
+          {list.data?.items.map((item) => {
+            const file = item.handle ? byHandle.get(item.handle) : undefined;
+            return (
+              <div key={item.id} className={`drive-item drive-${item.kind}`}>
+                {file ? (
+                  <button
+                    type="button"
+                    ref={item.id === target ? linked : undefined}
+                    className={layout === "list" ? "drive-name row-hit" : "drive-name"}
+                    aria-label={`预览${item.name}`}
+                    onClick={() => view(file.id)}
+                  >
+                    {layout === "grid" && (
+                      <span className="tile">
+                        <Thumb asset={file} fallback={<Glyph folder={false} />} />
+                      </span>
+                    )}
+                    <span className="row">
+                      {layout === "list" && <Glyph folder={false} />}
+                      {file.name}
                     </span>
-                  )}
-                  <span className="row">
-                    <Glyph folder={false} />
-                    {file.name}
-                  </span>
-                </button>
-              ) : (
-                <a className="drive-name" href={href(item.id)}>
-                  {layout === "grid" && (
-                    <span className="tile">
+                  </button>
+                ) : (
+                  <a
+                    className={layout === "list" ? "drive-name row-hit" : "drive-name"}
+                    href={href(item.id)}
+                  >
+                    <span className="row">
                       <Glyph folder={item.kind === "folder"} />
+                      {item.name}
                     </span>
-                  )}
-                  <span className="row">
-                    <Glyph folder={item.kind === "folder"} />
-                    {item.name}
-                  </span>
-                </a>
-              )}
-              <div className="row drive-actions">
-                <NewPost space={space} item={item} me={me} />
-                {file && <Copy asset={file} current={space} />}
-                {!space.archived && (
+                  </a>
+                )}
+                {file && layout === "list" && (
+                  <small className="time">{fileSize(file.bytes)}</small>
+                )}
+                {(!space.archived || file) && (
                   <Tools
+                    key={String(space.archived)}
                     item={item}
+                    file={file}
+                    space={space}
+                    me={me}
+                    share={() => share(item)}
                     reload={list.reload}
-                    steward={space.steward}
-                    canRemove={space.steward || item.creator === me}
                   />
                 )}
               </div>
-            </div>
-          );
-        })}
-      </div>
-      {chosen && (
-        <Viewer
-          files={files.filter((f) =>
-            chosen.mime.startsWith("image/") ? f.mime.startsWith("image/") : f.id === selected,
-          )}
-          selected={selected}
-          move={(file) => view(file.id)}
-          close={() => view("")}
-        />
-      )}
-      {!list.data?.items.length && list.data && (
-        <p className="empty">
-          {space.archived ? "这里没有文件。" : "这里还没有文件，可以新建文件夹。"}
-        </p>
-      )}
-      {add && (
-        <Name
-          parent={parent}
-          space={space.id}
-          close={() => create(false)}
-          done={() => {
-            create(false);
-            list.reload();
-          }}
-        />
-      )}
-    </section>
+            );
+          })}
+        </div>
+        {shared && (
+          <NewPostDialog space={space} me={me} item={shared} close={() => share(undefined)} />
+        )}
+        {chosen && (
+          <Viewer
+            files={files.filter((f) =>
+              chosen.mime.startsWith("image/") ? f.mime.startsWith("image/") : f.id === selected,
+            )}
+            selected={selected}
+            move={(file) => view(file.id)}
+            close={() => view("")}
+          />
+        )}
+        {!list.data?.items.length && list.data && (
+          <p className="empty">
+            {space.archived ? "这里没有文件。" : "这里还没有文件，可以新建文件夹。"}
+          </p>
+        )}
+        {add && (
+          <Name
+            parent={parent}
+            space={space.id}
+            close={() => create(false)}
+            done={() => {
+              create(false);
+              list.reload();
+            }}
+          />
+        )}
+      </section>
+    </>
   );
 }

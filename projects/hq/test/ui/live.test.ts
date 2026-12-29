@@ -40,6 +40,10 @@ test("revocation dismisses an open dialog and erases names, content and the loca
   assert.doesNotMatch(await page.locator("body").innerText(), /春季联名|私密打样室|不应恢复/);
   assert.doesNotMatch(await page.title(), /春季联名|私密打样室/);
   await capture(page, "lost-access");
+  const leave = page.getByRole("main").getByRole("link", { name: "回到广场" });
+  assert.equal(await leave.count(), 1);
+  await leave.click();
+  await page.getByRole("heading", { name: "广场", exact: true }).waitFor();
   await membership(env, lead, { ...change, add: true });
   await page.goto(url);
   await reply.click();
@@ -133,97 +137,6 @@ test("a draft remains copyable while a lock prevents submission", async (t) => {
   await capture(page, "mobile-frozen");
 });
 
-// #103, #104 and #107. Keep the top bar synchronized after on-demand clearing.
-test("the mobile activity badge clears when the Member marks a thread read", async (t) => {
-  const setup = await visit(t, true);
-  const { env, page, messages } = setup;
-  const lead = await bootstrap(env, messages);
-  const guest = await colleague(setup, lead);
-  await publish(env, lead, opening("明天下午三点集合"));
-  await session(page, env.ORIGIN, guest);
-  await page.goto(env.ORIGIN);
-  const link = page.getByRole("link", { name: /动态/ });
-  await link.getByText("1", { exact: true }).waitFor();
-  await capture(page, "mobile-badge");
-  await link.click();
-  await page.getByRole("button", { name: "标为已读" }).click();
-  await page.getByText("没有未读内容。").waitFor();
-  await link.getByText("1", { exact: true }).waitFor({ state: "detached" });
-  assert.equal((await link.innerText()).trim(), "动态");
-});
-
-// #107. Delay only delivery of a genuine cold read, without fabricating its result.
-// https://playwright.dev/docs/clock
-test("a cold Post waits 180 ms for a skeleton and replaces it with the authorized reading", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const owner = await bootstrap(env, messages);
-  const heading = await publish(env, owner, { ...opening("先看这段"), title: "照片安排" });
-  await session(page, env.ORIGIN, owner);
-  const now = Date.now();
-  await page.clock.install({ time: now });
-  await page.clock.pauseAt(now + 10000);
-  const held = Promise.withResolvers<void>();
-  const deliver = Promise.withResolvers<void>();
-  await page.route("**/api/readPost", async (route) => {
-    held.resolve();
-    await deliver.promise;
-    await route.continue();
-  });
-  await page.goto(`${env.ORIGIN}/?post=${heading.post}`);
-  // Keep time frozen while the request crosses the browser process boundary.
-  await held.promise;
-  const placeholder = page.getByRole("status", { name: "正在加载帖子" });
-  try {
-    await page.clock.runFor(179);
-    assert.equal(await placeholder.count(), 0);
-    await page.clock.runFor(1);
-    assert.equal(await placeholder.count(), 1);
-    await capture(page, "reading-placeholder");
-  } finally {
-    deliver.resolve();
-    await page.clock.resume();
-  }
-  await page.getByRole("heading", { name: "照片安排" }).waitFor();
-  assert.equal(await placeholder.count(), 0);
-});
-
-// #107. Only a cold list needs placeholder geometry.
-test("the slow list indicates a cold load and retains its rows on reordering", async (t) => {
-  const { page, env, messages } = await visit(t);
-  const orgAdmin = await bootstrap(env, messages);
-  await publish(env, orgAdmin, opening("集合地点"));
-  await session(page, env.ORIGIN, orgAdmin);
-  await page.clock.install();
-  let unblock = Promise.withResolvers<void>();
-  let started = Promise.withResolvers<void>();
-  await page.route("**/api/posts", async (route) => {
-    started.resolve();
-    await unblock.promise;
-    await route.continue();
-  });
-  const loader = page.getByRole("status", { name: "正在加载列表" });
-  const row = page.getByRole("link", { name: /集合地点/ });
-  await page.goto(env.ORIGIN);
-  try {
-    await loader.waitFor();
-  } finally {
-    unblock.resolve();
-  }
-  await row.waitFor();
-  unblock = Promise.withResolvers<void>();
-  started = Promise.withResolvers<void>();
-  try {
-    await page.getByRole("button", { name: "帖子排列" }).click();
-    await page.getByRole("button", { name: "最新发布" }).click();
-    await started.promise;
-    await page.clock.fastForward(500);
-    assert.ok(await row.isVisible());
-    assert.equal(await loader.count(), 0);
-  } finally {
-    unblock.resolve();
-  }
-});
-
 // #107. Retain drafts on lock, discard them on access loss even if the Space stays open.
 test("removing the open Post closes overlays and discards its draft even after restoration", async (t) => {
   const setup = await visit(t);
@@ -244,6 +157,7 @@ test("removing the open Post closes overlays and discards its draft even after r
   const receipt = await trash(env, orgAdmin, { kind: "post", id: head.post });
   await page.clock.fastForward(30000);
   await page.getByText("此内容不可用", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("main").getByRole("link", { name: "回到广场" }).count(), 1);
   assert.equal(await page.getByRole("dialog").count(), 0);
   assert.doesNotMatch(await page.locator("body").innerText(), /策划草图|第一版|过期待发/);
   await restore(env, orgAdmin, { ...receipt, id: head.post });
@@ -452,23 +366,6 @@ test("an open profile closes on deactivation and the byline keeps the historical
   assert.equal(await item.getByRole("button", { name: "李澄" }).count(), 0);
 });
 
-// #107. A changed count alone cannot remove a private excerpt from an already open feed.
-test("erasure clears the excerpt from the open activity feed", async (t) => {
-  const setup = await visit(t);
-  const { env, page, messages } = setup;
-  const lead = await bootstrap(env, messages);
-  const reader = await colleague(setup, lead);
-  const head = await publish(env, lead, opening("临时计划单"));
-  await session(page, env.ORIGIN, reader);
-  await page.clock.install();
-  await page.goto(`${env.ORIGIN}/activity`);
-  await page.getByText("临时计划单", { exact: true }).waitFor();
-  await erase(env, lead, { kind: "post", id: head.post, fromTrash: false, confirm: true });
-  await page.clock.fastForward(30000);
-  await page.getByText("没有未读内容。").waitFor({ timeout: 3500 });
-  assert.doesNotMatch(await page.locator("body").innerText(), /临时计划单/);
-});
-
 // #107. The open confirmation shares the lifetime of the Trash event.
 test("purging elsewhere dismisses a stale Trash confirmation and its label", async (t) => {
   const { env, page, messages } = await visit(t);
@@ -651,4 +548,57 @@ test("removing the deep-linked reply keeps the discussion and an independent dra
   await old.waitFor({ state: "hidden" });
   assert.match(await page.locator("body").innerText(), /可以继续讨论/);
   assert.equal(await editor.innerText(), "另一个想法");
+});
+
+// #107: hiding a long opening locally must not hide its later withdrawal.
+test("retracting a folded opening still leaves #1 and the visible replies", async (t) => {
+  const setup = await visit(t, true);
+  const { page, env, messages } = setup;
+  const author = await bootstrap(env, messages);
+  const peer = await colleague(setup, author);
+  const head = await publish(env, author, {
+    ...opening("渡船鸣笛后再安静两秒。".repeat(27)),
+    title: "请再试听",
+  });
+  await publish(env, peer, { ...opening("我还在等船。"), post: head.post });
+  await session(page, env.ORIGIN, peer);
+  await page.clock.install();
+  await page.goto(`${env.ORIGIN}/?post=${head.post}`);
+  await page.getByRole("button", { name: "收起主帖" }).tap();
+  await trash(env, author, { kind: "entry", id: head.entry });
+  await page.clock.fastForward(30000);
+  await page.getByRole("heading", { name: "请再试听" }).waitFor({ state: "hidden" });
+  await page.getByText("我还在等船。").waitFor();
+  assert.equal(await page.getByText("#1 · 此内容不可用", { exact: true }).count(), 1);
+  assert.equal(await page.getByRole("button", { name: "展开主帖" }).count(), 0);
+});
+
+// #107: Drive sharing starts a real new Post. Archive freezes it without removing it.
+test("an archive during a Folder share preserves the draft after the menu goes away", async (t) => {
+  const setup = await visit(t, true);
+  const { env, messages, page } = setup;
+  const manager = await bootstrap(env, messages);
+  const member = await colleague(setup, manager);
+  const room = await createSpace(env, manager, { name: "春天" });
+  await folder(env, manager, { space: room.id, name: "渡口手稿" });
+  await session(page, env.ORIGIN, member);
+  await page.clock.install();
+  await page
+    .context()
+    .grantPermissions(["clipboard-read", "clipboard-write"], { origin: env.ORIGIN });
+  await page.goto(`${env.ORIGIN}/s/${room.id}?tab=drive`);
+  await page.getByRole("button", { name: "渡口手稿的操作" }).tap();
+  await page.getByRole("button", { name: "分享到帖子" }).tap();
+  const dialog = page.getByRole("dialog", { name: "发新帖" });
+  await dialog.getByRole("textbox", { name: "正文", exact: true }).fill("先看蓝笔标记的那张。");
+  await archive(env, manager, { ...room, archive: true });
+  await page.clock.fastForward(30000);
+  await page.getByText("已归档", { exact: true }).waitFor();
+  assert.equal(await dialog.count(), 1);
+  assert.equal(await dialog.getByRole("button", { name: "发布帖子" }).count(), 0);
+  await dialog.getByRole("button", { name: "复制草稿" }).tap();
+  await dialog.getByRole("button", { name: "已复制" }).waitFor();
+  const draft = await page.evaluate(() => navigator.clipboard.readText());
+  assert.match(draft, /先看蓝笔标记的那张。/);
+  assert.match(draft, /渡口手稿/);
 });

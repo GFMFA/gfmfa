@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import worker from "../src/index.ts";
 import { invite } from "../src/invitations.ts";
-import { bootstrap, codeFor, site } from "./site.ts";
+import { app, google, upload } from "./provider.ts";
+import { bootstrap, codeFor, colleague, site } from "./site.ts";
 
 // #107 and #92: link previews are anonymous, neutral and repeatable.
 // https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Methods/HEAD
@@ -86,4 +87,27 @@ test("home-screen metadata uses the configured identity only on normal pages", a
   assert.doesNotMatch(neutral, /样例/);
   assert.equal(neutral.includes(icon), false);
   assert.match(neutral, /<title>受邀加入 HQ<\/title>/);
+});
+
+// #107: a private destination stays hidden even if the caller guesses a conflicting name.
+test("only a permitted upload receives a suggested name alongside the conflict message", async (t) => {
+  const kit = await site();
+  google(t);
+  const admin = await bootstrap(kit.env, kit.messages);
+  const owner = app(kit.env, await colleague(kit, admin));
+  const room = await owner.post("createSpace", { name: "校对", private: true });
+  const { id: space } = await room.json<{ id: string }>();
+  const name = "南岸“首班”\u2028记录.txt";
+  assert.ok((await owner.post("folder", { space, name })).ok);
+  const file = upload(name, new Uint8Array([1]), space);
+  const hidden = await app(kit.env, admin).post("begin", file);
+  assert.equal(hidden.status, 404);
+  assert.deepEqual(await hidden.json(), { error: "此内容不可用" });
+
+  const conflict = await owner.post("begin", file);
+  assert.equal(conflict.status, 409);
+  assert.deepEqual(await conflict.json(), {
+    error: "已有同名文件或文件夹，可改为“南岸“首班”\u2028记录（2）.txt”。",
+    suggestedName: "南岸“首班”\u2028记录（2）.txt",
+  });
 });

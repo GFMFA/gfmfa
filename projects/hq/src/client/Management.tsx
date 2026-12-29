@@ -1,16 +1,35 @@
-import { useState } from "react";
+import { useEffectEvent, useLayoutEffect, useState } from "react";
 import type { Calls } from "../http.ts";
 import { call, useLoad, useTask } from "./api.ts";
 import { Confirm, Dialog, ErrorText, Loading } from "./Controls.tsx";
 import Conversion from "./Conversion.tsx";
 import { fileSize } from "./file-size.ts";
-import { type Person, Picker } from "./Picker.tsx";
+import { memberLabel, type Person, Picker } from "./Picker.tsx";
+import { Identity } from "./Profiles.tsx";
 import type { Summary } from "./scope.ts";
+import { useReturnScroll } from "./session.ts";
 import Trash from "./Trash.tsx";
+import "./governance.css";
 
 type Overview = Calls["overview"]["output"];
 type Props = { space: Summary; me: string; update: (space: Summary) => void };
-type Decision = { title: string; confirm: string; detail: string; apply: () => Promise<unknown> };
+type Decision = {
+  title: string;
+  confirm: string;
+  person: Person;
+  detail: string;
+  apply: () => Promise<unknown>;
+};
+
+function soleManager(room: Overview) {
+  return room.private && room.steward && room.managers.length === 1;
+}
+
+function handover(room: Overview) {
+  return room.archived
+    ? "如需交接，请先取消归档，再添加成员并将对方设为空间负责人。"
+    : "如需交接，请先添加成员，再将对方设为空间负责人。";
+}
 
 function Participants({
   room,
@@ -31,21 +50,21 @@ function Participants({
     setPick(undefined);
     const member = person.id;
     const self = me === member;
-    const name = person.realName;
     const effect = {
-      add: ["添加成员", "确认添加", "将可阅读此空间的全部历史内容。"],
-      appoint: ["设为空间负责人", "确认设置", "将可管理此空间的内容、成员和归档。"],
-      remove: ["移出空间", "确认移出", "将立即失去此空间的访问权限。"],
+      add: ["添加成员", "确认添加", `添加后，此成员可立即查看“${room.name}”的全部历史内容。`],
+      appoint: ["设为空间负责人", "确认设置", `此成员将能管理“${room.name}”的内容、成员和归档。`],
+      remove: ["移出空间", "确认移出", `此成员将立即失去“${room.name}”的访问权限。`],
       dismiss: [
         self ? "辞去空间负责人" : "取消空间负责人",
         self ? "确认辞去" : "确认取消",
-        "将失去此空间的管理权限，仍可阅读。",
+        `${self ? "你" : "此成员"}将失去“${room.name}”的管理权限，仍可阅读。`,
       ],
     }[operation];
     choose({
       title: effect[0],
       confirm: effect[1],
-      detail: name + effect[2],
+      person,
+      detail: effect[2],
       apply: () =>
         operation === "add" || operation === "remove"
           ? call("membership", { id, member, add: operation === "add" })
@@ -54,9 +73,12 @@ function Participants({
   }
   const available = people.filter((p) => !visible.includes(p.id));
   return (
-    <section>
+    <section className="participants">
       <div className="row wrap">
-        <h3>{room.private ? "空间成员" : "空间负责人"}</h3>
+        <h3>
+          {room.private ? "空间成员" : "空间负责人"}{" "}
+          {!!visible.length && <small>{visible.length} 人</small>}
+        </h3>
         {room.steward && (!room.private || !room.archived) && (
           <button
             type="button"
@@ -68,25 +90,33 @@ function Participants({
         )}
       </div>
       {!visible.length && <p className="muted">由组织管理员管理。</p>}
+      {soleManager(room) && (
+        <p className="handover">
+          {room.members.length === 1
+            ? `空间里只有你一人。${handover(room)}`
+            : "你是唯一的空间负责人。辞去职责或退出前，请先将另一位成员设为空间负责人。"}
+        </p>
+      )}
       {people
         .filter((p) => visible.includes(p.id))
         .map((person) => {
           const manager = room.managers.includes(person.id);
           const self = person.id === me;
           return (
-            <div className="list-row row wrap" key={person.id}>
-              <strong>{person.realName}</strong>
-              {person.displayName && <span>{person.displayName}</span>}
-              {manager && <small>空间负责人</small>}
-              {room.steward && (
-                <div className="end row wrap">
+            <div className="list-row participant" key={person.id}>
+              <Identity person={person}>
+                {manager && room.private && <small>空间负责人</small>}
+                {self && <small>你</small>}
+              </Identity>
+              {room.steward && !(self && soleManager(room)) && (
+                <div className="row wrap participant-actions">
                   {manager ? (
                     <button type="button" onClick={() => change(person, "dismiss")}>
                       {self ? "辞去空间负责人" : "取消空间负责人"}
                     </button>
                   ) : (
                     <button
-                      aria-label={`设${person.realName}为空间负责人`}
+                      aria-label={`设${memberLabel(person)}为空间负责人`}
                       type="button"
                       onClick={() => change(person, "appoint")}
                     >
@@ -94,7 +124,11 @@ function Participants({
                     </button>
                   )}
                   {room.private && !self && (
-                    <button type="button" onClick={() => change(person, "remove")}>
+                    <button
+                      type="button"
+                      aria-label={`将${memberLabel(person)}移出空间`}
+                      onClick={() => change(person, "remove")}
+                    >
                       移出空间
                     </button>
                   )}
@@ -120,6 +154,9 @@ function Participants({
             reload();
           }}
         >
+          <div className="decision-subject">
+            <Identity person={choice.person} />
+          </div>
           <p>{choice.detail}</p>
         </Confirm>
       )}
@@ -133,8 +170,9 @@ function Lifecycle({ room, reload }: { room: Overview; reload: () => void }) {
   const task = useTask();
   const id = room.id;
   const archive = room.archived ? "取消归档" : "归档空间";
+  const canLeave = room.private && (!soleManager(room) || room.members.length === 1);
   return (
-    <section className="block row wrap">
+    <section className="block row wrap space-actions">
       {room.steward && !room.commons && (
         <>
           {!room.private && !room.archived && (
@@ -142,25 +180,25 @@ function Lifecycle({ room, reload }: { room: Overview; reload: () => void }) {
               改为私密空间
             </button>
           )}
-          {dialog === "改为私密空间" && <Conversion id={id} close={close} />}
-          <button type="button" className="cap" onClick={() => setDialog(archive)}>
+          {dialog === "改为私密空间" && <Conversion id={id} name={room.name} close={close} />}
+          <button type="button" onClick={() => setDialog(archive)}>
             {archive}
           </button>
           {room.archived && (
-            <button type="button" onClick={() => setDialog("永久删除空间")}>
+            <button type="button" className="destructive" onClick={() => setDialog("永久删除空间")}>
               永久删除空间
             </button>
           )}
         </>
       )}
-      {room.private && (
-        <button type="button" className="end" onClick={() => setDialog("退出空间")}>
+      {canLeave && (
+        <button type="button" className="end destructive" onClick={() => setDialog("退出空间")}>
           退出空间
         </button>
       )}
       {dialog === "归档空间" && (
         <Confirm
-          title={`归档空间 · ${room.name}`}
+          title="归档空间"
           confirm="确认归档"
           close={close}
           accept={async () => {
@@ -168,7 +206,8 @@ function Lifecycle({ room, reload }: { room: Overview; reload: () => void }) {
             reload();
           }}
         >
-          <p>归档后可以阅读和下载。要修改内容或添加成员，请先取消归档。</p>
+          <strong className="decision-subject">{room.name}</strong>
+          <p>归档后仍可阅读和下载。要修改内容或添加成员，请先取消归档。</p>
         </Confirm>
       )}
       {dialog === "取消归档" && (
@@ -185,6 +224,7 @@ function Lifecycle({ room, reload }: { room: Overview; reload: () => void }) {
               });
             }}
           >
+            {room.private && <strong className="decision-subject">{room.name}</strong>}
             {!room.private && (
               <label>
                 空间名称
@@ -205,7 +245,8 @@ function Lifecycle({ room, reload }: { room: Overview; reload: () => void }) {
       )}
       {dialog === "永久删除空间" && (
         <Confirm
-          title={`永久删除空间 · ${room.name}`}
+          destructive
+          title="永久删除空间"
           confirm="确认永久删除"
           close={close}
           accept={async () => {
@@ -213,14 +254,15 @@ function Lifecycle({ room, reload }: { room: Overview; reload: () => void }) {
             location.replace("/spaces");
           }}
         >
-          <p className="error">
-            此空间的帖子、网盘和回收站将全部永久删除，无法恢复。其他空间的副本会保留。
-          </p>
+          <strong className="decision-subject">{room.name}</strong>
+          <p>此空间的帖子、网盘和回收站将全部永久删除，无法恢复。</p>
+          <p>其他空间的独立副本会保留。</p>
         </Confirm>
       )}
-      {dialog === "退出空间" && (
+      {canLeave && dialog === "退出空间" && (
         <Confirm
-          title={`退出空间 · ${room.name}`}
+          destructive={room.members.length === 1}
+          title="退出空间"
           confirm="确认退出"
           close={close}
           accept={async () => {
@@ -228,8 +270,14 @@ function Lifecycle({ room, reload }: { room: Overview; reload: () => void }) {
             location.replace("/");
           }}
         >
+          <strong className="decision-subject">{room.name}</strong>
           {room.members.length === 1 ? (
-            <p className="error">你是最后一位成员。退出后空间将永久无法访问，无法重新加入。</p>
+            <>
+              <p className="error">
+                你是最后一位成员。退出后，此空间将永久无法访问，任何人都不能再加入。
+              </p>
+              <p>{handover(room)}</p>
+            </>
           ) : (
             <p>退出后将无法访问此空间。再次加入需要空间负责人重新添加你。</p>
           )}
@@ -249,19 +297,25 @@ function OverviewPanel({ space, me, update }: Props) {
   const directory = useLoad("directory", {});
   const task = useTask();
   const [editing, edit] = useState<Overview>();
-  const [current, setCurrent] = useState<Overview>();
-  const room = current ?? detail.data;
+  const room = detail.data;
+  useReturnScroll(!!room && !!directory.data);
+  const reflect = useEffectEvent((latest: Overview) => {
+    if (
+      latest.name !== space.name ||
+      latest.archived !== space.archived ||
+      latest.steward !== space.steward
+    )
+      update({ ...latest, following: space.following });
+  });
+  useLayoutEffect(() => {
+    if (room) reflect(room);
+  }, [room]);
   if (!room)
     return detail.error ? <ErrorText message={detail.error} retry={detail.reload} /> : <Loading />;
   const id = room.id;
-  const reload = () =>
-    task.run(async () => {
-      const result = await call("overview", { id });
-      setCurrent(result);
-      update(result);
-    });
+  const reload = detail.reload;
   return (
-    <div className="stack">
+    <div className="stack space-management">
       <div className="row">
         <h3>空间概况</h3>
         {room.steward && !room.archived && !editing && (
@@ -270,7 +324,6 @@ function OverviewPanel({ space, me, update }: Props) {
           </button>
         )}
       </div>
-      {room.bytes !== undefined && <p className="muted">已用空间　{fileSize(room.bytes)}</p>}
       {editing ? (
         <form
           className="stack short"
@@ -284,9 +337,7 @@ function OverviewPanel({ space, me, update }: Props) {
                 name: String(form.get("name")),
                 description: String(form.get("description")),
               });
-              const result = await call("overview", { id });
-              setCurrent(result);
-              update(result);
+              reload();
               edit(undefined);
             });
           }}
@@ -315,15 +366,33 @@ function OverviewPanel({ space, me, update }: Props) {
           </div>
         </form>
       ) : (
-        room.description && <p>{room.description}</p>
+        <p className="space-description">
+          {room.description ||
+            (room.private
+              ? "加入空间的成员可以查看全部历史内容。"
+              : room.commons
+                ? "每位成员都会自动加入广场。"
+                : "组织中的所有成员都能查看这个空间。")}
+        </p>
       )}
       <ErrorText message={task.error} retry={reload} />
+      <div className="row space-storage">
+        {room.bytes !== undefined && (
+          <p className="muted">
+            已用空间　<span className="time">{fileSize(room.bytes)}</span>
+          </p>
+        )}
+        <a className="end" href="?tab=manage&trash=1">
+          回收站
+        </a>
+      </div>
       <ErrorText message={directory.error} retry={directory.reload} />
       {directory.data && (
         <Participants room={room} people={directory.data} me={me} reload={reload} />
       )}
-      <a href="?tab=manage&trash=1">回收站</a>
-      <Lifecycle room={room} reload={reload} />
+      {(room.private || (room.steward && !room.commons)) && (
+        <Lifecycle room={room} reload={reload} />
+      )}
     </div>
   );
 }

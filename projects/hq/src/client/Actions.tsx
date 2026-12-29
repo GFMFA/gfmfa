@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { Calls } from "../http.ts";
 import type { Entry } from "../records.ts";
 import { call, useTask } from "./api.ts";
-import { Confirm, ErrorText, Popover } from "./Controls.tsx";
+import { Confirm, ErrorText, MoreIcon, Popover } from "./Controls.tsx";
 import type { Summary } from "./scope.ts";
 
 interface Props {
@@ -56,10 +56,11 @@ function Menu({ entry, space, edit, reload, govern, actions }: Props & { actions
     choose(undefined);
     setReason("");
   }
-  function option(name: string, apply: () => void) {
+  function option(name: string, apply: () => void, danger = false) {
     return (
       <button
         type="button"
+        className={danger ? "warn" : undefined}
         onClick={(event) => {
           event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
           apply();
@@ -73,8 +74,16 @@ function Menu({ entry, space, edit, reload, govern, actions }: Props & { actions
     <>
       <Popover
         label={govern ? "帖子操作" : opening ? "主帖操作" : "回复操作"}
-        caption="···"
-        className="more"
+        caption={
+          govern ? (
+            <>
+              <span>帖子</span>操作
+            </>
+          ) : (
+            <MoreIcon />
+          )
+        }
+        className={govern ? "more whole" : "more"}
       >
         {govern && option(post.pinned ? "取消置顶" : "置顶", pin)}
         {govern && option(change, () => choose("lock"))}
@@ -82,7 +91,7 @@ function Menu({ entry, space, edit, reload, govern, actions }: Props & { actions
         {(govern || owns) &&
           (!post.locked || space.steward) &&
           option(remove, () => choose("trash"))}
-        {(govern || owns) && option("立即永久删除", () => choose("erase"))}
+        {(govern || owns) && option("立即永久删除", () => choose("erase"), true)}
       </Popover>
       <ErrorText message={task.error} retry={pin} />
       {action === "lock" ? (
@@ -95,6 +104,9 @@ function Menu({ entry, space, edit, reload, govern, actions }: Props & { actions
             reload();
           }}
         >
+          <strong className="decision-subject">
+            {entry.title || entry.summary || (entry.unavailable ? "主帖内容不可用" : "当前帖子")}
+          </strong>
           <p>
             {post.locked
               ? "解锁后成员可以继续回复和编辑。"
@@ -132,6 +144,7 @@ function Remove({
   const { author, whole, target, opening, label, remove } = actions;
   return (
     <Confirm
+      destructive={permanent}
       title={permanent ? "立即永久删除" : remove}
       confirm={permanent ? "确认永久删除" : remove === "撤回主帖内容" ? "确认撤回" : "确认移入"}
       close={close}
@@ -142,12 +155,12 @@ function Remove({
         else reload();
       }}
     >
-      <strong>
+      <strong className="decision-subject">
         {label}
         {(entry.title || entry.summary) && ` · ${entry.title || entry.summary}`}
       </strong>
       {permanent ? (
-        <p className="error">
+        <p>
           {whole ? "帖子和全部回复（包括回收站中的回复）" : "此内容"}
           及其历史版本将永久删除，无法恢复。独立副本会保留。
         </p>

@@ -21,20 +21,25 @@ export function Token({ item }: { item: Extract<Inline, { kind: "citation" | "me
       "此内容不可用"
     );
   }
-  const entry = reading.targets[item.entry];
-  if (!entry) return "此内容不可用";
+  return <EntryPreview id={item.entry} />;
+}
+
+export function EntryPreview({ id, reply = false }: { id: string; reply?: boolean }) {
+  const reading = useContext(ReadContext);
+  const entry = reading?.targets[id];
+  if (!reading || !entry) return reply ? "回复 此内容不可用" : "此内容不可用";
   return (
     <Popover
-      label={`帖内引用 #${entry.seq}`}
+      label={`${reply ? "查看回复对象" : "帖内引用"} #${entry.seq}`}
       preview
-      className="semantic"
-      caption={`#${entry.seq}`}
+      className={reply ? "link reply-target" : "semantic"}
+      caption={`${reply ? "回复 " : ""}#${entry.seq}`}
     >
       <span className="preview">
         <small>
           {reading.bylines[entry.author].name} · #{entry.seq}
         </small>
-        {entry.summary}
+        <span>{entry.summary}</span>
         <button
           type="button"
           className="link"

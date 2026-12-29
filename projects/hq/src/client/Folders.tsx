@@ -9,9 +9,11 @@ export function Glyph({ folder }: { folder: boolean }) {
       height="15"
       fill="none"
       stroke="currentColor"
+      strokeWidth="1.2"
+      strokeLinejoin="round"
       aria-hidden="true"
     >
-      <path d={folder ? "M2 4h5l1.5 1.5H14V13H2z" : "M4 1.5h5l3.5 4v9H4zM9 2v4h4"} />
+      <path d={folder ? "M1.5 3h5L8 4.75h6.5V13h-13z" : "M4 1.5h5l3.5 4v9H4zM9 2v4h4"} />
     </svg>
   );
 }
@@ -21,13 +23,25 @@ export function Folders({
   parent,
   open,
   omit,
+  collapsed,
 }: {
   space: string;
   parent?: string;
   open: (id?: string) => void;
   omit?: string;
+  collapsed?: boolean;
 }) {
   const list = useLoad("drive", { space, parent });
+  if (collapsed) {
+    if (list.error) return <ErrorText message={list.error} retry={list.reload} />;
+    return (
+      <small>
+        {list.data
+          ? ["网盘首页", ...list.data.path.map((folder) => folder.name)].join(" / ")
+          : "正在读取位置…"}
+      </small>
+    );
+  }
   return (
     <div>
       <div className="row wrap">

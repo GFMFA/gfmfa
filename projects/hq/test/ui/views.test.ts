@@ -131,6 +131,7 @@ test("sharing preselects a Drive object and another readable Space can supply a 
   await folder(env, member, { space: "commons", name: "公开展签" });
   await session(page, env.ORIGIN, member);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
+  await page.getByRole("button", { name: "公开展签的操作" }).click();
   await page.getByRole("button", { name: "分享到帖子" }).click();
   const dialog = page.getByRole("dialog", { name: "发新帖" });
   await dialog.getByText("公开展签", { exact: true }).waitFor();
@@ -477,4 +478,218 @@ test("a short filename leaves one reachable row of photo actions at 375 px", asy
     const control = await dialog.getByText(name, { exact: true }).boundingBox();
     assert.ok(control && control.height >= 44 && Math.abs(control.y - next.y) < 2, name);
   }
+});
+
+// #107: a single photo is publishable. The list identifies it without opening the thread.
+test("one untitled picture has a recognizable preview in the Space and my Posts", async (t) => {
+  const { env, page, messages } = await visit(t, true);
+  const me = await bootstrap(env, messages);
+  google(t);
+  const client = app(env, me);
+  const request = { ...upload("渡口.png", png), kind: "attachment" };
+  await client.post("begin", request);
+  const result = await client.put(request.id, "bytes 0-67/68", png);
+  const { handle } = await result.json<{ handle: string }>();
+  await publish(env, me, {
+    ...opening(""),
+    blocks: [{ id: crypto.randomUUID(), schemaVersion: 1, type: "attachment", data: { handle } }],
+  });
+  await session(page, env.ORIGIN, me);
+  const link = page.getByRole("main").getByRole("link", { name: /渡口\.png/ });
+  for (const [path, context] of [
+    ["/", "李文"],
+    ["/me/posts", "广场"],
+  ]) {
+    await page.goto(env.ORIGIN + path);
+    await link.waitFor();
+    assert.match(await link.innerText(), new RegExp(context));
+    const image = link.locator("img");
+    await image.evaluate((el: HTMLImageElement) => el.decode());
+    assert.ok(await image.isVisible());
+  }
+  await link.tap();
+  const preview = page.getByRole("article").getByRole("button", { name: /预览渡口.png/ });
+  const area = await preview.boundingBox();
+  assert.ok(area && Math.abs(area.width - (375 - 16 * 2)) < 2, JSON.stringify(area));
+});
+
+// #104 and #107: a single photo in discussion is the content on a phone.
+test("a solo discussion photo returns to its own reply", async (t) => {
+  const { page, env, messages } = await visit(t, true);
+  const me = await bootstrap(env, messages);
+  google(t);
+  const { post } = await publish(env, me, opening("船坞"));
+  const client = app(env, me);
+  const uploadPhoto = { ...upload("渡船.png", png), kind: "attachment", post };
+  await client.post("begin", uploadPhoto);
+  const result = await client.put(uploadPhoto.id, "bytes 0-67/68", png);
+  const { handle } = await result.json<{ handle: string }>();
+  await publish(env, me, {
+    ...opening(""),
+    post,
+    blocks: [{ type: "attachment", schemaVersion: 1, id: crypto.randomUUID(), data: { handle } }],
+  });
+  await session(page, env.ORIGIN, me);
+  await page.goto(`${env.ORIGIN}/?post=${post}`);
+  const picture = page.getByRole("button", { name: "预览渡船.png" });
+  await picture.tap();
+  const back = page.getByRole("button", { name: "回到 #2 讨论" });
+  assert.equal(await back.count(), 1);
+  await back.tap();
+  await page.locator("article:focus").getByText("#2", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 0);
+});
+
+// #107: one address can identify a reply even when it contributes several photos.
+test("a Gallery link focuses the first photo of the identified reply", async (t) => {
+  const { page, env, messages } = await visit(t, true);
+  const me = await bootstrap(env, messages);
+  google(t);
+  const { post } = await publish(env, me, opening("选片顺序"));
+  const first = await stored(env, me, "早班.png", png);
+  const second = await stored(env, me, "末班.png", png);
+  const picture = (target: string) => ({
+    type: "reference",
+    id: crypto.randomUUID(),
+    schemaVersion: 1,
+    data: { kind: "file", target },
+  });
+  await publish(env, me, { ...opening(""), post, blocks: [picture(second.file)] });
+  const { entry } = await publish(env, me, {
+    ...opening(""),
+    post,
+    blocks: [picture(first.file), picture(second.file)],
+  });
+  await session(page, env.ORIGIN, me);
+  await page.goto(`${env.ORIGIN}/?post=${post}&view=gallery&target=${entry}`);
+  const expected = page
+    .getByRole("figure")
+    .filter({ has: page.getByRole("button", { name: "预览早班.png" }) });
+  await expected.waitFor();
+  await expected.and(page.locator(":focus-within")).waitFor({ timeout: 2200 });
+  await expected.getByRole("button", { name: "回到 #3" }).tap();
+  await page.getByRole("article").filter({ hasText: "#3" }).and(page.locator(":focus")).waitFor();
+});
+
+// #107: a short landscape viewer keeps all actions on screen without scrolling.
+test("a landscape viewer leaves the bottom of every photo action reachable", async (t) => {
+  const { page, env, messages } = await visit(t, true);
+  const me = await bootstrap(env, messages);
+  google(t);
+  const { post } = await publish(env, me, opening("船舱取景"));
+  const photos = [await stored(env, me, "门边.png", png), await stored(env, me, "窗边.png", png)];
+  await publish(env, me, {
+    ...opening(""),
+    post,
+    blocks: photos.map(({ file }) => ({
+      type: "reference",
+      id: crypto.randomUUID(),
+      schemaVersion: 1,
+      data: { kind: "file", target: file },
+    })),
+  });
+  await session(page, env.ORIGIN, me);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(`${env.ORIGIN}/?post=${post}&view=gallery`);
+  await page.getByRole("button", { name: "预览门边.png" }).tap();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("link", { name: "下载原件" }).waitFor();
+  await page.setViewportSize({ width: 600, height: 300 });
+  for (const action of ["下一张", "下载原件", "回到 #2 讨论", "关闭"]) {
+    const node = dialog.getByRole(action === "下载原件" ? "link" : "button", {
+      name: action,
+      exact: true,
+    });
+    assert.ok(
+      await node.evaluate((el) => {
+        const { x, width, bottom, height } = el.getBoundingClientRect();
+        return height >= 44 && el.contains(document.elementFromPoint(x + width / 2, bottom - 1));
+      }),
+      action,
+    );
+  }
+});
+
+// #107: the Table has one accessible row per visible reply, independently of layout.
+test("Table exposes the author, reply and return path on the same row", async (t) => {
+  const { page, env, messages } = await visit(t, true);
+  const writer = await bootstrap(env, messages);
+  const { post } = await publish(env, writer, opening("核对片尾"));
+  await publish(env, writer, { ...opening("配乐确认"), post });
+  await publish(env, writer, { ...opening("字幕再看一遍"), post });
+  await session(page, env.ORIGIN, writer);
+  await page.goto(`${env.ORIGIN}/?post=${post}&view=table`);
+  await page.getByText("字幕再看一遍", { exact: true }).waitFor();
+  const table = page.getByRole("table", { name: "本帖回复" });
+  const row = table.getByRole("row").filter({ hasText: "字幕再看一遍" });
+  assert.equal(await row.count(), 1);
+  assert.match(await row.innerText(), /李文/);
+  assert.doesNotMatch(await row.innerText(), /配乐确认/);
+  await row.getByRole("button", { name: "回到 #3", exact: true }).tap();
+  await page
+    .getByRole("article")
+    .filter({ hasText: "字幕再看一遍" })
+    .and(page.locator(":focus"))
+    .waitFor();
+});
+
+// #107: the author paired each image explicitly. Link order and equal hosts aren't pairings.
+test("each photo keeps its explicit source in Table even for two links to the same host", async (t) => {
+  const { page, env, messages } = await visit(t, true);
+  const me = await bootstrap(env, messages);
+  google(t);
+  const { post } = await publish(env, me, opening("再看一组"));
+  const client = app(env, me);
+  const link = (part: string) => ({
+    kind: "web",
+    id: crypto.randomUUID(),
+    label: "example.org",
+    url: `https://example.org/${part}`,
+  });
+  const early = link("early"),
+    late = link("late"),
+    extra = link("notes");
+  async function picture(name: string, source: string) {
+    const request = { ...upload(name, png), kind: "attachment", post };
+    await client.post("begin", request);
+    const response = await client.put(request.id, `bytes 0-${png.length - 1}/${png.length}`, png);
+    const { handle } = await response.json<{ handle: string }>();
+    return {
+      id: crypto.randomUUID(),
+      type: "attachment",
+      schemaVersion: 1,
+      data: { handle, source },
+    };
+  }
+  await publish(env, me, {
+    ...opening(""),
+    post,
+    blocks: [
+      await picture("晨.png", early.id),
+      await picture("暮.png", late.id),
+      { ...prose(""), data: [{ kind: "paragraph", content: [late, extra, early] }] },
+    ],
+  });
+  await session(page, env.ORIGIN, me);
+  await page.goto(`${env.ORIGIN}/?post=${post}&view=table`);
+  const row = page.getByRole("row").filter({ hasText: "回到 #2" });
+  await row.getByRole("button", { name: "预览晨.png" }).waitFor();
+  for (const [name, url] of [
+    ["晨.png", early.url],
+    ["暮.png", late.url],
+  ]) {
+    const figure = row
+      .getByRole("figure")
+      .filter({ has: page.getByRole("button", { name: `预览${name}` }) });
+    assert.equal(await figure.count(), 1);
+    assert.equal(await figure.getByRole("link").getAttribute("href"), url);
+    const source = row.getByRole("link", { name: `example.org，${name} 的来源`, exact: true });
+    assert.equal(await source.count(), 1);
+    assert.equal(await source.getAttribute("href"), url);
+    assert.equal(await source.innerText(), "example.org");
+  }
+  const links = await row
+    .getByRole("link")
+    .evaluateAll((els) => els.map((el) => el.getAttribute("href")));
+  assert.deepEqual(links.sort(), [early.url, late.url, extra.url].sort());
 });

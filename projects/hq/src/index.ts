@@ -18,16 +18,21 @@ function cookie(request: Request) {
 
 export interface Start {
   name: string;
+  mark?: string;
   invitation?: { id: string; state: "valid" | "expired" | "revoked" | "exhausted" | "unavailable" };
   home?: Awaited<ReturnType<typeof home>>;
 }
 
 async function page(request: Request, env: Env, id?: string) {
   const token = cookie(request);
-  const start: Start = { name: id ? "HQ" : [env.ORG_SHORT_NAME, "HQ"].filter(Boolean).join(" ") };
+  const start: Start = id
+    ? { name: "HQ" }
+    : { name: [env.ORG_SHORT_NAME, "HQ"].filter(Boolean).join(" "), mark };
   if (token) {
     try {
-      start.home = await home(env, token);
+      start.home = await home(env, token, {
+        descriptions: new URL(request.url).pathname === "/spaces",
+      });
     } catch (error) {
       if (!(error instanceof Refusal && error.status === 401)) throw error;
     }

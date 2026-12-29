@@ -3,9 +3,18 @@ import type { Calls } from "../http.ts";
 
 export class HttpError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  suggestedName?: string;
+  constructor(status: number, message: string, suggestedName?: string) {
     super(message);
     this.status = status;
+    this.suggestedName = suggestedName;
+  }
+
+  static async from(response: Response, fallback = "服务暂时不可用，请稍后重试。") {
+    const body = await response
+      .json<{ error: string; suggestedName?: string }>()
+      .catch(() => undefined);
+    return new HttpError(response.status, body?.error || fallback, body?.suggestedName);
   }
 }
 
@@ -26,8 +35,7 @@ export async function call<K extends keyof Calls>(
   if (!response.headers.get("content-type")?.includes("application/json"))
     throw new Error("服务暂时不可用，请稍后重试。");
   if (response.status === 401) window.dispatchEvent(new Event("hq-session-ended"));
-  if (!response.ok)
-    throw new HttpError(response.status, (await response.json<{ error: string }>()).error);
+  if (!response.ok) throw await HttpError.from(response);
   if (["acknowledge", "follow", "trash", "erase", "archive", "leave"].includes(name))
     window.dispatchEvent(new Event("hq-attention"));
   return response.json<Calls[K]["output"]>();
@@ -53,7 +61,11 @@ export function useTask() {
 
 export function useLoad<K extends keyof Calls>(name: K, input: Calls[K]["input"]) {
   const encoded = JSON.stringify(input);
-  const [loaded, setData] = useState<{ key: string; data: Calls[K]["output"] }>();
+  const [loaded, setData] = useState<{
+    key: string;
+    request: Calls[K]["input"];
+    data: Calls[K]["output"];
+  }>();
   // Sort and filter changes keep the authorized reading in place. A different
   // destination must never offer actions from the previous folder.
   const data =
@@ -71,12 +83,11 @@ export function useLoad<K extends keyof Calls>(name: K, input: Calls[K]["input"]
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh repeats the same request on a manual retry.
   useEffect(() => {
     let current = true;
-    call(name, JSON.parse(encoded)).then(
+    setError("");
+    const request: Calls[K]["input"] = JSON.parse(encoded);
+    call(name, request).then(
       (result) => {
-        if (current) {
-          setData({ key: encoded, data: result });
-          setError("");
-        }
+        if (current) setData({ key: encoded, request, data: result });
       },
       (e) => {
         if (!current) return;
@@ -88,5 +99,5 @@ export function useLoad<K extends keyof Calls>(name: K, input: Calls[K]["input"]
       current = false;
     };
   }, [name, encoded, refresh]);
-  return { data, error, reload };
+  return { data, applied: loaded?.request, ready: loaded?.key === encoded, error, reload };
 }

@@ -1,58 +1,22 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import type { Start } from "../index.ts";
-import { mark } from "../mark.ts";
 import { useLoad } from "./api.ts";
-import { Popover } from "./Controls.tsx";
-import { SpacePage, Spaces } from "./Spaces.tsx";
+import { Popover, Unavailable } from "./Controls.tsx";
+import { Mark } from "./Mark.tsx";
+import { onDemand, Page } from "./Page.tsx";
+import { SpaceIcon, SpacePage, Spaces } from "./Spaces.tsx";
 import { type Summary, spacePath, VisibleSpaces } from "./scope.ts";
 import { deviceStorage, useSession } from "./session.ts";
 import "./shell.css";
+import "./controls.css";
+import "./lists.css";
 import "./reading.css";
 
 type Home = NonNullable<Start["home"]>;
-const Activity = lazy(() => import("./Activity.tsx"));
-const Directory = lazy(() => import("./Directory.tsx"));
-const Personal = lazy(() => import("./Personal.tsx"));
-const Administration = lazy(() => import("./Administration.tsx"));
-
-function Mark() {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      width="18"
-      height="18"
-      fill="currentColor"
-      className="mark"
-      aria-hidden="true"
-    >
-      <path d={mark} />
-    </svg>
-  );
-}
-function Icon({ name }: { name: "commons" | "all" | "private" | "open" }) {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      aria-hidden="true"
-    >
-      <path
-        d={
-          name === "private"
-            ? "M3 7h10v8H3zM5 7V5a3 3 0 0 1 6 0v2"
-            : name === "open"
-              ? "M2 2h12v12H2zM6 2v12"
-              : name === "commons"
-                ? "M1 8 8 2l7 6M3 6v8h10V6"
-                : "M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z"
-        }
-      />
-    </svg>
-  );
-}
+const activity = onDemand(() => import("./Activity.tsx"));
+const directory = onDemand(() => import("./Directory.tsx"));
+const personal = onDemand(() => import("./Personal.tsx"));
+const administration = onDemand(() => import("./Administration.tsx"));
 
 function Links({
   path,
@@ -95,12 +59,18 @@ function Links({
             title={s.name}
             aria-label={s.name}
           >
-            <Icon name={s.commons ? "commons" : s.private ? "private" : "open"} />
-            {!fold && <span>{s.name}</span>}
+            {fold && !s.commons ? (
+              <span>{Array.from(s.name).slice(0, 2).join("")}</span>
+            ) : (
+              <>
+                <SpaceIcon space={s} />
+                {!fold && <span>{s.name}</span>}
+              </>
+            )}
           </a>
         ))}
       <a aria-current={path === "/spaces" ? "page" : undefined} href="/spaces" title="全部空间">
-        <Icon name="all" />
+        <SpaceIcon />
         {!fold && "全部空间"}
       </a>
     </nav>
@@ -145,19 +115,22 @@ function Attention() {
     <a
       className="end attention"
       href="/activity"
+      aria-current={location.pathname === "/activity" ? "page" : undefined}
       aria-label={count ? `动态，${count} 条未读` : "动态"}
     >
-      动态{count ? <span className="pin">{count > 99 ? "99+" : count}</span> : null}
+      动态{count ? <span className="unread">{count > 99 ? "99+" : count}</span> : null}
     </a>
   );
 }
 
 export default function Shell({
   name,
+  mark,
   home,
   reading,
 }: {
   name: string;
+  mark?: string;
   home: Home;
   reading?: typeof import("./Reader.tsx").default;
 }) {
@@ -168,23 +141,55 @@ export default function Shell({
   const [me, setMe] = useState(home.me);
   useSession(home, setSpaces, setMe);
   const space = spaces.find((s) => path === spacePath(s.id));
-  const personal = me.displayName || me.realName;
+  const display = me.displayName || me.realName;
+  function content() {
+    if (path === "/activity") return <Page source={activity} params={{ spaces }} />;
+    if (path === "/members") return <Page source={directory} params={{ orgAdmin: me.orgAdmin }} />;
+    if (path === "/me" || path === "/me/posts")
+      return <Page source={personal} params={{ me, spaces, update: setMe }} />;
+    if (path === "/admin" && me.orgAdmin)
+      return <Page source={administration} params={{ self: me.id }} />;
+    if (path === "/spaces") return <Spaces spaces={spaces} update={update} />;
+    if (space) return <SpacePage me={me.id} space={space} update={update} reader={reading} />;
+    return <Unavailable />;
+  }
   return (
     <div className="shell">
       <header className="top">
         <div className="frame row">
-          <a className="brand" href="/">
-            <Mark />
+          <a className="brand" href="/" title={name}>
+            <Mark path={mark} />
             <strong>{name}</strong>
           </a>
           {space && <span className="context">{space.name}</span>}
-          <Popover label="空间" className="cap phone">
+          <Popover
+            label={space ? `空间，${space.name}` : "空间"}
+            caption={<span>{space?.name ?? "空间"}</span>}
+            className="phone"
+          >
             <Links spaces={spaces} path={path} />
           </Popover>
           <Attention />
-          <a href="/members">成员</a>
-          <a href="/me" className="cap" aria-label={`个人，${personal}`}>
-            <span>{personal}</span>
+          <a
+            className="members"
+            href="/members"
+            aria-current={
+              path === "/members"
+                ? "page"
+                : path === "/admin" && me.orgAdmin
+                  ? "location"
+                  : undefined
+            }
+          >
+            成员
+          </a>
+          <a
+            href="/me"
+            aria-current={path === "/me" ? "page" : path === "/me/posts" ? "location" : undefined}
+            className="personal"
+            aria-label={`个人，${display}`}
+          >
+            <span className="cap">{display}</span>
           </a>
         </div>
       </header>
@@ -197,25 +202,7 @@ export default function Shell({
         </div>
         <Rail path={path} spaces={spaces} />
         <main className="panel sheet">
-          <VisibleSpaces.Provider value={spaces}>
-            <Suspense>
-              {path === "/activity" ? (
-                <Activity spaces={spaces} />
-              ) : path === "/members" ? (
-                <Directory orgAdmin={me.orgAdmin} />
-              ) : path === "/me" || path === "/me/posts" ? (
-                <Personal me={me} spaces={spaces} update={setMe} />
-              ) : path === "/admin" && me.orgAdmin ? (
-                <Administration self={me.id} />
-              ) : path === "/spaces" ? (
-                <Spaces spaces={spaces} update={update} />
-              ) : space ? (
-                <SpacePage me={me.id} space={space} update={update} reader={reading} />
-              ) : (
-                <h2>此内容不可用</h2>
-              )}
-            </Suspense>
-          </VisibleSpaces.Provider>
+          <VisibleSpaces.Provider value={spaces}>{content()}</VisibleSpaces.Provider>
         </main>
       </div>
     </div>

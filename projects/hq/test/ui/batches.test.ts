@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+import { folder } from "../../src/drive.ts";
+import { google, stored } from "../provider.ts";
+import { bootstrap } from "../site.ts";
+import { session, visit } from "./browser.ts";
+
+// #107: a name conflict must preserve the original and the rest of the batch.
+test("a Member can rename just the conflicting File without reselecting it", async (t) => {
+  const { env, page, messages } = await visit(t, true);
+  const me = await bootstrap(env, messages);
+  google(t);
+  const name = "录音手记.txt";
+  await stored(env, me, name, Buffer.from("已存的记录"));
+  await session(page, env.ORIGIN, me);
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await page.getByLabel("上传文件", { exact: true }).setInputFiles([
+    { name, mimeType: "text/plain", buffer: Buffer.from("刚收到的记录") },
+    { name: "路线.txt", mimeType: "text/plain", buffer: Buffer.from("渡口") },
+  ]);
+  await button("预览路线.txt").waitFor();
+  await button("改名上传").tap();
+  await button("预览录音手记（2）.txt").waitFor();
+  await page.reload();
+  await button("预览路线.txt").waitFor();
+  assert.equal(await page.getByText("上传未完成").count(), 0);
+  for (const [file, text] of [
+    [name, "已存的记录"],
+    ["录音手记（2）.txt", "刚收到的记录"],
+  ]) {
+    await button(`预览${file}`).tap();
+    const download = page.waitForEvent("download");
+    await page.getByRole("link", { name: "下载原件" }).tap();
+    assert.equal(await readFile(await (await download).path(), "utf8"), text);
+    await button("关闭").tap();
+  }
+});
+
+// #107: the server's proposed suffix can exceed the 240-character File name limit.
+test("a Member can choose a shorter name for a conflicting upload with the keyboard", async (t) => {
+  const { env, page, messages } = await visit(t);
+  const me = await bootstrap(env, messages);
+  google(t);
+  const name = `${"x".repeat(236)}.txt`;
+  await stored(env, me, name, Buffer.from("旧稿"));
+  await session(page, env.ORIGIN, me);
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  await page.getByLabel("上传文件", { exact: true }).setInputFiles({
+    name,
+    mimeType: "text/plain",
+    buffer: Buffer.from("新稿"),
+  });
+  const rename = page.getByRole("textbox", { name: "新文件名" });
+  await rename.fill("短稿.txt");
+  await rename.press("Enter");
+  await page.getByRole("button", { name: "预览短稿.txt" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: `预览${name}` }).count(), 1);
+});
+
+// #107: another upload can claim a name after registration. Leave closing the batch to the Member.
+test("a late name conflict explains how to start over without losing another upload", async (t) => {
+  const { env, page, messages } = await visit(t);
+  const me = await bootstrap(env, messages);
+  google(t);
+  await session(page, env.ORIGIN, me);
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  const name = "渡口.txt";
+  await page.route(
+    "**/upload/*",
+    async (route) => {
+      await stored(env, me, name, Buffer.from("另一份记录"));
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await page.getByLabel("上传文件", { exact: true }).setInputFiles([
+    { name, mimeType: "text/plain", buffer: Buffer.from("现场记录") },
+    { name: "桥西.txt", mimeType: "text/plain", buffer: Buffer.from("桥西") },
+  ]);
+  await page.getByRole("button", { name: "预览桥西.txt" }).waitFor();
+  await page
+    .getByRole("alert")
+    .filter({ hasText: /关闭批次.*改名.*重新上传/ })
+    .waitFor();
+  await page.getByRole("button", { name: "关闭批次" }).click();
+  const confirm = page.getByRole("dialog");
+  await confirm.getByText(name).waitFor();
+  assert.doesNotMatch(await confirm.innerText(), /桥西/);
+});
+
+// #107: after a reload a renamed transfer still requires the original File under its new name.
+test("resuming a renamed upload explains which local File to reselect and checks its contents", async (t) => {
+  const { env, page, messages } = await visit(t);
+  const me = await bootstrap(env, messages);
+  google(t, { interrupt: 0 });
+  const original = { name: "手记.txt", mimeType: "text/plain", buffer: Buffer.from("north") };
+  const renamed = { ...original, name: "手记（2）.txt" };
+  await folder(env, me, { space: "commons", name: original.name });
+  await session(page, env.ORIGIN, me);
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await page.getByLabel("上传文件", { exact: true }).setInputFiles(original);
+  await button("改名上传").click();
+  await button("重试上传").waitFor();
+  await page.reload();
+  const picker = page.getByLabel(`重新选择${renamed.name}`);
+  await picker.setInputFiles(original);
+  await page
+    .getByRole("alert")
+    .filter({ hasText: /本机.*手记（2）\.txt/ })
+    .waitFor();
+  await picker.setInputFiles({ ...renamed, buffer: Buffer.from("south") });
+  await page.getByText(/文件不匹配/).waitFor();
+  await picker.setInputFiles(renamed);
+  await button("继续上传").click();
+  await button(`预览${renamed.name}`).waitFor();
+});
+
+// #107: a Member can see the partial batch while a File is still being sent.
+test("the Drive distinguishes waiting Files from a completed upload while a transfer stalls", async (t) => {
+  const { env, page, messages } = await visit(t);
+  google(t);
+  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  const hold = Promise.withResolvers<void>();
+  await page.route("**/upload/*", async (route) => {
+    if (route.request().postDataBuffer()?.toString() === "文件二") await hold.promise;
+    await route.continue();
+  });
+  const file = (word: string) => ({
+    name: `场记${word}.txt`,
+    buffer: Buffer.from(`文件${word}`),
+    mimeType: "text/plain",
+  });
+  const preview = (name: string) => page.getByRole("button", { name: `预览${name}` });
+  try {
+    await page
+      .getByLabel("上传文件", { exact: true })
+      .setInputFiles([file("一"), file("二"), file("三")]);
+    await preview("场记一.txt").waitFor();
+    await page.getByText("等待上传", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("progressbar", { name: "场记三.txt" }).count(), 1);
+  } finally {
+    hold.resolve();
+  }
+  await preview("场记三.txt").waitFor();
+});
+
+// #107: the inline retry disappears on success. Keep keyboard navigation in the Drive.
+test("a completed rename returns keyboard focus to the upload control", async (t) => {
+  const { env, page, messages } = await visit(t);
+  const me = await bootstrap(env, messages);
+  google(t);
+  const name = "收音.txt";
+  await stored(env, me, name, Buffer.from("原件"));
+  await session(page, env.ORIGIN, me);
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  await page.getByLabel("上传文件", { exact: true }).setInputFiles({
+    name,
+    mimeType: "text/plain",
+    buffer: Buffer.from("补录"),
+  });
+  await page.getByRole("button", { name: "改名上传" }).press("Enter");
+  await page.getByRole("button", { name: "预览收音（2）.txt" }).waitFor();
+  const upload = page.getByRole("button", { name: "上传文件", exact: true });
+  assert.ok(await upload.evaluate((control) => document.activeElement === control));
+});

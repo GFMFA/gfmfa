@@ -61,6 +61,7 @@ test("administration identifies the Member and explains deactivation before comm
   await colleague(setup, first);
   await session(page, env.ORIGIN, first);
   await page.goto(`${env.ORIGIN}/admin`);
+  await page.getByRole("link", { name: "成员管理" }).click();
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("管理李澄").click();
   await button("更正真实姓名").click();
@@ -143,6 +144,8 @@ test("a profile photo reaches an earlier byline and the Member card", async (t) 
   const photo = page.getByRole("article").getByRole("img", { name: "李文的头像" });
   await photo.waitFor();
   await photo.evaluate((el) => (el as HTMLImageElement).decode());
+  const byline = page.getByRole("article").getByRole("button", { name: "李文", exact: true });
+  assert.equal(await byline.count(), 1);
   await photo.click();
   const dialog = page.getByRole("dialog");
   await dialog.getByText("展陈设计").waitFor();
@@ -170,4 +173,43 @@ test("the 375 px header shows a short display name without cutting off a charact
   });
   await capture(page, "mobile-identity");
   assert.ok(fit);
+});
+
+// #107: one persistent header, including secondary destinations.
+test("top navigation identifies the current destination as the Member moves", async (t) => {
+  const { page, env, messages } = await visit(t);
+  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  await page.goto(`${env.ORIGIN}/activity`);
+  const bar = page.getByRole("banner");
+  const feed = bar.getByRole("link", { name: /动态/ });
+  const members = bar.getByRole("link", { name: "成员", exact: true });
+  assert.equal(await feed.getAttribute("aria-current"), "page");
+  await members.click();
+  assert.equal(await members.getAttribute("aria-current"), "page");
+  assert.equal(await feed.getAttribute("aria-current"), null);
+  await page.getByRole("link", { name: "组织管理", exact: true }).click();
+  assert.equal(await members.getAttribute("aria-current"), "location");
+  const personal = bar.getByRole("link", { name: /个人，/ });
+  await personal.click();
+  await page.getByRole("link", { name: "我的帖子" }).click();
+  assert.equal(await personal.getAttribute("aria-current"), "location");
+  assert.equal(await members.getAttribute("aria-current"), null);
+});
+
+// #107: a secondary destination is a full mobile page with its own reading position.
+test("Back to my Posts restores the selected title in place", async (t) => {
+  const { env, page, messages } = await visit(t, true);
+  const author = await bootstrap(env, messages);
+  for (let day = 10; day < 26; day++) await publish(env, author, opening(`记录第 ${day} 天`));
+  await session(page, env.ORIGIN, author);
+  await page.setViewportSize({ width: 375, height: 520 });
+  await page.goto(`${env.ORIGIN}/me/posts`);
+  const target = page.getByRole("link", { name: /记录第 17 天/ });
+  await target.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  const top = () => target.evaluate((el) => el.getBoundingClientRect().top);
+  const before = await top();
+  await target.tap();
+  await page.getByRole("article").getByText("记录第 17 天").waitFor();
+  await page.goBack();
+  assert.ok(Math.abs((await top()) - before) < 2);
 });
