@@ -59,7 +59,10 @@ export async function visit(t: TestContext, phone = false) {
       },
     ],
   });
+  const active = new Set<Promise<void>>();
   const server = createServer({ key: pair.private, cert: pair.cert }, async (req, res) => {
+    const pending = Promise.withResolvers<void>();
+    active.add(pending.promise);
     try {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk);
@@ -81,6 +84,9 @@ export async function visit(t: TestContext, phone = false) {
       console.error(error);
       res.writeHead(500);
       res.end();
+    } finally {
+      active.delete(pending.promise);
+      pending.resolve();
     }
   });
   server.listen(0, "127.0.0.1");
@@ -90,8 +96,9 @@ export async function visit(t: TestContext, phone = false) {
     try {
       await opened?.close();
     } finally {
-      server.closeAllConnections();
       server.close();
+      server.closeAllConnections();
+      await Promise.all(active);
     }
   });
   const address = server.address();

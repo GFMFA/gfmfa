@@ -7,6 +7,17 @@ import type { Env } from "../cloudflare.config.ts";
 import { join, requestCode, verifyCode } from "../src/admission.ts";
 import { invite } from "../src/invitations.ts";
 
+// Fail closed even if an asynchronous browser request outlives its provider fixture.
+const nativeFetch = globalThis.fetch;
+let outside = false;
+globalThis.fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  if (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]")
+    return nativeFetch(input, init);
+  outside = true;
+  throw new Error("Unexpected external request in isolated HQ checks");
+};
+
 const batchSize = 16;
 const runtimes: Miniflare[] = [];
 let database = 0;
@@ -52,6 +63,8 @@ function localRuntime(directory: string) {
 after(async () => {
   await Promise.all(runtimes.map((runtime) => runtime.dispose()));
   rmSync(folder, { recursive: true, force: true });
+  globalThis.fetch = nativeFetch;
+  if (outside) throw new Error("External requests must use a documented provider fixture");
 });
 
 export async function site(assets = folder) {

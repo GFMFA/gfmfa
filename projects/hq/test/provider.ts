@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { TestContext } from "node:test";
+import { mock, type TestContext } from "node:test";
 import type { Env } from "../cloudflare.config.ts";
 import worker from "../src/index.ts";
 
@@ -213,36 +213,42 @@ export function google(
       return begin(request);
     }
   }
-  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-    const request = new Request(input, init);
-    const url = new URL(request.url);
-    if (url.hostname === "localhost" || url.hostname === "127.0.0.1") return real(input, init);
-    if (url.href === "https://oauth2.googleapis.com/token") {
-      return token(request);
-    }
-    if (url.origin !== base || request.headers.get("Authorization") !== "Bearer local-access")
-      throw new Error("Unexpected Drive destination or credentials");
-    const response = metadata(url, request);
-    if (response) return response;
-    const session = sessions.get(url.href);
-    if (session && request.method === "PUT") {
-      return relay(request, session);
-    }
-    if (options.thumbnail && url.pathname === "/private-thumb")
-      return new Response(new Uint8Array(options.thumbnail), {
-        headers: { "Content-Type": "image/png" },
-      });
-    const id = url.pathname.split("/").at(-1) ?? "";
-    const stored = objects.get(id);
-    // https://developers.google.com/workspace/drive/api/reference/rest/v3/files/delete
-    if (request.method === "DELETE" && url.pathname.startsWith("/drive/v3/files/")) {
-      return remove(id);
-    }
-    if (stored && request.method === "GET") {
-      return read(request, url, id, stored);
-    }
-    throw new Error(`Undocumented exchange: ${request.method} ${url.pathname}`);
-  });
+  // Keep the provider alive through the browser teardown registered by visit().
+  const provider = mock.method(
+    globalThis,
+    "fetch",
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (url.hostname === "localhost" || url.hostname === "127.0.0.1") return real(input, init);
+      if (url.href === "https://oauth2.googleapis.com/token") {
+        return token(request);
+      }
+      if (url.origin !== base || request.headers.get("Authorization") !== "Bearer local-access")
+        throw new Error("Unexpected Drive destination or credentials");
+      const response = metadata(url, request);
+      if (response) return response;
+      const session = sessions.get(url.href);
+      if (session && request.method === "PUT") {
+        return relay(request, session);
+      }
+      if (options.thumbnail && url.pathname === "/private-thumb")
+        return new Response(new Uint8Array(options.thumbnail), {
+          headers: { "Content-Type": "image/png" },
+        });
+      const id = url.pathname.split("/").at(-1) ?? "";
+      const stored = objects.get(id);
+      // https://developers.google.com/workspace/drive/api/reference/rest/v3/files/delete
+      if (request.method === "DELETE" && url.pathname.startsWith("/drive/v3/files/")) {
+        return remove(id);
+      }
+      if (stored && request.method === "GET") {
+        return read(request, url, id, stored);
+      }
+      throw new Error(`Undocumented exchange: ${request.method} ${url.pathname}`);
+    },
+  );
+  t.after(() => provider.mock.restore());
   return { objects };
 }
 
