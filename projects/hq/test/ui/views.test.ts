@@ -446,3 +446,35 @@ test("switching to Table ignores the unavailable anchor of a live reply group", 
   assert.equal(await page.getByRole("button", { name: "回到 #2", exact: true }).count(), 0);
   await page.getByText("保留的回复", { exact: true }).waitFor();
 });
+
+// #104 Scheme A keeps short lightbox actions together. #107 also requires a download.
+test("a short filename leaves one reachable row of photo actions at 375 px", async (t) => {
+  const { page, env, messages } = await visit(t, true);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const writer = await bootstrap(env, messages);
+  google(t);
+  const first = await stored(env, writer, "近景.png", png);
+  const second = await stored(env, writer, "远景.png", png);
+  const { post } = await publish(env, writer, opening("展厅的光线"));
+  await publish(env, writer, {
+    ...opening(""),
+    post,
+    blocks: [first, second].map(({ file }) => ({
+      type: "reference",
+      id: crypto.randomUUID(),
+      schemaVersion: 1,
+      data: { kind: "file", target: file },
+    })),
+  });
+  await session(page, env.ORIGIN, writer);
+  await page.goto(`${env.ORIGIN}/?post=${post}&view=gallery`);
+  await page.getByRole("button", { name: "预览近景.png" }).tap();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("img", { name: "近景.png" }).waitFor();
+  const next = await dialog.getByRole("button", { name: "下一张" }).boundingBox();
+  assert.ok(next && next.height >= 44);
+  for (const name of ["下载原件", "回到 #2 讨论", "关闭"]) {
+    const control = await dialog.getByText(name, { exact: true }).boundingBox();
+    assert.ok(control && control.height >= 44 && Math.abs(control.y - next.y) < 2, name);
+  }
+});

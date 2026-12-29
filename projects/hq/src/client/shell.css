@@ -159,7 +159,7 @@ summary {
 details[open] > summary {
   margin-bottom: 10px;
 }
-dialog.panel {
+dialog:where(.panel) {
   color: var(--text);
   width: min(440px, calc(100% - 32px));
   padding: 24px;
