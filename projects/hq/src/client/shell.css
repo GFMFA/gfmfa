@@ -39,7 +39,7 @@
   max-width: min(26vw, 20em);
 }
 .brand strong,
-.top a.cap span,
+.top :where(a.cap) span,
 .context {
   white-space: nowrap;
   overflow: hidden;

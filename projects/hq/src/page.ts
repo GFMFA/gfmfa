@@ -107,7 +107,14 @@ async function references(tx: Change, post: string, all: Entry[]) {
   return Object.fromEntries(results.map((row) => [row.id, row]));
 }
 
-export async function page(tx: Change, key: string, me: Member, post: Post, query: Query) {
+export async function page(
+  tx: Change,
+  key: string,
+  me: Member,
+  post: Post,
+  query: Query,
+  refreshing = false,
+) {
   const { results } = await tx
     .sql(
       `SELECT id,json_extract(data,'$.seq') AS seq,json_extract(data,'$.replyTo') AS replyTo,
@@ -129,12 +136,13 @@ export async function page(tx: Change, key: string, me: Member, post: Post, quer
     query.view,
     query.filter,
   );
-  const { items, previous, next } = await windowOf(
-    rows,
-    query.target === first?.id ? { ...query, target: undefined } : query,
-    key,
-    me.id,
-  );
+  let target = query.target === first?.id ? undefined : query.target;
+  if (refreshing && target) {
+    // An unavailable deep-link target says nothing about access to its siblings.
+    const lost = results.find((row) => row.id === target && row.unavailable);
+    if (lost) target = (rows.find((row) => row.seq >= lost.seq) ?? rows.at(-1))?.id;
+  }
+  const { items, previous, next } = await windowOf(rows, { ...query, target }, key, me.id);
   const ids = [first?.id, ...items.map((row) => row.id)];
   const entries = await tx.list(
     "entry",

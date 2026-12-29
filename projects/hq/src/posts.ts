@@ -383,7 +383,7 @@ export async function changes(
     const stale = ids.some((key) => query.versions[key] !== (links[key]?.version ?? 0));
     const reading =
       changed || stale || (post.reactionsThrough ?? 0) > through
-        ? await page(tx, env.KEY, me, { ...post, last: Math.min(after, post.last) }, query)
+        ? await page(tx, env.KEY, me, { ...post, last: Math.min(after, post.last) }, query, true)
         : undefined;
     return {
       locked: !!post.locked,

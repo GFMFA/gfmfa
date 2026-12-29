@@ -630,3 +630,25 @@ test("a storage-restricted reader can still publish with an explicit draft warni
   await page.getByRole("button", { name: "发布帖子" }).click();
   await page.getByRole("article").getByText("保留这条回复").waitFor();
 });
+
+// #107: losing the selected reply does not revoke the Post or an unrelated draft.
+test("removing the deep-linked reply keeps the discussion and an independent draft open", async (t) => {
+  const { env, page, messages } = await visit(t);
+  const member = await bootstrap(env, messages);
+  const { post } = await publish(env, member, opening("查阅往来"));
+  const target = await publish(env, member, { ...opening("旧版注释"), post });
+  await publish(env, member, { ...opening("可以继续讨论"), post });
+  await session(page, env.ORIGIN, member);
+  await page.clock.install();
+  await page.goto(`${env.ORIGIN}/?post=${post}&target=${target.entry}`);
+  const old = page.getByText("旧版注释", { exact: true });
+  await old.waitFor();
+  await page.getByRole("button", { name: "写回复", exact: true }).click();
+  const editor = page.getByRole("textbox", { name: "正文", exact: true });
+  await editor.fill("另一个想法");
+  await erase(env, member, { kind: "entry", id: target.entry, confirm: true, fromTrash: false });
+  await page.clock.fastForward(30000);
+  await old.waitFor({ state: "hidden" });
+  assert.match(await page.locator("body").innerText(), /可以继续讨论/);
+  assert.equal(await editor.innerText(), "另一个想法");
+});

@@ -159,7 +159,7 @@ test("the 375 px header shows a short display name without cutting off a charact
   await publish(env, issuer, opening("未读帖子"));
   await session(page, env.ORIGIN, member);
   await page.goto(env.ORIGIN);
-  const personal = page.getByRole("link", { name: "个人，" + name });
+  const personal = page.getByRole("link", { name: `个人，${name}` });
   await page.getByRole("link", { name: /动态，1 条未读/ }).waitFor();
   const fit = await personal.evaluate((el) => {
     const range = document.createRange();
