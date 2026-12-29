@@ -120,6 +120,24 @@ export async function activity(env: Env, token: string) {
       const space = visible.find((s) => s.id === row.space);
       return space && (!space.private || row.revision >= space.joined[member.id]);
     });
+    if (current.some((row) => row.reason)) {
+      const expired = await tx
+        .sql(
+          `WITH expired AS (
+          SELECT id FROM current WHERE kind IN ('trash','recycled') AND json_extract(data,'$.expires')<=?
+        ) SELECT id FROM expired
+        UNION SELECT id FROM current WHERE kind='entry' AND json_extract(data,'$.post') IN expired
+        UNION SELECT json_extract(data,'$.post') FROM current
+          WHERE kind='entry' AND json_extract(data,'$.seq')=1 AND id IN expired
+        UNION SELECT id FROM current WHERE kind='item' AND json_extract(data,'$.removed') IN expired`,
+          tx.now,
+        )
+        .all<{ id: string }>();
+      const hidden = new Set(expired.results.map((row) => row.id));
+      for (const notice of current) {
+        if (notice.target && hidden.has(notice.target)) delete notice.reason;
+      }
+    }
     const { results } = await inbox(tx, member, visible, "*").all<Item>();
     const summary = ({ entry, post, seq, at, space }: Item): Signal => ({
       entry,

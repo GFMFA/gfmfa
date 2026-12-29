@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { acknowledge, activity, unread } from "../src/activity.ts";
 import { home } from "../src/admission.ts";
+import { folder } from "../src/drive.ts";
 import { correctName } from "../src/members.ts";
-import { publish, readPost, revise } from "../src/posts.ts";
+import { lock, publish, readPost, revise } from "../src/posts.ts";
 import { archive, createSpace, follow } from "../src/spaces.ts";
-import { restore, trash } from "../src/trash.ts";
+import { restore, trash, trashItem } from "../src/trash.ts";
 import { opening, prose } from "./post-data.ts";
-import { bootstrap, colleague, site } from "./site.ts";
+import { bootstrap, colleague, login, site } from "./site.ts";
 
 function mention(member: string, entry: string, text = "请核对") {
   return {
@@ -172,4 +173,47 @@ test("the unread summary counts each Entry once across both classes and excludes
   const read = await readPost(env, peer, { id: head.post });
   await acknowledge(env, peer, { post: head.post, through: read.through });
   assert.equal(await unread(env, peer), 1);
+});
+
+// #107 and #101: the read barrier applies even before a successful expiry sweep.
+test("expiry hides every related reason from activity while cleanup is delayed", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 1) });
+  const setup = await site();
+  const { env, messages } = setup;
+  const lead = await bootstrap(env, messages);
+  const author = await colleague(setup, lead);
+  const { post } = await publish(env, author, opening("内部讨论"));
+  await lock(env, lead, { id: post, locked: true, reason: "锁定说明" });
+  await trash(env, lead, { id: post, kind: "post", reason: "移除说明" });
+  assert.match(JSON.stringify(await activity(env, author)), /锁定说明/);
+  t.mock.timers.tick(30 * 86400000);
+  const fresh = await login(setup, "li@example.org");
+  const notices = (await activity(env, fresh)).notices;
+  assert.doesNotMatch(JSON.stringify(notices), /移除说明|锁定说明/);
+  assert.deepEqual(notices.map((n) => n.kind).sort(), ["lock", "trash"]);
+});
+
+// #107: a parent's deadline covers the subjects of older notices in its subtree.
+test("an expired parent also hides prior reasons for the children it removed", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 1) });
+  const setup = await site();
+  const { env, messages } = setup;
+  const lead = await bootstrap(env, messages);
+  const writer = await colleague(setup, lead);
+  const { post } = await publish(env, lead, opening("确认"));
+  const { entry } = await publish(env, writer, { ...opening("旧图"), post });
+  const receipt = await trash(env, lead, { kind: "entry", id: entry, reason: "请补署名" });
+  await restore(env, lead, { ...receipt, id: entry });
+  await trash(env, lead, { kind: "post", id: post });
+  const space = "commons";
+  const parent = await folder(env, lead, { space, name: "排版" });
+  const child = await folder(env, writer, { space, parent: parent.id, name: "样张" });
+  const prior = await trashItem(env, lead, { ...child, reason: "保密" });
+  await restore(env, lead, { ...prior, id: child.id });
+  await trashItem(env, lead, parent);
+  const reasons = async (token: string) =>
+    (await activity(env, token)).notices.flatMap((n) => (n.reason ? [n.reason] : [])).sort();
+  assert.deepEqual(await reasons(writer), ["保密", "请补署名"]);
+  t.mock.timers.tick(30 * 86400000);
+  assert.deepEqual(await reasons(await login(setup, "li@example.org")), []);
 });
