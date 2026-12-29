@@ -20,12 +20,13 @@ export async function closed(env: Env) {
 
 export async function gate(env: Env) {
   const result = await env.DB.prepare(
-    "SELECT incident,epoch,proof,installation,(SELECT max(seq) FROM revisions) AS revision FROM gate WHERE id=1 AND closed=1",
+    "SELECT incident,epoch,proof,restoreUntil,installation,(SELECT max(seq) FROM revisions) AS revision FROM gate WHERE id=1 AND closed=1",
   ).first<{
     installation: string;
     incident: string;
     epoch: number;
     proof: string | null;
+    restoreUntil: number | null;
     revision: number;
   }>();
   if (!result) throw new OperatorError("Pause both hosts before continuing.");
@@ -63,8 +64,10 @@ export async function reopen(env: Env) {
   const ledger = await healthyLedger(env);
   if (proof.head !== (ledger.tip?.hash ?? null))
     throw new OperatorError("Ledger changed. Repeat recovery checks.");
+  if (paused.restoreUntil !== null && Date.now() >= paused.restoreUntil)
+    throw new OperatorError("Unproven Trash expiry coverage. Restore a newer recovery point.");
   const result = await env.DB.prepare(
-    "UPDATE gate SET closed=0,epoch=epoch+1,incident=NULL,proof=NULL WHERE id=1 AND closed=1 AND epoch=? AND proof=? AND (SELECT max(seq) FROM revisions)=?",
+    "UPDATE gate SET closed=0,epoch=epoch+1,incident=NULL,proof=NULL,restoreUntil=NULL WHERE id=1 AND closed=1 AND epoch=? AND proof=? AND (SELECT max(seq) FROM revisions)=?",
   )
     .bind(paused.epoch, paused.proof, proof.revision)
     .run();

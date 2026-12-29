@@ -39,6 +39,7 @@ CREATE TABLE gate (
  closed INTEGER NOT NULL CHECK(closed IN (0,1)),
  epoch INTEGER NOT NULL,
  incident TEXT,
+ restoreUntil INTEGER,
  witness TEXT,
  reconciled TEXT,
  installation TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),

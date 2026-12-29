@@ -21,8 +21,10 @@ async function replayFolder(tx: Change, space: string, targets: string[]) {
   const ids = JSON.stringify(targets);
   const spared = await tx.list(
     "item",
-    `json_extract(data,'$.parent') IN (SELECT value FROM json_each(?))
+    `(json_extract(data,'$.parent') IN (SELECT value FROM json_each(?))
+    OR json_extract(data,'$.removed') IN (SELECT value FROM json_each(?)))
   AND id NOT IN (SELECT value FROM json_each(?))`,
+    ids,
     ids,
     ids,
   );
@@ -37,6 +39,11 @@ async function replayFolder(tx: Change, space: string, targets: string[]) {
   for (const item of spared) {
     if (item.space !== space)
       throw new OperatorError("Inconsistent Folder ownership. Check the backup.");
+    if (!item.parent || !targets.includes(item.parent)) {
+      // The old Trash root went away. Keep the surviving internal path.
+      tx.put("item", { ...item, removed: undefined, version: item.version + 1 });
+      continue;
+    }
     let name = item.name;
     let next = 2;
     while (names.has(name)) name = `${item.name.slice(0, 222)}（${next++}）`;

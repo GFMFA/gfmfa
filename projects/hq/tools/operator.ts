@@ -44,9 +44,9 @@ export async function consoleAction(
       return suspend(query, String(input.subject));
     case "status": {
       const [row] = await query(
-        `SELECT closed,incident,installation,epoch,proof IS NOT NULL AS checked,
+        `SELECT closed,incident,installation,epoch,proof IS NOT NULL AND (restoreUntil IS NULL OR restoreUntil>?) AS checked,
      (SELECT max(seq) FROM revisions) AS revision FROM gate WHERE id=1`,
-        [],
+        [String(Date.now())],
       );
       if (!row) throw new Error("Missing control record. Check migrations.");
       return {

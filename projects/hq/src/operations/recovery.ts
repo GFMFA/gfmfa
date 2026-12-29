@@ -135,12 +135,15 @@ async function verifyIdentity(env: Env) {
   );
 }
 
-function checkExpiry(at: number) {
-  if (!Number.isSafeInteger(at) || at > Date.now() || Date.now() - at >= 30 * 86400000) {
+function expiryLimit(at: number) {
+  const now = Date.now();
+  const until = at + 30 * 86400000;
+  if (!Number.isSafeInteger(at) || at > now || now >= until) {
     throw new OperatorError(
       "Unproven Trash expiry coverage. Supply a newer snapshot from the last 30 days.",
     );
   }
+  return until;
 }
 
 export async function restoreSnapshot(env: Env, source: Snapshot, proof: string) {
@@ -149,7 +152,7 @@ export async function restoreSnapshot(env: Env, source: Snapshot, proof: string)
     throw new OperatorError("Use an empty, isolated restore target.");
   const { boundary, ledger: confirmed } = await verifyBoundary(env, proof);
   const info = await manifest(env, source);
-  checkExpiry(source.at);
+  const restoreUntil = expiryLimit(source.at);
   const position = info.head?.position ?? 0;
   if (info.head && confirmed.hashes.get(position) !== info.head.hash) {
     throw new OperatorError("Missing snapshot ledger watermark. Recover the original ledger.");
@@ -167,9 +170,9 @@ export async function restoreSnapshot(env: Env, source: Snapshot, proof: string)
   if (boundary.revision < source.cutoff)
     throw new OperatorError("Checkpoint precedes the backup. Obtain a newer boundary.");
   const claim = await env.DB.prepare(
-    "UPDATE gate SET epoch=epoch+1,proof=NULL,incident='recovering',reconciled=NULL,installation=?,witness=? WHERE closed=1 AND epoch=? AND (SELECT max(seq) FROM revisions)=0",
+    "UPDATE gate SET epoch=epoch+1,proof=NULL,incident='recovering',reconciled=NULL,installation=?,witness=?,restoreUntil=? WHERE closed=1 AND epoch=? AND (SELECT max(seq) FROM revisions)=0",
   )
-    .bind(info.installation, JSON.stringify(boundary.head), gateState.epoch)
+    .bind(info.installation, JSON.stringify(boundary.head), restoreUntil, gateState.epoch)
     .run();
   if (!claim.meta.changes)
     throw new OperatorError("Another restore is in progress. Use a fresh target.");
@@ -248,7 +251,7 @@ export async function restoreBookmark(env: Env, proof: string) {
     .prepare("SELECT at FROM revisions WHERE seq=?")
     .bind(prior.revision)
     .first<number>("at");
-  checkExpiry(at ?? 0);
+  const restoreUntil = expiryLimit(at ?? 0);
   const epoch = prior.epoch + 1;
   await db.batch([
     db
@@ -258,9 +261,9 @@ export async function restoreBookmark(env: Env, proof: string) {
       .bind(prior.epoch),
     db
       .prepare(
-        "UPDATE gate SET epoch=?,proof=NULL,incident='recovering',reconciled=NULL,witness=? WHERE id=1",
+        "UPDATE gate SET epoch=?,proof=NULL,incident='recovering',reconciled=NULL,witness=?,restoreUntil=? WHERE id=1",
       )
-      .bind(epoch, JSON.stringify(boundary.head)),
+      .bind(epoch, JSON.stringify(boundary.head), restoreUntil),
     db.prepare(
       "DELETE FROM records WHERE kind IN ('session','invitation','challenge','proof','media','grant','transfer') OR (kind='handle' AND json_extract(data,'$.kind')='draft')",
     ),

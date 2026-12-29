@@ -25,7 +25,7 @@ import {
   membership,
   overview,
 } from "../src/spaces.ts";
-import { bin, erase, eraseItem, trash } from "../src/trash.ts";
+import { bin, erase, eraseItem, restore, trash, trashItem } from "../src/trash.ts";
 import { opening } from "./post-data.ts";
 import { google, png, stored } from "./provider.ts";
 import { bootstrap, codeFor, colleague, login, noWrites, type Site, site } from "./site.ts";
@@ -313,4 +313,53 @@ test("a self-consistent digest cannot make an incomplete snapshot restorable", a
     /incomplete|count/i,
   );
   await assert.rejects(reopen(target.env));
+});
+
+// #107: the missing post-snapshot Trash event can expire while both hosts stay closed.
+test("reopening rechecks the expiry window after a lengthy restore hold", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 1, 1) });
+  const source = await site();
+  const { env, messages } = source;
+  const admin = await bootstrap(env, messages);
+  const post = await publish(env, admin, opening("停用前的记录"));
+  const before = await snapshot(env);
+  assert.ok(before);
+  await trash(env, admin, { kind: "post", id: post.post });
+  const target = await isolated(source);
+  t.mock.timers.tick(29 * 86400000);
+  await restoreSnapshot(target.env, before, target.boundary);
+  t.mock.timers.tick(86400000);
+  await assert.rejects(reopen(target.env), /expiry.*newer/i);
+  await assert.rejects(home(target.env, admin), /暂停/);
+});
+
+// #107: a moved subtree survives even when its old parent owned the Trash event at cutoff.
+test("replay releases inherited Trash on all descendants moved out before purge", async (t) => {
+  const source = await site();
+  const { env, messages } = source;
+  const admin = await bootstrap(env, messages);
+  google(t);
+  const space = "commons";
+  const outer = await folder(env, admin, { space, name: "归档" });
+  const inner = await folder(env, admin, { space, name: "保留", parent: outer.id });
+  const image = await stored(env, admin, "图.png", png);
+  await organize(env, admin, { id: image.file, name: "图.png", version: 1, parent: inner.id });
+  await trashItem(env, admin, outer);
+  const before = await snapshot(env);
+  assert.ok(before);
+  await restore(env, admin, { id: outer.id });
+  const [nested] = (await drive(env, admin, { space, parent: outer.id })).items;
+  await organize(env, admin, { ...nested, parent: undefined });
+  const original = (await drive(env, admin, { space })).items.find((item) => item.id === outer.id);
+  assert.ok(original);
+  await eraseItem(env, admin, { ...original, confirm: true, fromTrash: false });
+  const target = await isolated(source);
+  await restoreSnapshot(target.env, before, target.boundary);
+  await reopen(target.env);
+  const reader = await login(target, env.OWNER);
+  const kept = await drive(target.env, reader, { space, parent: inner.id });
+  assert.deepEqual(
+    kept.items.map((row) => row.name),
+    ["图.png"],
+  );
 });
