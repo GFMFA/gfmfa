@@ -107,6 +107,32 @@ async function references(tx: Change, post: string, all: Entry[]) {
   return Object.fromEntries(results.map((row) => [row.id, row]));
 }
 
+export async function identify(
+  tx: Change,
+  post: string,
+  entries: Entry[],
+  additional: string[] = [],
+) {
+  const targets = await references(tx, post, entries);
+  const people = entries.flatMap((row) => [
+    row.author,
+    ...elements(row.blocks).flatMap((i) => (i.kind === "mention" ? [i.member] : [])),
+  ]);
+  people.push(...additional, ...Object.values(targets).map((row) => row.author));
+  const authors = await tx.list(
+    "member",
+    "id IN (SELECT value FROM json_each(?))",
+    JSON.stringify([...new Set(people)]),
+  );
+  const bylines = Object.fromEntries(
+    authors.map((m) => [
+      m.id,
+      { name: m.displayName || m.realName, active: m.active, avatar: m.avatar },
+    ]),
+  );
+  return { targets, bylines };
+}
+
 export async function page(
   tx: Change,
   key: string,
@@ -160,27 +186,10 @@ export async function page(
     "json_extract(data,'$.entry') IN (SELECT value FROM json_each(?))",
     JSON.stringify([...map.keys()]),
   );
-  const targets = await references(tx, post.id, entries);
-  const people = entries.flatMap((row) => [
-    row.author,
-    ...elements(row.blocks).flatMap((i) => (i.kind === "mention" ? [i.member] : [])),
-  ]);
-  people.push(
+  const { targets, bylines } = await identify(tx, post.id, entries, [
     me.id,
-    ...Object.values(targets).map((row) => row.author),
-    ...reactions.map((r) => r.member),
-  );
-  const authors = await tx.list(
-    "member",
-    "id IN (SELECT value FROM json_each(?))",
-    JSON.stringify([...new Set(people)]),
-  );
-  const bylines = Object.fromEntries(
-    authors.map((m) => [
-      m.id,
-      { name: m.displayName || m.realName, active: m.active, avatar: m.avatar },
-    ]),
-  );
+    ...reactions.map((row) => row.member),
+  ]);
   if (query.view === "table")
     for (const row of replies) {
       if (row.lead) row.summary = sentence(row.lead, bylines, targets);

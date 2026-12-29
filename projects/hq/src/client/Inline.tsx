@@ -4,7 +4,7 @@ import type { Calls } from "../http.ts";
 import { Popover } from "./Controls.tsx";
 
 export const ReadContext = createContext<
-  (Calls["readPost"]["output"] & { jump: (id: string) => void }) | null
+  (Pick<Calls["readPost"]["output"], "targets" | "bylines"> & { jump: (id: string) => void }) | null
 >(null);
 
 export function Token({ item }: { item: Extract<Inline, { kind: "citation" | "mention" }> }) {

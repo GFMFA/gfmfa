@@ -93,7 +93,7 @@ test("only the author can edit the current version and readers see title history
   await assert.rejects(revise(env, orgAdmin, revised));
   await revise(env, writer, revised);
   await assert.rejects(revise(env, writer, { ...revised, title: "旧草稿" }), /版本|更新/);
-  const versions = await history(env, orgAdmin, { id: first.entry });
+  const { versions } = await history(env, orgAdmin, { id: first.entry });
   assert.deepEqual(
     versions.map((v) => [v.title, v.summary]),
     [
@@ -138,7 +138,7 @@ test("each reaction keeps its identity and never marks a Post read", async () =>
     (await view()).reactions.map((r) => [r.member, r.symbol]),
     [[id, symbol]],
   );
-  assert.equal((await history(env, member, { id: post.entry })).length, 1);
+  assert.equal((await history(env, member, { id: post.entry })).versions.length, 1);
   assert.equal((await activity(env, member)).ambient.length, 1);
   assert.deepEqual((await activity(env, orgAdmin)).direct, []);
   await react(env, member, { ...reaction, active: false });
@@ -321,7 +321,7 @@ test("an attachment-only Post claims the completed upload without creating a Dri
   assert.deepEqual((await drive(env, writer, { space: "commons" })).items, []);
   await revise(env, writer, { id: head.entry, version: 1, blocks: [prose("改用文字")] });
   assert.equal(
-    (await history(env, orgAdmin, { id: head.entry }))[0].assets[completed.handle].name,
+    (await history(env, orgAdmin, { id: head.entry })).assets[completed.handle].name,
     "展签.png",
   );
 });

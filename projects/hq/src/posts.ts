@@ -6,7 +6,7 @@ import { type Change, requireThat, transact } from "./database.ts";
 import { resolveItems } from "./drive.ts";
 import { assets, claimAttachments } from "./handles.ts";
 import { checksum } from "./ledger.ts";
-import { page, type Query } from "./page.ts";
+import { identify, page, type Query } from "./page.ts";
 import { reference as isReference } from "./projections.ts";
 import type { Entry, Member } from "./records.ts";
 import { access, canRead, writable } from "./scope.ts";
@@ -256,7 +256,7 @@ export async function history(env: Env, token: string, { id }: { id: string }) {
       me,
       versions.flatMap((v) => v.blocks.filter(isReference).map((link) => link.data.target)),
     );
-    return versions.map((v) => ({ ...v, assets: files, links }));
+    return { versions, assets: files, links, ...(await identify(tx, entry.post, versions)) };
   });
 }
 

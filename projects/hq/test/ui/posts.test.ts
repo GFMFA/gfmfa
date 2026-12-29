@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lock, pin, publish } from "../../src/posts.ts";
+import { home } from "../../src/admission.ts";
+import { lock, pin, publish, revise } from "../../src/posts.ts";
 import { erase } from "../../src/trash.ts";
-import { opening } from "../post-data.ts";
+import { opening, prose } from "../post-data.ts";
 import { bootstrap, colleague } from "../site.ts";
 import { capture, session, visit } from "./browser.ts";
 
@@ -453,4 +454,41 @@ test("the active reply caret stays visible as the mobile viewport shrinks", asyn
   await page.getByText("第 1 轮选片", { exact: true }).scrollIntoViewIfNeeded();
   const first = await page.getByText("第 1 轮选片", { exact: true }).boundingBox();
   assert.ok(first && first.y >= 0 && first.y < 410);
+});
+
+// #107: a historical mention and citation are resolved even if absent from the current text.
+test("version comparison resolves mentions and citations used only in the old version", async (t) => {
+  const setup = await visit(t);
+  const { page, env, messages } = setup;
+  const writer = await bootstrap(env, messages);
+  const colleagueId = (await home(env, await colleague(setup, writer))).me.id;
+  const head = await publish(env, writer, opening("说明"));
+  const early = await publish(env, writer, { ...opening("原始材料"), post: head.post });
+  const update = await publish(env, writer, {
+    ...opening(""),
+    post: head.post,
+    blocks: [
+      {
+        ...prose(""),
+        data: [
+          {
+            kind: "paragraph",
+            content: [
+              { kind: "mention", member: colleagueId },
+              { kind: "text", text: " 参考 " },
+              { kind: "citation", entry: early.entry },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  await revise(env, writer, { id: update.entry, version: 1, blocks: [prose("后来改成纯文字")] });
+  await session(page, env.ORIGIN, writer);
+  await page.goto(`${env.ORIGIN}/?post=${head.post}`);
+  await page.getByRole("button", { name: "已编辑" }).click();
+  const comparison = page.getByRole("dialog", { name: "编辑记录" });
+  await comparison.getByText("后来改成纯文字").waitFor();
+  assert.match(await comparison.innerText(), /@李澄/);
+  assert.equal(await comparison.getByRole("button", { name: "帖内引用 #2" }).count(), 1);
 });
