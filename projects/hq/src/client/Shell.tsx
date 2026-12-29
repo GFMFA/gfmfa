@@ -5,7 +5,7 @@ import { useLoad } from "./api.ts";
 import { Popover } from "./Controls.tsx";
 import { SpacePage, Spaces } from "./Spaces.tsx";
 import { type Summary, spacePath, VisibleSpaces } from "./scope.ts";
-import { useSession } from "./session.ts";
+import { deviceStorage, useSession } from "./session.ts";
 import "./shell.css";
 import "./reading.css";
 
@@ -108,7 +108,9 @@ function Links({
 }
 
 function Rail({ path, spaces }: { path: string; spaces: Summary[] }) {
-  const [fold, setFold] = useState(() => localStorage.getItem("rail") === "fold");
+  const [fold, setFold] = useState(
+    () => deviceStorage(() => localStorage.getItem("rail")) === "fold",
+  );
   return (
     <aside className={`panel rail${fold ? " folded" : ""}`}>
       <div className="row muted">
@@ -117,7 +119,7 @@ function Rail({ path, spaces }: { path: string; spaces: Summary[] }) {
           type="button"
           aria-expanded={!fold}
           onClick={() => {
-            localStorage.setItem("rail", fold ? "normal" : "fold");
+            deviceStorage(() => localStorage.setItem("rail", fold ? "normal" : "fold"));
             setFold(!fold);
           }}
         >

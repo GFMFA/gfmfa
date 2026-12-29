@@ -124,10 +124,13 @@ export function useUpdate(
           set({ ...result, reading });
         })
         .catch((error) => {
-          if (live && error instanceof HttpError && error.status === 404) {
-            forgetPost(post.id);
+          if (!live) return;
+          if (error instanceof HttpError && error.status === 404) {
             set(null);
+            forgetPost(post.id);
+            return;
           }
+          console.warn("Unable to refresh the open Post. Will retry at the next foreground check.");
         });
     }
     window.addEventListener("hq-refresh", refresh);

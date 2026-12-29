@@ -1,10 +1,11 @@
 import { createRoot } from "react-dom/client";
 import type { Start } from "../index.ts";
 import { Admission } from "./Admission.tsx";
-import { cleanDrafts } from "./session.ts";
+import { cleanDrafts, deviceStorage } from "./session.ts";
 import "./theme.css";
 
-document.documentElement.dataset.theme = localStorage.getItem("theme") ?? "light dark";
+document.documentElement.dataset.theme =
+  deviceStorage(() => localStorage.getItem("theme")) ?? "light dark";
 window.addEventListener("pageshow", (event) => {
   if (event.persisted) location.reload();
 });

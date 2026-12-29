@@ -5,6 +5,7 @@ import { ErrorText, Loading } from "./Controls.tsx";
 import { stamp } from "./PostList.tsx";
 import { ProfilePhoto } from "./Profiles.tsx";
 import { type Summary, spacePath } from "./scope.ts";
+import { deviceStorage } from "./session.ts";
 
 function Email({ me, update }: { me: Member; update: (me: Member) => void }) {
   const [editing, setEditing] = useState(false);
@@ -75,7 +76,9 @@ function Email({ me, update }: { me: Member; update: (me: Member) => void }) {
 }
 
 function Theme() {
-  const [theme, setTheme] = useState(localStorage.getItem("theme") ?? "light dark");
+  const [theme, setTheme] = useState(
+    () => deviceStorage(() => localStorage.getItem("theme")) ?? "light dark",
+  );
   return (
     <fieldset className="block">
       <legend>外观</legend>
@@ -90,7 +93,7 @@ function Theme() {
                 checked={theme === key}
                 onChange={() => {
                   setTheme(key);
-                  localStorage.setItem("theme", key);
+                  deviceStorage(() => localStorage.setItem("theme", key));
                   document.documentElement.dataset.theme = key;
                 }}
               />
@@ -146,10 +149,7 @@ export default function Personal({
   function leave(all: boolean) {
     task.run(async () => {
       await call("signOut", { all });
-      for (const key of Object.keys(localStorage))
-        if (key.startsWith("draft:")) localStorage.removeItem(key);
-      sessionStorage.clear();
-      location.replace("/");
+      window.dispatchEvent(new Event("hq-session-ended"));
     });
   }
   if (location.pathname === "/me/posts") return <Mine spaces={spaces} />;

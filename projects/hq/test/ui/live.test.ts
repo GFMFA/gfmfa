@@ -577,3 +577,49 @@ test("active Post lists drop erased titles at the foreground check", async (t) =
   await title.waitFor({ state: "detached" });
   await page.getByRole("link", { name: /明天见/ }).waitFor();
 });
+
+// #107 and https://developer.mozilla.org/en-US/docs/Web/API/Window/localStorage#exceptions
+test("a browser storage denial cannot strand a forced sign-out on a hidden page", async (t) => {
+  const setup = await visit(t);
+  const { page, env, messages } = setup;
+  const lead = await bootstrap(env, messages);
+  const member = await colleague(setup, lead);
+  await publish(env, member, opening("会话内资料"));
+  await session(page, env.ORIGIN, member);
+  await page.clock.install();
+  await page.goto(env.ORIGIN);
+  await page.getByText("会话内资料").waitFor();
+  await page.evaluate(() => {
+    for (const name of ["localStorage", "sessionStorage"])
+      Object.defineProperty(window, name, {
+        get() {
+          throw new DOMException("Storage access denied", "SecurityError");
+        },
+      });
+  });
+  await forceSignOut(env, lead, { id: (await home(env, member)).me.id });
+  await page.clock.fastForward(30000);
+  await page.getByRole("heading", { name: "邮箱验证码登录" }).waitFor();
+  assert.doesNotMatch(await page.locator("body").innerText(), /会话内资料/);
+});
+
+// #107 and https://developer.mozilla.org/en-US/docs/Web/API/Window/localStorage#exceptions
+test("a storage-restricted reader can still publish with an explicit draft warning", async (t) => {
+  const { env, page, messages } = await visit(t);
+  const member = await bootstrap(env, messages);
+  await session(page, env.ORIGIN, member);
+  await page.addInitScript(() => {
+    for (const name of ["localStorage", "sessionStorage"])
+      Object.defineProperty(window, name, {
+        get() {
+          throw new DOMException("Storage access denied", "SecurityError");
+        },
+      });
+  });
+  await page.goto(env.ORIGIN);
+  await page.getByRole("button", { name: "发新帖" }).click();
+  await page.getByRole("textbox", { name: "正文", exact: true }).fill("保留这条回复");
+  await page.getByText(/本机无法保存草稿/).waitFor();
+  await page.getByRole("button", { name: "发布帖子" }).click();
+  await page.getByRole("article").getByText("保留这条回复").waitFor();
+});

@@ -11,7 +11,7 @@ import { createEditor, readEditor } from "./editor.ts";
 import { Insert, QuickCitations } from "./Insert.tsx";
 import { Browse, Links, pointer } from "./References.tsx";
 import type { Summary } from "./scope.ts";
-import { canSave } from "./session.ts";
+import { canSave, deviceStorage } from "./session.ts";
 
 interface Props {
   space: Summary;
@@ -58,7 +58,7 @@ function useDraft({ me, space, post, shared, edit, replyTo, assets = {} }: Props
     block?: Prose;
   }>(
     () =>
-      JSON.parse(localStorage.getItem(key) ?? "null") ?? {
+      JSON.parse(deviceStorage(() => localStorage.getItem(key)) ?? "null") ?? {
         operation: crypto.randomUUID(),
         sourceGroup: crypto.randomUUID(),
         title: edit?.title ?? "",
@@ -135,13 +135,12 @@ export default function Composer(props: Props) {
       window.clearTimeout(timeout);
       if (!canSave(space.id, post) || removed.current || timeout === undefined) return;
       timeout = undefined;
-      try {
-        draft.block = readEditor(view, id)[0];
+      draft.block = readEditor(view, id)[0];
+      const saved = deviceStorage(() => {
         localStorage.setItem(key, JSON.stringify(draft));
-        setSaveError("");
-      } catch {
-        setSaveError("本机无法保存草稿，请先复制正文。");
-      }
+        return true;
+      });
+      setSaveError(saved ? "" : "本机无法保存草稿，请先复制正文。");
     };
     const queue = () => {
       window.clearTimeout(timeout);
@@ -187,7 +186,7 @@ export default function Composer(props: Props) {
               title: edit.seq === 1 ? title : undefined,
             });
             removed.current = true;
-            localStorage.removeItem(key);
+            deviceStorage(() => localStorage.removeItem(key));
             sent(edit.post, edit.id);
             return;
           }
@@ -200,7 +199,7 @@ export default function Composer(props: Props) {
             replyTo: replyTo?.id,
           });
           removed.current = true;
-          localStorage.removeItem(key);
+          deviceStorage(() => localStorage.removeItem(key));
           sent(result.post, result.entry);
         });
       }}

@@ -6,7 +6,7 @@ type Home = NonNullable<Start["home"]>;
 
 const revoked = new Set<string>();
 
-export function cleanDrafts(home?: Home) {
+function removeDrafts(home?: Home) {
   for (const key of Object.keys(localStorage)) {
     const [type, member, space, since] = key.split(":");
     if (
@@ -16,16 +16,37 @@ export function cleanDrafts(home?: Home) {
     )
       localStorage.removeItem(key);
   }
-  if (!home) sessionStorage.clear();
+}
+
+export function deviceStorage<T>(access: () => T) {
+  try {
+    return access();
+  } catch (error) {
+    if (
+      !(
+        error instanceof DOMException &&
+        ["SecurityError", "QuotaExceededError"].includes(error.name)
+      )
+    )
+      throw error;
+    console.warn("Browser storage unavailable.");
+  }
+}
+
+export function cleanDrafts(home?: Home) {
+  deviceStorage(() => removeDrafts(home));
+  if (!home) deviceStorage(() => sessionStorage.clear());
 }
 
 const removedPosts = new Set<string>();
 export function forgetPost(id: string) {
   removedPosts.add(id);
-  for (const key of Object.keys(localStorage)) {
-    const [kind, , , , post] = key.split(":");
-    if (kind === "draft" && post === id) localStorage.removeItem(key);
-  }
+  deviceStorage(() => {
+    for (const key of Object.keys(localStorage)) {
+      const [kind, , , , post] = key.split(":");
+      if (kind === "draft" && post === id) localStorage.removeItem(key);
+    }
+  });
 }
 export function canSave(space: string, post?: string) {
   return !revoked.has(space) && (!post || !removedPosts.has(post));
@@ -60,13 +81,20 @@ export function useSession(
       busy = true;
       outdated = false;
       try {
-        const current = await call("home", {});
-        if (!live) return;
+        const current = await call("home", {}).catch(() => {
+          console.warn(
+            "Unable to refresh HQ access. Will retry on reconnect or the next foreground check.",
+          );
+        });
+        if (!live || !current) return;
         markLost(previous, current);
         if (revoked.size) {
           document.documentElement.hidden = true;
-          cleanDrafts(current);
-          location.reload();
+          try {
+            cleanDrafts(current);
+          } finally {
+            location.reload();
+          }
           return;
         }
         // A committed local change can race an older reconnect response.
@@ -75,8 +103,6 @@ export function useSession(
         previous = current;
         spaces(current.spaces);
         identity(current.me);
-      } catch {
-        // A connection failure says nothing about membership. Recheck on reconnect.
       } finally {
         busy = false;
         if (live && outdated) void refresh();
@@ -85,8 +111,11 @@ export function useSession(
     function signedOut() {
       for (const space of previous.spaces) revoked.add(space.id);
       document.documentElement.hidden = true;
-      cleanDrafts();
-      location.replace("/");
+      try {
+        cleanDrafts();
+      } finally {
+        location.replace("/");
+      }
     }
     window.addEventListener("hq-session-ended", signedOut);
     const timer = window.setInterval(refresh, 20000);
