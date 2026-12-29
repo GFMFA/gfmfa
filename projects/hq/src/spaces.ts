@@ -146,6 +146,7 @@ export async function membership(
     } else {
       requireThat(me.id !== member);
       delete space.joined[member];
+      if (space.managers.includes(member)) tx.audit(me.id, "dismiss", member, id);
       space.managers = space.managers.filter((m) => m !== member);
       tx.effects.push({ kind: "remove", subject: member, space: id });
     }
@@ -164,6 +165,7 @@ export async function leave(
     const space = await access(tx, me, id);
     requireThat(space.private);
     delete space.joined[me.id];
+    if (space.managers.includes(me.id)) tx.audit(me.id, "step-down", me.id, id);
     space.managers = space.managers.filter((manager) => manager !== me.id);
     if (!Object.keys(space.joined).length) {
       requireThat(confirm, "退出后此私密空间将永久无法访问，请确认退出。", 409);
@@ -295,6 +297,13 @@ export async function makePrivate(
     tx.put("space", { ...space, private: true, managers, joined, follows: {} });
     tx.effects.push({ kind: "private", subject: id, members, managers });
     tx.audit(me.id, "make-private", id, id);
+    for (const prior of space.managers) {
+      if (!managers.includes(prior))
+        tx.audit(me.id, prior === me.id ? "step-down" : "dismiss", prior, id);
+    }
+    for (const member of managers) {
+      if (!space.managers.includes(member)) tx.audit(me.id, "appoint", member, id);
+    }
     for (const member of members) {
       tx.audit(me.id, "add", member, id);
       if (member !== me.id)

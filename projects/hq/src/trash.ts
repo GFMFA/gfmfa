@@ -141,6 +141,7 @@ export async function trash(env: Env, token: string, target: Target & { reason?:
       );
     }
     if (whole) {
+      if (post.pinned) tx.audit(me.id, "unpin", post.id, post.space);
       tx.put("post", { ...post, trashed: true, quietThrough: tx.revision + 1, pinned: undefined });
       return { removal };
     }
@@ -372,6 +373,7 @@ export async function erase(env: Env, token: string, input: Permanent) {
     };
     tx.effects.push(plan);
     await scrub(tx, plan);
+    if (whole && post.pinned) tx.audit(me.id, "unpin", post.id, post.space);
     if (moderation) {
       tx.audit(me.id, "purge", input.id, post.space);
       notify(

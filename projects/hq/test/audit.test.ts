@@ -9,7 +9,18 @@ import { setAdmin } from "../src/members.ts";
 import { audit } from "../src/operations/audit.ts";
 import { pause } from "../src/operations/control.ts";
 import { checkpoint } from "../src/operations/recovery.ts";
-import { archive, createSpace, dispose } from "../src/spaces.ts";
+import { pin, publish } from "../src/posts.ts";
+import {
+  archive,
+  createSpace,
+  dispose,
+  leave,
+  makePrivate,
+  manager,
+  membership,
+} from "../src/spaces.ts";
+import { erase, trash } from "../src/trash.ts";
+import { opening } from "./post-data.ts";
 import { afterBatch, bootstrap, colleague, noWrites, site } from "./site.ts";
 
 // #101 event inventory. The operator alone gets audit records.
@@ -229,4 +240,83 @@ test("a contradictory outcome cannot authorize a handoff", async () => {
   await env.VAULT.put("ledger/head", JSON.stringify({ hash, position }));
   await pause(env, { incident: "transfer" });
   await assert.rejects(checkpoint(env), /conflict|contradict/i);
+});
+
+// #101: conversion and the resulting Space Manager changes share a single revision.
+test("Space conversion accounts for each new and departing Space Manager", async () => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const leader = await bootstrap(env, messages);
+  const peer = await colleague(setup, leader);
+  const a = (await home(env, leader)).me.id;
+  const b = (await home(env, peer)).me.id;
+  const room = await createSpace(env, leader, { name: "未公开的规划" });
+  await makePrivate(env, leader, { ...room, managers: [b], members: [a, b], excluded: [] });
+  const events = (await audit(env)).filter((row) => row.space === room.id);
+  const change = events.find((row) => row.action === "make-private");
+  assert.ok(change);
+  const handover = events.filter(
+    (row) => row.revision === change.revision && ["step-down", "appoint"].includes(row.action),
+  );
+  assert.deepEqual(handover.map((r) => [r.action, r.actor, r.target]).sort(), [
+    ["appoint", a, b],
+    ["step-down", a, a],
+  ]);
+  assert.doesNotMatch(JSON.stringify(events), /未公开的规划/);
+});
+
+// #101: leaving and removal have different actors but both end stewardship.
+test("leaving and removal record the associated end of Space authority", async () => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const lead = await bootstrap(env, messages);
+  const peer = await colleague(setup, lead);
+  const who = (await home(env, peer)).me.id;
+  const actor = (await home(env, lead)).me.id;
+  const space = await createSpace(env, lead, { name: "内部方案", private: true });
+  for (const voluntary of [false, true]) {
+    await membership(env, lead, { ...space, member: who, add: true });
+    await manager(env, lead, { ...space, member: who, appoint: true });
+    if (voluntary) await leave(env, peer, space);
+    else await membership(env, lead, { ...space, member: who, add: false });
+  }
+  const entries = (await audit(env)).filter((row) => row.space === space.id && row.target === who);
+  for (const [action, consequence, by] of [
+    ["leave", "step-down", who],
+    ["remove", "dismiss", actor],
+  ]) {
+    const event = entries.find((row) => row.action === action);
+    assert.ok(event);
+    const end = entries.filter(
+      (row) => row.revision === event.revision && row.action === consequence,
+    );
+    assert.deepEqual(
+      end.map((row) => row.actor),
+      [by],
+    );
+  }
+});
+
+// #101 and #107: automatic unpinning is a Space governance effect.
+test("an automatic unpin shares the revision of the whole Post's removal", async () => {
+  const setup = await site();
+  const { env, messages } = setup;
+  const lead = await bootstrap(env, messages);
+  const author = await colleague(setup, lead);
+  for (const action of ["trash", "purge"]) {
+    const { post } = await publish(env, author, opening("暂时置顶"));
+    await pin(env, lead, { id: post, pinned: true });
+    const target = { id: post, kind: "post" as const };
+    if (action === "trash") await trash(env, lead, target);
+    else await erase(env, lead, { ...target, fromTrash: false, confirm: true });
+    const events = (await audit(env)).filter(
+      (row) => row.space === "commons" && row.target === post,
+    );
+    const removal = events.find((row) => row.action === action);
+    assert.ok(removal);
+    assert.deepEqual(
+      events.filter((row) => row.action === "unpin").map((row) => [row.actor, row.revision]),
+      [[(await home(env, lead)).me.id, removal.revision]],
+    );
+  }
 });
