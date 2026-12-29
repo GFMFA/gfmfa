@@ -85,6 +85,7 @@ export interface Entry {
 }
 
 export interface Removal {
+  removal: string;
   id: string;
   kind: "entry" | "post";
   post: string;

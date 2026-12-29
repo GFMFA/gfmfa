@@ -116,7 +116,12 @@ const actions = {
     trashItem,
   ),
   eraseItem: action(
-    member.extend({ version: z.int().optional(), fromTrash: z.boolean(), confirm: z.boolean() }),
+    member.extend({
+      version: z.int().optional(),
+      removal: z.uuid().optional(),
+      fromTrash: z.boolean(),
+      confirm: z.boolean(),
+    }),
     eraseItem,
   ),
   myPosts: action(z.strictObject({}), myPosts),
@@ -142,8 +147,11 @@ const actions = {
   ),
   bin: action(z.strictObject({ space: space.shape.id }), bin),
   trash: action(target.extend({ reason: z.string().trim().max(160).optional() }), trash),
-  restore: action(member, restore),
-  erase: action(target.extend({ confirm: z.boolean(), fromTrash: z.boolean() }), erase),
+  restore: action(member.extend({ removal: z.uuid() }), restore),
+  erase: action(
+    target.extend({ removal: z.uuid().optional(), confirm: z.boolean(), fromTrash: z.boolean() }),
+    erase,
+  ),
   history: action(member, history),
   revise: action(document.extend({ id: z.uuid(), version: z.int().positive() }), revise),
   react: action(member.extend({ symbol: z.string().max(4), active: z.boolean() }), react),

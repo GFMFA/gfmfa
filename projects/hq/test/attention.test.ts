@@ -137,14 +137,14 @@ test("Trash and archive retire both classes of unread activity", async () => {
   };
   const first = await add();
   await read([first.entry]);
-  await trash(env, writer, { kind: "entry", id: first.entry });
+  const firstRemoval = await trash(env, writer, { kind: "entry", id: first.entry });
   await read([]);
-  await restore(env, writer, { id: first.entry });
+  await restore(env, writer, { ...firstRemoval, id: first.entry });
   await read([]);
   await add();
-  await trash(env, writer, { kind: "post", id: head.post });
+  const postRemoval = await trash(env, writer, { kind: "post", id: head.post });
   await read([]);
-  await restore(env, writer, { id: head.post });
+  await restore(env, writer, { ...postRemoval, id: head.post });
   await read([]);
   await add();
   await archive(env, writer, { ...room, archive: true });

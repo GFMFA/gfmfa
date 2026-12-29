@@ -62,6 +62,10 @@ function canUndo(row: Pick<Removal, "actor" | "steward">, me: Member, manages: b
   return manages || (!row.steward && row.actor === me.id);
 }
 
+function checkRemoval(row: Pick<Removal, "removal">, removal?: string) {
+  requireThat(row.removal === removal, "回收站内容已变化，请刷新后重新确认。", 409);
+}
+
 export function notify(
   tx: Change,
   kind: "trash" | "purge",
@@ -112,7 +116,9 @@ export async function trash(env: Env, token: string, target: Target & { reason?:
     requireThat(!post.locked || manages, "帖子已锁定，暂时不能移入回收站。", 409);
     const whole = target.kind === "post";
     requireThat(!post.trashed && (whole || (entry && !entry.trashed)));
+    const removal = opaque();
     tx.put("trash", {
+      removal,
       id: target.id,
       kind: target.kind,
       post: post.id,
@@ -136,7 +142,7 @@ export async function trash(env: Env, token: string, target: Target & { reason?:
     }
     if (whole) {
       tx.put("post", { ...post, trashed: true, quietThrough: tx.revision + 1, pinned: undefined });
-      return;
+      return { removal };
     }
     requireThat(entry);
     tx.put("entry", { ...entry, quietThrough: tx.revision + 1, trashed: true });
@@ -147,18 +153,24 @@ export async function trash(env: Env, token: string, target: Target & { reason?:
           entry.id,
         ),
       );
+    return { removal };
   });
 }
 
-export async function restore(env: Env, token: string, { id }: { id: string }) {
+export async function restore(
+  env: Env,
+  token: string,
+  { id, removal }: Pick<Removal, "id" | "removal">,
+) {
   return transact(env, async (tx) => {
     const me = await actor(tx, token);
     const row = await tx.get("trash", id);
-    if (!row) return restoreDrive(tx, me, id);
+    if (!row) return restoreDrive(tx, me, id, removal);
     requireThat(row.expires > tx.now);
     const space = await access(tx, me, row.space);
     writable(space);
     requireThat(canUndo(row, me, steward(space, me)));
+    checkRemoval(row, removal);
     const post = await tx.get("post", row.post);
     requireThat(post);
     requireThat(!post.locked || steward(space, me), "帖子已锁定，请先联系空间负责人。", 409);
@@ -247,7 +259,7 @@ export async function bin(env: Env, token: string, { space }: { space: string })
   });
 }
 
-export type Permanent = Target & { fromTrash: boolean; confirm: boolean };
+export type Permanent = Target & { removal?: string; fromTrash: boolean; confirm: boolean };
 type Erasure = Extract<Effect, { kind: "erase" }>;
 
 export function scrubReasons(tx: Change, targets: string[]) {
@@ -326,6 +338,7 @@ export async function erase(env: Env, token: string, input: Permanent) {
     requireThat(
       input.fromTrash === !!row && (!row || (row.expires > tx.now && canUndo(row, me, manages))),
     );
+    if (row) checkRemoval(row, input.removal);
     const whole = input.kind === "post";
     requireThat(whole || !post.trashed);
     if (whole && !manages) {
@@ -467,7 +480,9 @@ export async function trashItem(
     requireThat(root && !root.removed && root.version === input.version);
     const { tree, moderation } = await treeAuthority(tx, me, root);
     const live = tree.filter((item) => !item.removed);
+    const removal = opaque();
     tx.put("recycled", {
+      removal,
       id: root.id,
       kind: root.kind,
       parent: root.parent,
@@ -491,15 +506,17 @@ export async function trashItem(
       );
       tx.audit(me.id, "trash", root.id, root.space);
     }
+    return { removal };
   });
 }
 
-async function restoreDrive(tx: Change, me: Member, id: string) {
+async function restoreDrive(tx: Change, me: Member, id: string, removal: string) {
   const row = await tx.get("recycled", id);
   const root = await tx.get("item", id);
   requireThat(row && row.expires > tx.now && root?.removed === id);
   const { tree, governs } = await treeAuthority(tx, me, root);
   requireThat(canUndo(row, me, governs));
+  checkRemoval(row, removal);
   if (root.parent)
     requireThat(!(await tx.get("item", root.parent))?.removed, "请先恢复上级文件夹。", 409);
   await ancestors(tx, root);
@@ -513,6 +530,7 @@ async function restoreDrive(tx: Change, me: Member, id: string) {
 }
 
 interface EraseItem {
+  removal?: string;
   id: string;
   version?: number;
   fromTrash: boolean;
@@ -552,6 +570,7 @@ export async function eraseItem(env: Env, token: string, input: EraseItem) {
       requireThat(
         root.removed === root.id && row && row.expires > tx.now && canUndo(row, me, governs),
       );
+      checkRemoval(row, input.removal);
     } else requireThat(!root.removed && root.version === input.version);
     removeTree(tx, root, tree);
     if (moderation) {

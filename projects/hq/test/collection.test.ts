@@ -31,11 +31,11 @@ test("collection keeps copies and Trash, then waits through quarantine before de
   await sweep(15);
   await sweep(24 * 60);
   assert.equal(remote.objects.size, 1);
-  await trashItem(env, token, { id: other.id, version: 1 });
+  const receipt = await trashItem(env, token, { id: other.id, version: 1 });
   await sweep(15);
   await sweep(24 * 60);
   assert.equal(remote.objects.size, 1);
-  await eraseItem(env, token, { id: other.id, confirm: true, fromTrash: true });
+  await eraseItem(env, token, { id: other.id, confirm: true, ...receipt, fromTrash: true });
   await sweep(15);
   await sweep(24 * 60 - 15);
   assert.equal(remote.objects.size, 1);

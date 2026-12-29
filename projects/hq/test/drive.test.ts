@@ -77,22 +77,26 @@ test("recursive Folder Trash checks every creator and preserves earlier removals
   const a = await folder(env, writer, { space: "commons", parent: root.id, name: "成果" });
   const b = await folder(env, writer, { space: "commons", parent: a.id, name: "文字" });
   const c = await folder(env, other, { space: "commons", parent: b.id, name: "附件" });
-  await trashItem(env, other, { id: c.id, version: c.version });
+  const childRemoval = await trashItem(env, other, { id: c.id, version: c.version });
   const [earlier] = await bin(env, other, { space: "commons" });
   await assert.rejects(trashItem(env, writer, { id: root.id, version: root.version }));
   assert.equal((await drive(env, other, { space: "commons" })).items[0].name, "底稿");
-  await trashItem(env, admin, { id: root.id, version: root.version, reason: "旧稿" });
+  const rootRemoval = await trashItem(env, admin, {
+    id: root.id,
+    version: root.version,
+    reason: "旧稿",
+  });
   assert.deepEqual((await drive(env, writer, { space: "commons" })).items, []);
   await assert.rejects(drive(env, admin, { space: "commons", parent: b.id }));
-  await assert.rejects(restore(env, writer, { id: root.id }));
-  await assert.rejects(restore(env, other, { id: c.id }), /上级/);
+  await assert.rejects(restore(env, writer, { ...rootRemoval, id: root.id }));
+  await assert.rejects(restore(env, other, { ...childRemoval, id: c.id }), /上级/);
   const notes = (await activity(env, writer)).notices;
   assert.equal(notes.length, 1);
   assert.equal(notes[0].reason, "旧稿");
-  await restore(env, admin, { id: root.id });
+  await restore(env, admin, { ...rootRemoval, id: root.id });
   assert.deepEqual((await drive(env, writer, { space: "commons", parent: b.id })).items, []);
   assert.equal((await bin(env, other, { space: "commons" }))[0].expires, earlier.expires);
-  await restore(env, other, { id: c.id });
+  await restore(env, other, { ...childRemoval, id: c.id });
   assert.equal(
     (await drive(env, writer, { space: "commons", parent: b.id })).items[0].name,
     "附件",
@@ -107,15 +111,21 @@ test("permanent Folder removal respects steward priority and scrubs the complete
   const writer = await colleague(setup, lead);
   const root = await folder(env, writer, { space: "commons", name: "修订" });
   const child = await folder(env, writer, { space: "commons", parent: root.id, name: "底稿" });
-  await trashItem(env, lead, { id: child.id, version: child.version, reason: "重复目录" });
+  const receipt = await trashItem(env, lead, {
+    id: child.id,
+    version: child.version,
+    reason: "重复目录",
+  });
   const target = { id: root.id, version: root.version, fromTrash: false, confirm: true };
   await assert.rejects(eraseItem(env, writer, target));
   await assert.rejects(trashItem(env, writer, target));
-  await assert.rejects(eraseItem(env, writer, { ...target, id: child.id, fromTrash: true }));
+  await assert.rejects(
+    eraseItem(env, writer, { ...target, id: child.id, ...receipt, fromTrash: true }),
+  );
   await assert.rejects(eraseItem(env, lead, { ...target, confirm: false }));
   await eraseItem(env, lead, target);
   assert.deepEqual(await bin(env, lead, { space: "commons" }), []);
-  await assert.rejects(restore(env, lead, { id: child.id }));
+  await assert.rejects(restore(env, lead, { ...receipt, id: child.id }));
   const notices = (await activity(env, writer)).notices;
   assert.equal(notices.filter((n) => n.kind === "purge").length, 1);
   assert.doesNotMatch(JSON.stringify(notices), /重复目录|底稿|修订/);
@@ -134,9 +144,9 @@ test("an empty Folder contributes to private conversion until permanently erased
   assert.ok((await selection(env, admin, room)).selected.includes(creator));
   const proposal = { ...room, managers: [actor], members: [actor], excluded: [] };
   assert.deepEqual(await makePrivate(env, admin, proposal), { excluded: [creator] });
-  await trashItem(env, writer, { id: empty.id, version: empty.version });
+  const receipt = await trashItem(env, writer, { id: empty.id, version: empty.version });
   assert.deepEqual(await makePrivate(env, admin, proposal), { excluded: [creator] });
-  await eraseItem(env, writer, { id: empty.id, fromTrash: true, confirm: true });
+  await eraseItem(env, writer, { id: empty.id, ...receipt, fromTrash: true, confirm: true });
   assert.deepEqual((await selection(env, admin, room)).selected, [actor]);
 });
 
@@ -235,9 +245,9 @@ test("only stewards see logical bytes, including copies and recoverable Files", 
   assert.equal((await overview(env, writer, room)).bytes, 10);
   assert.equal((await overview(env, reader, room)).bytes, undefined);
   await assert.rejects(overview(env, admin, room));
-  await trashItem(env, reader, { id: copied.id, version: 1 });
+  const receipt = await trashItem(env, reader, { id: copied.id, version: 1 });
   assert.equal((await overview(env, writer, room)).bytes, 10);
-  await eraseItem(env, reader, { id: copied.id, fromTrash: true, confirm: true });
+  await eraseItem(env, reader, { id: copied.id, ...receipt, fromTrash: true, confirm: true });
   assert.equal((await overview(env, writer, room)).bytes, 5);
   await membership(env, writer, { ...room, member, add: false });
   await leave(env, writer, { ...room, confirm: true });
@@ -338,5 +348,32 @@ test("a late copy retry cannot recreate a purged File", async (t) => {
   assert.deepEqual(
     (await drive(env, owner, { space: "commons" })).items.map((row) => row.id),
     [original.file],
+  );
+});
+
+// #107: the second removal may have new descendants despite sharing the same Folder ID and time.
+test("an old Trash confirmation cannot destroy a newer removal of the same Folder", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 2) });
+  const { env, messages } = await site();
+  const owner = await bootstrap(env, messages);
+  const space = "commons";
+  const a = await folder(env, owner, { name: "旧稿", space });
+  await trashItem(env, owner, a);
+  const [previous] = await bin(env, owner, { space });
+  await restore(env, owner, previous);
+  const [live] = (await drive(env, owner, { space })).items;
+  const current = await organize(env, owner, { ...live, name: "留档" });
+  await folder(env, owner, { name: "最终版", space, parent: current.id });
+  await trashItem(env, owner, current);
+  await assert.rejects(
+    eraseItem(env, owner, { ...previous, fromTrash: true, confirm: true }),
+    /已变化/,
+  );
+  const [latest] = await bin(env, owner, { space });
+  await restore(env, owner, latest);
+  const kept = await drive(env, owner, { space, parent: a.id });
+  assert.deepEqual(
+    kept.items.map((row) => row.name),
+    ["最终版"],
   );
 });

@@ -22,7 +22,7 @@ test("retracting an opening hides its title and history without touching later r
   });
   await react(env, other, { id: post.entry, symbol: "👍", active: true });
   await assert.rejects(trash(env, author, { kind: "post", id: post.post }), /撤回主帖/);
-  await trash(env, author, { kind: "entry", id: post.entry });
+  const receipt = await trash(env, author, { kind: "entry", id: post.entry });
   const page = await readPost(env, other, { id: post.post });
   assert.equal(page.opening.seq, 1);
   assert.ok(page.opening.unavailable);
@@ -38,7 +38,7 @@ test("retracting an opening hides its title and history without touching later r
     (await bin(env, author, { space: "commons" })).map((row) => row.id),
     [post.entry],
   );
-  await restore(env, author, { id: post.entry });
+  await restore(env, author, { ...receipt, id: post.entry });
   assert.equal((await readPost(env, other, { id: post.post })).opening.title, "初稿");
   await trash(env, other, { kind: "entry", id: reply.entry });
   await assert.rejects(trash(env, author, { kind: "post", id: post.post }), /撤回主帖/);
@@ -53,25 +53,25 @@ test("steward removal of a Post respects independent replies, notices and pin re
   const head = await publish(env, author, opening("初稿"));
   const a = await publish(env, author, { ...opening("自己的旧回复"), post: head.post });
   const b = await publish(env, author, { ...opening("其他回复"), post: head.post });
-  await trash(env, author, { kind: "entry", id: a.entry });
+  const single = await trash(env, author, { kind: "entry", id: a.entry });
   const [prior] = await bin(env, author, { space: "commons" });
   await pin(env, admin, { id: head.post, pinned: true });
-  await trash(env, admin, { kind: "post", id: head.post, reason: "内容重复" });
+  const group = await trash(env, admin, { kind: "post", id: head.post, reason: "内容重复" });
   await assert.rejects(readPost(env, author, { id: head.post }));
-  await assert.rejects(restore(env, author, { id: head.post }));
-  await assert.rejects(restore(env, author, { id: a.entry }), /帖子/);
-  await assert.rejects(restore(env, admin, { id: b.entry }));
+  await assert.rejects(restore(env, author, { ...group, id: head.post }));
+  await assert.rejects(restore(env, author, { ...single, id: a.entry }), /帖子/);
+  await assert.rejects(restore(env, admin, { ...group, id: b.entry }));
   assert.deepEqual(await posts(env, admin, { space: "commons" }), []);
   assert.equal((await activity(env, author)).notices[0].reason, "内容重复");
   const record = (await bin(env, admin, { space: "commons" })).find((r) => r.id === a.entry);
   assert.equal(record?.expires, prior.expires);
-  await restore(env, admin, { id: head.post });
+  await restore(env, admin, { ...group, id: head.post });
   assert.ok(!(await posts(env, admin, { space: "commons" }))[0].pinned);
   assert.deepEqual(
     (await readPost(env, author, { id: head.post })).replies.map((r) => r.seq),
     [3],
   );
-  await restore(env, author, { id: a.entry });
+  await restore(env, author, { ...single, id: a.entry });
   assert.deepEqual(
     (await readPost(env, admin, { id: head.post })).replies.map((r) => r.seq),
     [2, 3],
@@ -86,11 +86,17 @@ test("a locked Post permits only steward Trash and authorized sensitive erasure"
   const writer = await colleague(setup, admin);
   const root = await publish(env, admin, opening("校对"));
   const reply = await publish(env, writer, { ...opening("错误版本"), post: root.post });
-  await trash(env, admin, { kind: "entry", id: reply.entry, reason: "姓名误植" });
+  const receipt = await trash(env, admin, { kind: "entry", id: reply.entry, reason: "姓名误植" });
   await assert.rejects(
-    erase(env, writer, { kind: "entry", id: reply.entry, confirm: true, fromTrash: true }),
+    erase(env, writer, {
+      kind: "entry",
+      id: reply.entry,
+      confirm: true,
+      ...receipt,
+      fromTrash: true,
+    }),
   );
-  await restore(env, admin, { id: reply.entry });
+  await restore(env, admin, { ...receipt, id: reply.entry });
   await lock(env, admin, { id: root.post, locked: true });
   await assert.rejects(trash(env, writer, { kind: "entry", id: reply.entry }), /锁定/);
   await assert.rejects(
@@ -115,18 +121,18 @@ test("permanent Post erasure handles independent removals and reopens solo autho
   const other = await colleague(setup, steward, "other@example.org");
   const master = await publish(env, writer, opening("记录"));
   const child = await publish(env, other, { ...opening("第二版"), post: master.post });
-  await trash(env, other, { kind: "entry", id: child.entry });
+  const firstRemoval = await trash(env, other, { kind: "entry", id: child.entry });
   const remove = { kind: "post" as const, id: master.post, fromTrash: false, confirm: true };
   await assert.rejects(erase(env, writer, remove));
   await erase(env, steward, remove);
   await assert.rejects(readPost(env, other, { id: master.post }));
   assert.deepEqual(await bin(env, other, { space: "commons" }), []);
-  await assert.rejects(restore(env, other, { id: child.entry }));
+  await assert.rejects(restore(env, other, { ...firstRemoval, id: child.entry }));
   const second = await publish(env, writer, opening("再版"));
   const reply = await publish(env, other, { ...opening("临时"), post: second.post });
   await erase(env, other, { ...remove, kind: "entry", id: reply.entry });
-  await trash(env, writer, { kind: "post", id: second.post });
-  await erase(env, writer, { ...remove, id: second.post, fromTrash: true });
+  const receipt = await trash(env, writer, { kind: "post", id: second.post });
+  await erase(env, writer, { ...remove, id: second.post, ...receipt, fromTrash: true });
   assert.deepEqual(await posts(env, writer, { space: "commons" }), []);
 });
 
@@ -139,7 +145,7 @@ test("scheduled expiry retries in archived Spaces and scrubs prior free text", a
   const writer = await colleague(setup, admin);
   const room = await createSpace(env, admin, { name: "排版" });
   const head = await publish(env, writer, opening("小样", room.id));
-  await trash(env, admin, { id: head.post, kind: "post", reason: "排版测试" });
+  const receipt = await trash(env, admin, { id: head.post, kind: "post", reason: "排版测试" });
   await archive(env, admin, { ...room, archive: true });
   const run = (service = env) => worker.scheduled({ scheduledTime: Date.now() }, service);
   t.mock.timers.tick(30 * 86400000 - 900000);
@@ -149,7 +155,7 @@ test("scheduled expiry retries in archived Spaces and scrubs prior free text", a
   await run(noWrites(env));
   const authorized = await login(setup, env.OWNER);
   assert.deepEqual(await bin(env, authorized, { space: room.id }), []);
-  await assert.rejects(restore(env, authorized, { id: head.post }));
+  await assert.rejects(restore(env, authorized, { ...receipt, id: head.post }));
   t.mock.timers.tick(900000);
   await run();
   const again = await login(setup, "li@example.org");
@@ -167,8 +173,8 @@ test("a steward can still manage the discussion after erasure of its opening", a
   await erase(env, writer, { kind: "entry", id: head.entry, fromTrash: false, confirm: true });
   const target = { kind: "post" as const, id: head.post };
   await assert.rejects(trash(env, writer, target));
-  await trash(env, lead, target);
-  await restore(env, lead, { id: head.post });
+  const receipt = await trash(env, lead, target);
+  await restore(env, lead, { ...receipt, id: head.post });
   const view = await readPost(env, lead, { id: head.post });
   assert.ok(view.opening.unavailable);
   assert.equal(view.replies[0].summary, "请保留讨论");
@@ -184,11 +190,11 @@ test("an author cannot bypass a steward removal by purging the whole Post", asyn
   const writer = await colleague(setup, admin);
   const head = await publish(env, writer, opening("排期"));
   const child = await publish(env, writer, { ...opening("分工"), post: head.post });
-  await trash(env, admin, { kind: "entry", id: child.entry });
+  const receipt = await trash(env, admin, { kind: "entry", id: child.entry });
   await assert.rejects(
     erase(env, writer, { id: head.post, kind: "post", fromTrash: false, confirm: true }),
   );
-  await restore(env, admin, { id: child.entry });
+  await restore(env, admin, { ...receipt, id: child.entry });
   assert.equal((await readPost(env, writer, { id: head.post })).replies[0].summary, "分工");
 });
 
@@ -200,9 +206,15 @@ test("an author can purge a retraction after the last collaborator erases their 
   const author = await colleague(setup, peer);
   const head = await publish(env, author, opening("底稿"));
   const child = await publish(env, peer, { ...opening("暂存"), post: head.post });
-  await trash(env, author, { kind: "entry", id: head.entry });
+  const receipt = await trash(env, author, { kind: "entry", id: head.entry });
   await erase(env, peer, { kind: "entry", id: child.entry, fromTrash: false, confirm: true });
-  await erase(env, author, { kind: "entry", id: head.entry, fromTrash: true, confirm: true });
+  await erase(env, author, {
+    kind: "entry",
+    id: head.entry,
+    ...receipt,
+    fromTrash: true,
+    confirm: true,
+  });
   assert.deepEqual(await bin(env, author, { space: "commons" }), []);
   assert.equal((await readPost(env, peer, { id: head.post })).opening.unavailable, true);
 });
@@ -223,4 +235,39 @@ test("chronological listings keep a retracted opening in its original position",
     rows.map((row) => row.id),
     [last.post, second.post, first.post],
   );
+});
+
+// #107: the contents of a Post can change between two Trash events.
+test("the previous removal cannot authorize a purge of a revised discussion", async () => {
+  const { env, messages } = await site();
+  const member = await bootstrap(env, messages);
+  const { post } = await publish(env, member, opening("初稿"));
+  const target = { id: post, kind: "post" as const };
+  await trash(env, member, target);
+  const [first] = await bin(env, member, { space: "commons" });
+  await restore(env, member, first);
+  await publish(env, member, { ...opening("新内容"), post });
+  await trash(env, member, target);
+  await assert.rejects(
+    erase(env, member, { ...first, ...target, fromTrash: true, confirm: true }),
+    /已变化/,
+  );
+  const [next] = await bin(env, member, { space: "commons" });
+  await restore(env, member, next);
+  assert.equal((await readPost(env, member, target)).replies[0].summary, "新内容");
+});
+
+// #107: delayed restoration must refer to the same removal the Member saw.
+test("a delayed restore cannot undo a second removal", async () => {
+  const { env, messages } = await site();
+  const member = await bootstrap(env, messages);
+  const space = "commons";
+  const { post } = await publish(env, member, opening("等待校对"));
+  const target = { id: post, kind: "post" as const };
+  await trash(env, member, target);
+  const [first] = await bin(env, member, { space });
+  await restore(env, member, first);
+  await trash(env, member, target);
+  await assert.rejects(restore(env, member, first), /已变化/);
+  assert.deepEqual(await posts(env, member, { space }), []);
 });

@@ -344,10 +344,10 @@ test("replay releases inherited Trash on all descendants moved out before purge"
   const inner = await folder(env, admin, { space, name: "保留", parent: outer.id });
   const image = await stored(env, admin, "图.png", png);
   await organize(env, admin, { id: image.file, name: "图.png", version: 1, parent: inner.id });
-  await trashItem(env, admin, outer);
+  const receipt = await trashItem(env, admin, outer);
   const before = await snapshot(env);
   assert.ok(before);
-  await restore(env, admin, { id: outer.id });
+  await restore(env, admin, { ...receipt, id: outer.id });
   const [nested] = (await drive(env, admin, { space, parent: outer.id })).items;
   await organize(env, admin, { ...nested, parent: undefined });
   const original = (await drive(env, admin, { space })).items.find((item) => item.id === outer.id);

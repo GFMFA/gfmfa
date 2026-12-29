@@ -242,9 +242,15 @@ test("conversion recalculates the exact contributors on commit without exposing 
   const p = (await home(env, peer)).me.id;
   const room = await createSpace(env, admin, { name: "招生" });
   const post = await publish(env, writer, opening("计划", room.id));
-  await trash(env, writer, { id: post.post, kind: "post" });
+  const receipt = await trash(env, writer, { id: post.post, kind: "post" });
   assert.deepEqual((await selection(env, admin, room)).selected.sort(), [a, w].sort());
-  await erase(env, writer, { id: post.post, kind: "post", confirm: true, fromTrash: true });
+  await erase(env, writer, {
+    id: post.post,
+    kind: "post",
+    confirm: true,
+    ...receipt,
+    fromTrash: true,
+  });
   assert.deepEqual((await selection(env, admin, room)).selected, [a]);
   const beginning = await publish(env, admin, opening("开会", room.id));
   await publish(env, peer, { ...opening("参加", room.id), post: beginning.post });

@@ -1,16 +1,13 @@
 import { useState } from "react";
-import type { Calls } from "../http.ts";
 import { call, useLoad, useTask } from "./api.ts";
 import { Confirm, ErrorText, Loading } from "./Controls.tsx";
 import type { Summary } from "./scope.ts";
 
-type Row = Calls["bin"]["output"][number];
 export default function Trash({ space }: { space: Summary }) {
   const list = useLoad("bin", { space: space.id });
-  const [pending, set] = useState<Pick<Row, "id" | "at">>();
+  const [pending, set] = useState<string>();
   const chosen =
-    !space.archived &&
-    list.data?.find((row) => !row.restriction && row.id === pending?.id && row.at === pending.at);
+    !space.archived && list.data?.find((row) => !row.restriction && row.removal === pending);
   const task = useTask();
   return (
     <section className="stack">
@@ -37,14 +34,14 @@ export default function Trash({ space }: { space: Summary }) {
                 disabled={task.busy}
                 onClick={() =>
                   task.run(async () => {
-                    await call("restore", { id: row.id });
+                    await call("restore", { id: row.id, removal: row.removal });
                     list.reload();
                   })
                 }
               >
                 恢复
               </button>
-              <button type="button" onClick={() => set({ id: row.id, at: row.at })}>
+              <button type="button" onClick={() => set(row.removal)}>
                 永久删除
               </button>
             </>
@@ -63,11 +60,17 @@ export default function Trash({ space }: { space: Summary }) {
           close={() => set(undefined)}
           accept={async () => {
             if (chosen.kind === "file" || chosen.kind === "folder")
-              await call("eraseItem", { id: chosen.id, fromTrash: true, confirm: true });
+              await call("eraseItem", {
+                id: chosen.id,
+                removal: chosen.removal,
+                fromTrash: true,
+                confirm: true,
+              });
             else
               await call("erase", {
                 id: chosen.id,
                 kind: chosen.kind,
+                removal: chosen.removal,
                 fromTrash: true,
                 confirm: true,
               });
