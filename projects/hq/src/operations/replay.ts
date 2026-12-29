@@ -122,7 +122,7 @@ async function replayDeactivate(tx: Change, effect: Extract<Effect, { kind: "dea
       ...member,
       avatar: undefined,
       active: false,
-      admin: false,
+      orgAdmin: false,
       bio: "",
       contacts: "",
     });
@@ -184,9 +184,9 @@ export async function replay(env: Env, epoch: number, effect: Effect, revision: 
         }
         case "private":
           return replayPrivate(tx, effect, revision);
-        case "admin": {
+        case "orgAdmin": {
           const member = await tx.get("member", target);
-          if (member?.active) tx.put("member", { ...member, admin: effect.admin });
+          if (member?.active) tx.put("member", { ...member, orgAdmin: effect.orgAdmin });
           return;
         }
         case "deactivate":

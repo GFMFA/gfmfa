@@ -70,9 +70,9 @@ test("contributors organize a Drive without cycles, cross-Space moves or overwri
 test("recursive Folder Trash checks every creator and preserves earlier removals", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const writer = await colleague(setup, admin);
-  const other = await colleague(setup, admin, "other@example.org");
+  const orgAdmin = await bootstrap(env, messages);
+  const writer = await colleague(setup, orgAdmin);
+  const other = await colleague(setup, orgAdmin, "other@example.org");
   const root = await folder(env, writer, { space: "commons", name: "底稿" });
   const a = await folder(env, writer, { space: "commons", parent: root.id, name: "成果" });
   const b = await folder(env, writer, { space: "commons", parent: a.id, name: "文字" });
@@ -81,19 +81,19 @@ test("recursive Folder Trash checks every creator and preserves earlier removals
   const [earlier] = await bin(env, other, { space: "commons" });
   await assert.rejects(trashItem(env, writer, { id: root.id, version: root.version }));
   assert.equal((await drive(env, other, { space: "commons" })).items[0].name, "底稿");
-  const rootRemoval = await trashItem(env, admin, {
+  const rootRemoval = await trashItem(env, orgAdmin, {
     id: root.id,
     version: root.version,
     reason: "旧稿",
   });
   assert.deepEqual((await drive(env, writer, { space: "commons" })).items, []);
-  await assert.rejects(drive(env, admin, { space: "commons", parent: b.id }));
+  await assert.rejects(drive(env, orgAdmin, { space: "commons", parent: b.id }));
   await assert.rejects(restore(env, writer, { ...rootRemoval, id: root.id }));
   await assert.rejects(restore(env, other, { ...childRemoval, id: c.id }), /上级/);
   const notes = (await activity(env, writer)).notices;
   assert.equal(notes.length, 1);
   assert.equal(notes[0].reason, "旧稿");
-  await restore(env, admin, { ...rootRemoval, id: root.id });
+  await restore(env, orgAdmin, { ...rootRemoval, id: root.id });
   assert.deepEqual((await drive(env, writer, { space: "commons", parent: b.id })).items, []);
   assert.equal((await bin(env, other, { space: "commons" }))[0].expires, earlier.expires);
   await restore(env, other, { ...childRemoval, id: c.id });
@@ -135,19 +135,19 @@ test("permanent Folder removal respects steward priority and scrubs the complete
 test("an empty Folder contributes to private conversion until permanently erased", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const writer = await colleague(setup, admin);
-  const actor = (await home(env, admin)).me.id;
+  const orgAdmin = await bootstrap(env, messages);
+  const writer = await colleague(setup, orgAdmin);
+  const actor = (await home(env, orgAdmin)).me.id;
   const creator = (await home(env, writer)).me.id;
-  const room = await createSpace(env, admin, { name: "展台" });
+  const room = await createSpace(env, orgAdmin, { name: "展台" });
   const empty = await folder(env, writer, { space: room.id, name: "点位" });
-  assert.ok((await selection(env, admin, room)).selected.includes(creator));
+  assert.ok((await selection(env, orgAdmin, room)).selected.includes(creator));
   const proposal = { ...room, managers: [actor], members: [actor], excluded: [] };
-  assert.deepEqual(await makePrivate(env, admin, proposal), { excluded: [creator] });
+  assert.deepEqual(await makePrivate(env, orgAdmin, proposal), { excluded: [creator] });
   const receipt = await trashItem(env, writer, { id: empty.id, version: empty.version });
-  assert.deepEqual(await makePrivate(env, admin, proposal), { excluded: [creator] });
+  assert.deepEqual(await makePrivate(env, orgAdmin, proposal), { excluded: [creator] });
   await eraseItem(env, writer, { id: empty.id, ...receipt, fromTrash: true, confirm: true });
-  assert.deepEqual((await selection(env, admin, room)).selected, [actor]);
+  assert.deepEqual((await selection(env, orgAdmin, room)).selected, [actor]);
 });
 
 // #107. Expiry is a background responsibility even after archival.
@@ -155,12 +155,12 @@ test("scheduled Folder expiry scrubs previous reasons without resetting the cloc
   const setup = await site();
   const { env, messages } = setup;
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 2, 1, 12) });
-  const admin = await bootstrap(env, messages);
-  const member = await colleague(setup, admin);
-  const room = await createSpace(env, admin, { name: "回顾" });
+  const orgAdmin = await bootstrap(env, messages);
+  const member = await colleague(setup, orgAdmin);
+  const room = await createSpace(env, orgAdmin, { name: "回顾" });
   const item = await folder(env, member, { space: room.id, name: "旧稿" });
-  await trashItem(env, admin, { id: item.id, version: item.version, reason: "请检查重复项目" });
-  await archive(env, admin, { ...room, archive: true });
+  await trashItem(env, orgAdmin, { id: item.id, version: item.version, reason: "请检查重复项目" });
+  await archive(env, orgAdmin, { ...room, archive: true });
   t.mock.timers.tick(30 * 86400000 - 900000);
   await worker.scheduled({ scheduledTime: Date.now() }, env);
   assert.match(JSON.stringify(await activity(env, member)), /重复项目/);
@@ -223,10 +223,10 @@ test("a confirmed copy survives erasure of its archived source and creates just 
 test("only stewards see logical bytes, including copies and recoverable Files", async (t) => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const writer = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const writer = await colleague(setup, orgAdmin);
   const room = await createSpace(env, writer, { name: "图集", private: true });
-  const reader = await colleague(setup, admin, "reader@example.org");
+  const reader = await colleague(setup, orgAdmin, "reader@example.org");
   const member = (await home(env, reader)).me.id;
   await membership(env, writer, { ...room, member, add: true });
   google(t);
@@ -244,14 +244,14 @@ test("only stewards see logical bytes, including copies and recoverable Files", 
   });
   assert.equal((await overview(env, writer, room)).bytes, 10);
   assert.equal((await overview(env, reader, room)).bytes, undefined);
-  await assert.rejects(overview(env, admin, room));
+  await assert.rejects(overview(env, orgAdmin, room));
   const receipt = await trashItem(env, reader, { id: copied.id, version: 1 });
   assert.equal((await overview(env, writer, room)).bytes, 10);
   await eraseItem(env, reader, { id: copied.id, ...receipt, fromTrash: true, confirm: true });
   assert.equal((await overview(env, writer, room)).bytes, 5);
   await membership(env, writer, { ...room, member, add: false });
   await leave(env, writer, { ...room, confirm: true });
-  assert.equal((await orphans(env, admin))[0].bytes, 5);
+  assert.equal((await orphans(env, orgAdmin))[0].bytes, 5);
 });
 
 // #96. A logical copy of an Attachment stays independent even after deleting a locked Post.

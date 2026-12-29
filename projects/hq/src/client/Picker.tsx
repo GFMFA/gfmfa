@@ -13,7 +13,7 @@ export function Identity({ person }: { person: Person }) {
         <Avatar name={person.displayName || person.realName} id={person.avatar} />
         {person.displayName && `${person.displayName} · `}
         {person.realName}
-        {person.admin && "　组织管理员"}
+        {person.orgAdmin && "　组织管理员"}
       </span>
       {person.bio && <small>{person.bio}</small>}
     </>

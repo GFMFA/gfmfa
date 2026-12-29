@@ -29,7 +29,7 @@ test("one verified recipient establishes Commons and one Org Admin exactly once"
   const accepted = outcomes.filter((r) => r.status === "fulfilled");
   assert.equal(accepted.length, 1);
   const landing = await home(env, accepted[0].value.session);
-  assert.equal(landing.me.admin, true);
+  assert.equal(landing.me.orgAdmin, true);
   assert.deepEqual(
     landing.spaces.map((s) => s.name),
     ["广场"],

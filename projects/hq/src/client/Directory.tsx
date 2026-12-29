@@ -4,7 +4,7 @@ import { useLoad } from "./api.ts";
 import { ErrorText, Loading } from "./Controls.tsx";
 import { Avatar } from "./Profiles.tsx";
 
-export default function Directory({ admin }: { admin: boolean }) {
+export default function Directory({ orgAdmin }: { orgAdmin: boolean }) {
   const list = useLoad("directory", {});
   const [query, setQuery] = useState("");
   const found = list.data?.filter((row) => matches(row, query));
@@ -12,7 +12,7 @@ export default function Directory({ admin }: { admin: boolean }) {
     <div className="stack">
       <div className="row wrap">
         <h2>成员通讯录</h2>
-        {admin && (
+        {orgAdmin && (
           <a className="end" href="/admin">
             组织管理
           </a>
@@ -36,7 +36,7 @@ export default function Directory({ admin }: { admin: boolean }) {
               <div className="row wrap">
                 <strong>{person.displayName || person.realName}</strong>
                 {person.displayName && <span>{person.realName}</span>}
-                {person.admin && <span className="muted">组织管理员</span>}
+                {person.orgAdmin && <span className="muted">组织管理员</span>}
               </div>
               {person.bio && <p>{person.bio}</p>}
               {person.contacts && <p className="muted">{person.contacts}</p>}

@@ -114,13 +114,13 @@ async function verifyIdentity(env: Env) {
     env,
     async (tx) => {
       const commons = await tx.get("space", "commons");
-      const admins = await tx.list(
+      const orgAdmins = await tx.list(
         "member",
-        "json_extract(data,'$.admin') AND json_extract(data,'$.active')",
+        "json_extract(data,'$.orgAdmin') AND json_extract(data,'$.active')",
       );
-      if (!commons?.commons || !admins.length)
+      if (!commons?.commons || !orgAdmins.length)
         throw new OperatorError(
-          "Missing bootstrap seal or active administrator. Recover the original evidence.",
+          "Missing bootstrap seal or active Org Admin. Recover the original evidence.",
         );
       const credential = await tx
         .sql(
@@ -131,12 +131,12 @@ async function verifyIdentity(env: Env) {
         throw new OperatorError(
           "Outstanding credentials. Invalidate the old credentials before reopening.",
         );
-      if (admins.some((admin) => admin.email.includes("@"))) return;
-      if (admins.length !== 1)
+      if (orgAdmins.some((orgAdmin) => orgAdmin.email.includes("@"))) return;
+      if (orgAdmins.length !== 1)
         throw new OperatorError(
-          "No verified administrator. Recover a backup containing a known administrator binding.",
+          "No verified Org Admin. Recover a backup containing a known Org Admin binding.",
         );
-      return admins[0].id;
+      return orgAdmins[0].id;
     },
     true,
   );

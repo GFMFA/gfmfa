@@ -29,7 +29,7 @@ export async function invite(
   );
   const result = await transact(env, async (tx) => {
     const me = await actor(tx, token);
-    requireThat(me.admin);
+    requireThat(me.orgAdmin);
     const [prior] = await tx.list(
       "invitation",
       "json_extract(data,'$.issuer')=? AND json_extract(data,'$.operation')=?",
@@ -74,7 +74,7 @@ export async function invite(
 export async function revoke(env: Env, token: string, id: string) {
   return transact(env, async (tx) => {
     const me = await actor(tx, token);
-    requireThat(me.admin);
+    requireThat(me.orgAdmin);
     const invitation = await tx.get("invitation", id);
     requireThat(invitation);
     if (invitation.revoked) return;
@@ -85,7 +85,7 @@ export async function revoke(env: Env, token: string, id: string) {
 
 export async function invitations(env: Env, token: string) {
   return transact(env, async (tx) => {
-    requireThat((await actor(tx, token)).admin);
+    requireThat((await actor(tx, token)).orgAdmin);
     const rows = await tx.list("invitation", "1 ORDER BY since DESC");
     return rows.map((row) => ({
       ...row,

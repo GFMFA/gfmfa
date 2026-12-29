@@ -188,12 +188,12 @@ test("the order menu groups surviving replies and deep links focus the target", 
 test("activity leads to the exact reply and clears only opened or acknowledged Posts", async (t) => {
   const setup = await visit(t, true);
   const { env, page, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const writer = await colleague(setup, admin);
-  const root = await publish(env, admin, { ...opening("进度"), title: "展板" });
+  const orgAdmin = await bootstrap(env, messages);
+  const writer = await colleague(setup, orgAdmin);
+  const root = await publish(env, orgAdmin, { ...opening("进度"), title: "展板" });
   await publish(env, writer, { ...opening("展板已送到"), post: root.post });
   await publish(env, writer, opening("周六来取材料"));
-  await session(page, env.ORIGIN, admin);
+  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/`);
   const show = () => page.getByRole("link", { name: /动态/ }).click();
   await show();
@@ -217,9 +217,9 @@ test("activity leads to the exact reply and clears only opened or acknowledged P
 test("reaction rejection rolls back and offers an inline retry", async (t) => {
   const setup = await visit(t);
   const { env, page, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const member = await colleague(setup, admin);
-  const head = await publish(env, admin, opening("周六见"));
+  const orgAdmin = await bootstrap(env, messages);
+  const member = await colleague(setup, orgAdmin);
+  const head = await publish(env, orgAdmin, opening("周六见"));
   await session(page, env.ORIGIN, member);
   await page.goto(`${env.ORIGIN}/?post=${head.post}`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -229,11 +229,11 @@ test("reaction rejection rolls back and offers an inline retry", async (t) => {
   await toggle.waitFor();
   await page.reload();
   await toggle.waitFor();
-  await lock(env, admin, { id: head.post, locked: true });
+  await lock(env, orgAdmin, { id: head.post, locked: true });
   await toggle.click();
   await page.getByRole("alert").filter({ hasText: "锁定" }).waitFor();
   assert.equal(await toggle.getAttribute("aria-pressed"), "true");
-  await lock(env, admin, { id: head.post, locked: false });
+  await lock(env, orgAdmin, { id: head.post, locked: false });
   await button("重试").click();
   await toggle.waitFor({ state: "detached" });
   await page.getByRole("alert").waitFor({ state: "hidden" });
@@ -243,8 +243,8 @@ test("reaction rejection rolls back and offers an inline retry", async (t) => {
 test("checking and editing create comparable versions including the opening title", async (t) => {
   const setup = await visit(t);
   const { page, env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const member = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const member = await colleague(setup, orgAdmin);
   const head = await publish(env, member, {
     ...opening(""),
     title: "明日开幕",
@@ -272,7 +272,7 @@ test("checking and editing create comparable versions including the opening titl
   await page.getByLabel("标题").fill("今日开幕");
   await button("保存修改").click();
   await page.getByRole("heading", { name: "今日开幕" }).waitFor();
-  await session(page, env.ORIGIN, admin);
+  await session(page, env.ORIGIN, orgAdmin);
   await page.reload();
   assert.equal(await check.isEnabled(), false);
   assert.equal(await check.isChecked(), true);
@@ -287,10 +287,10 @@ test("checking and editing create comparable versions including the opening titl
 test("retraction leads through Space Trash and restores the original Post", async (t) => {
   const setup = await visit(t);
   const { page, env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const member = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const member = await colleague(setup, orgAdmin);
   const head = await publish(env, member, { ...opening("修改中"), title: "样张" });
-  await publish(env, admin, { ...opening("稍后再看"), post: head.post });
+  await publish(env, orgAdmin, { ...opening("稍后再看"), post: head.post });
   await session(page, env.ORIGIN, member);
   await page.goto(`${env.ORIGIN}/?post=${head.post}`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -323,12 +323,12 @@ test("retraction leads through Space Trash and restores the original Post", asyn
 test("Post tools keep pinning available during a lock and after retraction", async (t) => {
   const setup = await visit(t);
   const { page, env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const member = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const member = await colleague(setup, orgAdmin);
   const head = await publish(env, member, opening("撤回前"));
-  await publish(env, admin, { ...opening("保留讨论"), post: head.post });
+  await publish(env, orgAdmin, { ...opening("保留讨论"), post: head.post });
   await erase(env, member, { kind: "entry", id: head.entry, confirm: true, fromTrash: false });
-  await session(page, env.ORIGIN, admin);
+  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/?post=${head.post}`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("帖子操作").click();
@@ -353,14 +353,14 @@ test("Post tools keep pinning available during a lock and after retraction", asy
 // #107. An old thread with a new reply precedes a newer thread only in activity order.
 test("Post list order changes below a stable pinned section", async (t) => {
   const { env, page, messages } = await visit(t);
-  const admin = await bootstrap(env, messages);
-  const add = (text: string) => publish(env, admin, { ...opening(text), title: text });
+  const orgAdmin = await bootstrap(env, messages);
+  const add = (text: string) => publish(env, orgAdmin, { ...opening(text), title: text });
   const fixed = await add("集合地点");
   const earlier = await add("首轮选片");
   await add("最终校样");
-  await publish(env, admin, { ...opening("补充两张"), post: earlier.post });
-  await pin(env, admin, { id: fixed.post, pinned: true });
-  await session(page, env.ORIGIN, admin);
+  await publish(env, orgAdmin, { ...opening("补充两张"), post: earlier.post });
+  await pin(env, orgAdmin, { id: fixed.post, pinned: true });
+  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(env.ORIGIN);
   const rows = page
     .getByRole("main")
@@ -382,8 +382,8 @@ test("Post list order changes below a stable pinned section", async (t) => {
 // #104. Escape must still cancel from inside a rich-text editor.
 test("Escape from the new Post editor closes the dialog, returns focus and retains the draft", async (t) => {
   const { page, env, messages } = await visit(t);
-  const admin = await bootstrap(env, messages);
-  await session(page, env.ORIGIN, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(env.ORIGIN);
   const trigger = page.getByRole("button", { name: "发新帖" });
   const dialog = page.getByRole("dialog", { name: "发新帖" });
@@ -421,11 +421,11 @@ test("mobile reading gives both navigation links and actions a full touch target
 // https://playwright.dev/docs/api/class-page#page-set-viewport-size
 test("the active reply caret stays visible as the mobile viewport shrinks", async (t) => {
   const { env, messages, page } = await visit(t, true);
-  const admin = await bootstrap(env, messages);
-  const root = await publish(env, admin, opening("拍摄记录"));
+  const orgAdmin = await bootstrap(env, messages);
+  const root = await publish(env, orgAdmin, opening("拍摄记录"));
   for (let i = 0; i < 6; i++)
-    await publish(env, admin, { ...opening(`第 ${i + 1} 轮选片`), post: root.post });
-  await session(page, env.ORIGIN, admin);
+    await publish(env, orgAdmin, { ...opening(`第 ${i + 1} 轮选片`), post: root.post });
+  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/?post=${root.post}`);
   const editor = page.getByRole("textbox", { name: "正文", exact: true });
   await page.getByRole("button", { name: "写回复" }).tap();

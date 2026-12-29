@@ -76,17 +76,15 @@ export async function reopen(env: Env) {
 
 export async function revokeIncident(
   env: Env,
-  { admin, verified }: { admin: string; verified: boolean },
+  { orgAdmin, verified }: { orgAdmin: string; verified: boolean },
 ) {
   const { incident, epoch } = await gate(env);
-  if (!verified)
-    throw new OperatorError("Verify the active administrator over an independent route.");
+  if (!verified) throw new OperatorError("Verify the active Org Admin over an independent route.");
   await transact(
     env,
     async (tx) => {
-      const actor = await tx.get("member", admin);
-      if (!actor?.active || !actor.admin)
-        throw new OperatorError("Active organization administrator required.");
+      const actor = await tx.get("member", orgAdmin);
+      if (!actor?.active || !actor.orgAdmin) throw new OperatorError("Active Org Admin required.");
       const target = await tx.get("member", incident);
       if (!target) throw new OperatorError("Check the incident Member identifier.");
       if (target.active) await deactivateBy(tx, actor, incident);

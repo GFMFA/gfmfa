@@ -95,8 +95,8 @@ function Manage({ person, reload }: { person: Person; reload: () => void }) {
     close();
     reload();
   };
-  const { id, realName, admin, active } = person;
-  const role = admin ? "取消组织管理员" : "设为组织管理员";
+  const { id, realName, orgAdmin, active } = person;
+  const role = orgAdmin ? "取消组织管理员" : "设为组织管理员";
   const actions = active
     ? ["更正真实姓名", role, "强制退出登录", "停用成员"]
     : ["更正真实姓名", "重新启用成员"];
@@ -140,12 +140,12 @@ function Manage({ person, reload }: { person: Person; reload: () => void }) {
           confirm="确认更改"
           close={close}
           accept={async () => {
-            await call("setAdmin", { id, admin: !admin });
+            await call("setOrgAdmin", { id, orgAdmin: !orgAdmin });
             done();
           }}
         >
           <p>
-            {admin
+            {orgAdmin
               ? "此成员签发的有效邀请将同时撤销。"
               : "此成员将能邀请和停用成员，也可以取消其他组织管理员的权限。"}
           </p>
@@ -203,7 +203,7 @@ export default function Administration({ self }: { self: string }) {
             <div className="row wrap">
               <strong>{person.realName}</strong>
               {person.displayName && <span>{person.displayName}</span>}
-              {person.admin && <span className="muted">组织管理员</span>}
+              {person.orgAdmin && <span className="muted">组织管理员</span>}
               {!person.active && <span className="cap">已停用</span>}
               <button
                 type="button"

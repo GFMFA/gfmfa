@@ -65,7 +65,7 @@ test("transient failures back off and a replacement cancels pending mail", async
 // #107: check eligibility again when a deferred invitation becomes due.
 test("deferred invitations survive a restart but revoked invitations stay silent", async () => {
   const { env, messages } = await site();
-  const admin = await bootstrap(env, messages);
+  const orgAdmin = await bootstrap(env, messages);
   const offline = {
     ...env,
     EMAIL: {
@@ -74,9 +74,9 @@ test("deferred invitations survive a restart but revoked invitations stay silent
       },
     },
   };
-  const cancelled = await invite(offline, admin, { email: "old@example.org" });
-  const valid = await invite(offline, admin, { email: "new@example.org" });
-  await revoke(env, admin, cancelled.id);
+  const cancelled = await invite(offline, orgAdmin, { email: "old@example.org" });
+  const valid = await invite(offline, orgAdmin, { email: "new@example.org" });
+  await revoke(env, orgAdmin, cancelled.id);
   await worker.scheduled({ scheduledTime: Date.now() + 2 * 60000 }, { ...env });
   assert.deepEqual(
     messages.slice(1).map((m) => m.to),
@@ -90,8 +90,8 @@ test("deferred invitations survive a restart but revoked invitations stay silent
 test("a paused site retries operator recovery without releasing ordinary mail", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 3, 12, 1) });
   const { env, messages } = await site();
-  const admin = await bootstrap(env, messages);
-  const id = (await home(env, admin)).me.id;
+  const orgAdmin = await bootstrap(env, messages);
+  const id = (await home(env, orgAdmin)).me.id;
   const limited = {
     ...env,
     EMAIL: {
@@ -100,7 +100,7 @@ test("a paused site retries operator recovery without releasing ordinary mail", 
       },
     },
   };
-  await invite(limited, admin, { email: "next@example.org" });
+  await invite(limited, orgAdmin, { email: "next@example.org" });
   await pause(env, { incident: id });
   const email = "owner2@example.org";
   await startOperatorRecovery(limited, {

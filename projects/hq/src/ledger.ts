@@ -19,7 +19,7 @@ export type Effect =
   | { kind: "remove"; subject: string; space: string }
   | { kind: "rebind"; subject: string; reset?: boolean }
   | { kind: "deactivate"; subject: string }
-  | { kind: "admin"; subject: string; admin: boolean };
+  | { kind: "orgAdmin"; subject: string; orgAdmin: boolean };
 type Event = { operation: string } & (
   | { type: "intent"; generation: number; effects: Effect[] }
   | { type: "committed"; revision: number }

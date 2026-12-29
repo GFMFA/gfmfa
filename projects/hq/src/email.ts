@@ -98,7 +98,7 @@ export async function startRecovery(
   const job = await transact(env, async (tx) => {
     const me = await actor(tx, token);
     const member = await tx.get("member", id);
-    requireThat(me.admin && confirmed && member && !member.active);
+    requireThat(me.orgAdmin && confirmed && member && !member.active);
     await available(tx, email);
     const item = challenge(tx, id, email, "重新启用");
     const previous = await tx.get("challenge", item.id);
@@ -117,7 +117,7 @@ export async function finishRecovery(
   const success = await transact(env, async (tx) => {
     const me = await actor(tx, token);
     const member = await tx.get("member", id);
-    requireThat(me.admin && member && !member.active);
+    requireThat(me.orgAdmin && member && !member.active);
     const item = await tx.get("challenge", `重新启用:${id}`);
     if (!item?.target || item.issuer !== me.id || item.expires <= tx.now || !item.attempts)
       return false;

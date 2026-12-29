@@ -200,7 +200,7 @@ export async function manager(
 
 export async function orphans(env: Env, token: string) {
   return transact(env, async (tx) => {
-    requireThat((await actor(tx, token)).admin);
+    requireThat((await actor(tx, token)).orgAdmin);
     const spaces = await tx.list("space", "json_extract(data,'$.orphaned') IS NOT NULL");
     return Promise.all(
       spaces.map(async (space) => ({
@@ -222,7 +222,7 @@ export async function dispose(
     const me = await actor(tx, token);
     const space = await tx.get("space", id);
     requireThat(confirm && space?.archived && !space.commons);
-    requireThat(blind ? me.admin && space.orphaned : steward(space, me));
+    requireThat(blind ? me.orgAdmin && space.orphaned : steward(space, me));
     scrubSpace(tx, id);
     tx.effects.push({ kind: "dispose", subject: id });
     if (blind || !space.private) tx.audit(me.id, blind ? "dispose-orphan" : "dispose-open", id);

@@ -119,11 +119,11 @@ test("a pinned avatar survives until the last referencing snapshot rotates", asy
 test("a draft upload eventually releases its bytes without touching a published File", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 2, 1, 12) });
   const { env, messages } = await site();
-  const admin = await bootstrap(env, messages);
+  const orgAdmin = await bootstrap(env, messages);
   const remote = google(t);
-  await stored(env, admin, "常用图.png", png);
+  await stored(env, orgAdmin, "常用图.png", png);
   const published = [...remote.objects.keys()];
-  const client = app(env, admin);
+  const client = app(env, orgAdmin);
   const draft = { ...upload("草稿图.png", png), kind: "attachment" };
   assert.ok((await client.post("begin", draft)).ok);
   assert.ok((await client.put(draft.id, "bytes 0-67/68", png)).ok);

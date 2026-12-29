@@ -202,10 +202,10 @@ export default function Shell({
               {path === "/activity" ? (
                 <Activity spaces={spaces} />
               ) : path === "/members" ? (
-                <Directory admin={me.admin} />
+                <Directory orgAdmin={me.orgAdmin} />
               ) : path === "/me" || path === "/me/posts" ? (
                 <Personal me={me} spaces={spaces} update={setMe} />
-              ) : path === "/admin" && me.admin ? (
+              ) : path === "/admin" && me.orgAdmin ? (
                 <Administration self={me.id} />
               ) : path === "/spaces" ? (
                 <Spaces spaces={spaces} update={update} />

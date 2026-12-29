@@ -52,9 +52,9 @@ test("both Drive arrangements preserve the current folder and its actions", asyn
 // #98. Both verbs must name the actual target and distinguish recoverability.
 test("Folder removal names the subtree, defaults to cancel and offers Trash recovery", async (t) => {
   const { env, page, messages } = await visit(t, true);
-  const admin = await bootstrap(env, messages);
-  await folder(env, admin, { space: "commons", name: "初选" });
-  await session(page, env.ORIGIN, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  await folder(env, orgAdmin, { space: "commons", name: "初选" });
+  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("初选的操作").click();
@@ -83,11 +83,11 @@ test("Folder removal names the subtree, defaults to cancel and offers Trash reco
 // https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie
 test("real browser exchanges a separate cookie for grid thumbnails, full images and downloads", async (t) => {
   const { page, env, messages } = await visit(t);
-  const admin = await bootstrap(env, messages);
+  const orgAdmin = await bootstrap(env, messages);
   google(t);
-  await stored(env, admin, "样片一.png", png);
-  await stored(env, admin, "样片二.png", png);
-  await session(page, env.ORIGIN, admin);
+  await stored(env, orgAdmin, "样片一.png", png);
+  await stored(env, orgAdmin, "样片二.png", png);
+  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/?tab=drive&layout=grid`);
   const thumb = page.getByRole("img", { name: "样片一.png", exact: true });
   await thumb.waitFor();
@@ -119,14 +119,14 @@ test("real browser exchanges a separate cookie for grid thumbnails, full images 
 // #96. Generate an actual document with visible content, independent of HQ.
 test("an isolated PDF preview retains an explicit original download", async (t) => {
   const { page, env, messages } = await visit(t);
-  const admin = await bootstrap(env, messages);
+  const orgAdmin = await bootstrap(env, messages);
   await page.setContent(
     `<h1>布展 · 北门 10:30</h1><p>一楼集合</p><div style="width:120px;height:120px;background:#f0f"></div>`,
   );
   const file = await page.pdf({ format: "A5", printBackground: true });
   google(t);
-  await stored(env, admin, "说明书.pdf", file);
-  await session(page, env.ORIGIN, admin);
+  await stored(env, orgAdmin, "说明书.pdf", file);
+  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   await page.getByRole("button", { name: "预览说明书.pdf" }).click();
   const frame = page.locator("iframe[title='说明书.pdf']");
@@ -164,13 +164,13 @@ test("an isolated PDF preview retains an explicit original download", async (t) 
 // #104 copy modal. #107 names the exact warning and excludes archived destinations.
 test("one copy picker names the destination and confirms wider disclosure", async (t) => {
   const { env, page, messages } = await visit(t);
-  const admin = await bootstrap(env, messages);
+  const orgAdmin = await bootstrap(env, messages);
   google(t);
-  const room = await createSpace(env, admin, { name: "入选作品", private: true });
-  const closed = await createSpace(env, admin, { name: "去年作品" });
-  await archive(env, admin, { ...closed, archive: true });
-  await stored(env, admin, "展签.jpg", png, room.id);
-  await session(page, env.ORIGIN, admin);
+  const room = await createSpace(env, orgAdmin, { name: "入选作品", private: true });
+  const closed = await createSpace(env, orgAdmin, { name: "去年作品" });
+  await archive(env, orgAdmin, { ...closed, archive: true });
+  await stored(env, orgAdmin, "展签.jpg", png, room.id);
+  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/s/${room.id}?tab=drive`);
   const copy = page.getByRole("button", { name: "复制到网盘" });
   await copy.click();
@@ -193,9 +193,9 @@ test("one copy picker names the destination and confirms wider disclosure", asyn
 // #107 and #104. Keep a failed item visible after reload. Reselection verifies its contents.
 test("the browser resumes only the missing batch item after reselecting its original", async (t) => {
   const { page, env, messages } = await visit(t);
-  const admin = await bootstrap(env, messages);
+  const orgAdmin = await bootstrap(env, messages);
   google(t, { interrupt: 0 });
-  await session(page, env.ORIGIN, admin);
+  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   const first = { name: "需要重试.txt", mimeType: "text/plain", buffer: Buffer.from("hello") };
   const other = { ...first, name: "已完成.txt" };

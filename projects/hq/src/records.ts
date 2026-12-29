@@ -8,7 +8,7 @@ export interface Member {
   bio: string;
   avatar?: string;
   contacts: string;
-  admin: boolean;
+  orgAdmin: boolean;
   active: boolean;
   activation: number;
 }

@@ -5,15 +5,15 @@ import { home, requestCode, verifyCode } from "../src/admission.ts";
 import { directory, editProfile, roster } from "../src/directory.ts";
 import { changeEmail, finishRecovery, startChange, startRecovery } from "../src/email.ts";
 import { invitations, invite } from "../src/invitations.ts";
-import { correctName, deactivate, reactivate, setAdmin } from "../src/members.ts";
+import { correctName, deactivate, reactivate, setOrgAdmin } from "../src/members.ts";
 import { bootstrap, codeFor, colleague, login, site } from "./site.ts";
 
 // #91 and #107. Known readings of 林雨 and 小满 are independent of the pinyin library.
 test("the directory finds colleagues by names or pinyin without exposing email or Spaces", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const member = await colleague(setup, admin, "lin@example.org", "林雨");
+  const orgAdmin = await bootstrap(env, messages);
+  const member = await colleague(setup, orgAdmin, "lin@example.org", "林雨");
   const { id, profileVersion } = (await home(env, member)).me;
   await editProfile(env, member, {
     profileVersion,
@@ -22,7 +22,7 @@ test("the directory finds colleagues by names or pinyin without exposing email o
     contacts: "内线 101",
   });
   for (const query of ["林雨", "小满", "LinYu", "xyZ", "xm", "LY", "xiaoman"]) {
-    const results = await directory(env, admin, { query });
+    const results = await directory(env, orgAdmin, { query });
     if (query === "xyZ") {
       assert.deepEqual(results, []);
       continue;
@@ -36,7 +36,7 @@ test("the directory finds colleagues by names or pinyin without exposing email o
     assert.equal(person.displayName, "小满");
   }
   const peers = await directory(env, member);
-  assert.equal(peers.find((m) => m.realName === "李文")?.admin, true);
+  assert.equal(peers.find((m) => m.realName === "李文")?.orgAdmin, true);
   assert.doesNotMatch(JSON.stringify(peers), /example.org|email|spaces|commons/i);
 });
 
@@ -44,19 +44,19 @@ test("the directory finds colleagues by names or pinyin without exposing email o
 test("only another active Member receives a private real-name correction notice", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const member = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const member = await colleague(setup, orgAdmin);
   const id = (await home(env, member)).me.id;
   await assert.rejects(correctName(env, member, { id, realName: "林风" }));
-  await correctName(env, admin, { id, realName: "李成" });
-  await correctName(env, admin, { id: (await home(env, admin)).me.id, realName: "李闻" });
+  await correctName(env, orgAdmin, { id, realName: "李成" });
+  await correctName(env, orgAdmin, { id: (await home(env, orgAdmin)).me.id, realName: "李闻" });
   const personal = await activity(env, member);
   assert.deepEqual(
     personal.notices.map((n) => n.text),
     ["组织管理员修改了你的真实姓名，前往个人资料查看。"],
   );
   assert.doesNotMatch(JSON.stringify(personal), /李成|李澄/);
-  assert.deepEqual((await activity(env, admin)).notices, []);
+  assert.deepEqual((await activity(env, orgAdmin)).notices, []);
   assert.equal((await home(env, member)).me.realName, "李成");
 });
 
@@ -64,8 +64,8 @@ test("only another active Member receives a private real-name correction notice"
 test("deactivation closes the profile and reactivation keeps only the same regular identity", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const member = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const member = await colleague(setup, orgAdmin);
   const { id, profileVersion } = (await home(env, member)).me;
   await editProfile(env, member, {
     profileVersion,
@@ -73,38 +73,38 @@ test("deactivation closes the profile and reactivation keeps only the same regul
     bio: "写作",
     contacts: "电话分机 101",
   });
-  await correctName(env, admin, { id, realName: "李青" });
-  await setAdmin(env, admin, { id, admin: true });
+  await correctName(env, orgAdmin, { id, realName: "李青" });
+  await setOrgAdmin(env, orgAdmin, { id, orgAdmin: true });
   const invitation = await invite(env, member);
   const email = "li@example.org";
   await requestCode(env, { email });
   const previous = codeFor(messages, email);
-  await deactivate(env, admin, { id });
+  await deactivate(env, orgAdmin, { id });
   await assert.rejects(home(env, member));
-  assert.deepEqual(await directory(env, admin, { query: "青山" }), []);
+  assert.deepEqual(await directory(env, orgAdmin, { query: "青山" }), []);
   assert.equal(
-    (await invitations(env, admin)).find((i) => i.id === invitation.id)?.state,
+    (await invitations(env, orgAdmin)).find((i) => i.id === invitation.id)?.state,
     "revoked",
   );
-  await correctName(env, admin, { id, realName: "李清" });
-  await reactivate(env, admin, { id });
+  await correctName(env, orgAdmin, { id, realName: "李清" });
+  await reactivate(env, orgAdmin, { id });
   await assert.rejects(verifyCode(env, { email, code: previous }));
   const fresh = await login(setup, email);
   const { me } = await home(env, fresh);
   assert.deepEqual(
-    [me.id, me.admin, me.displayName, me.realName, me.bio, me.contacts],
+    [me.id, me.orgAdmin, me.displayName, me.realName, me.bio, me.contacts],
     [id, false, "青山", "李清", "", ""],
   );
   assert.deepEqual((await activity(env, fresh)).notices, []);
-  await assert.rejects(deactivate(env, admin, { id: (await home(env, admin)).me.id }));
+  await assert.rejects(deactivate(env, orgAdmin, { id: (await home(env, orgAdmin)).me.id }));
 });
 
 // #100: the session proves neither mailbox. Swapping purposes must fail.
 test("changing the login email requires both codes and keeps the Member identifier", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const member = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const member = await colleague(setup, orgAdmin);
   const { me } = await home(env, member);
   const email = "fresh@example.org";
   await startChange(env, member, { email });
@@ -115,44 +115,44 @@ test("changing the login email requires both codes and keeps the Member identifi
   await changeEmail(env, member, { oldCode, newCode });
   const updated = await login(setup, email);
   assert.equal((await home(env, updated)).me.id, me.id);
-  const reused = await colleague(setup, admin, me.email);
+  const reused = await colleague(setup, orgAdmin, me.email);
   assert.notEqual((await home(env, reused)).me.id, me.id);
 });
 
-// #100, #101. One administrator independently checks identity before
+// #100, #101. One Org Admin independently checks identity before
 // the replacement inbox proves ownership. Neither step alone transfers access.
 test("lost-inbox recovery requires deactivation and a distinct recovery code", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const member = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const member = await colleague(setup, orgAdmin);
   const id = (await home(env, member)).me.id;
   const claim = { id, email: "else@example.org", confirmed: true };
-  await assert.rejects(startRecovery(env, admin, claim));
-  await deactivate(env, admin, { id });
-  await assert.rejects(startRecovery(env, admin, { ...claim, confirmed: false }));
-  await startRecovery(env, admin, claim);
+  await assert.rejects(startRecovery(env, orgAdmin, claim));
+  await deactivate(env, orgAdmin, { id });
+  await assert.rejects(startRecovery(env, orgAdmin, { ...claim, confirmed: false }));
+  await startRecovery(env, orgAdmin, claim);
   const code = codeFor(messages, claim.email);
   await assert.rejects(verifyCode(env, { email: claim.email, code }));
   await assert.rejects(
-    finishRecovery(env, admin, { id, code: code === "123456" ? "654321" : "123456" }),
+    finishRecovery(env, orgAdmin, { id, code: code === "123456" ? "654321" : "123456" }),
   );
-  await finishRecovery(env, admin, { id, code });
+  await finishRecovery(env, orgAdmin, { id, code });
   const recovered = await login(setup, claim.email);
   assert.equal((await home(env, recovered)).me.id, id);
   await assert.rejects(home(env, member));
 });
 
 // #102. Organization management, unlike the directory, includes deactivated identities.
-test("only administrators can identify deactivated invitees without reopening their profiles", async () => {
+test("only Org Admins can identify deactivated invitees without reopening their profiles", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const member = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const member = await colleague(setup, orgAdmin);
   const id = (await home(env, member)).me.id;
   await assert.rejects(roster(env, member));
-  await deactivate(env, admin, { id });
-  const report = await roster(env, admin);
+  await deactivate(env, orgAdmin, { id });
+  const report = await roster(env, orgAdmin);
   const old = report.find((m) => m.id === id);
   assert.ok(old);
   assert.equal(old.active, false);

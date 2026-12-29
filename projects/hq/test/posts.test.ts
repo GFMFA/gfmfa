@@ -86,14 +86,14 @@ test("concurrent replies receive unique chronological numbers and cannot target 
 test("only the author can edit the current version and readers see title history", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const writer = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const writer = await colleague(setup, orgAdmin);
   const first = await publish(env, writer, { ...opening("北门"), title: "集合地点" });
   const revised = { id: first.entry, title: "集合时间", version: 1, blocks: [prose("八点")] };
-  await assert.rejects(revise(env, admin, revised));
+  await assert.rejects(revise(env, orgAdmin, revised));
   await revise(env, writer, revised);
   await assert.rejects(revise(env, writer, { ...revised, title: "旧草稿" }), /版本|更新/);
-  const versions = await history(env, admin, { id: first.entry });
+  const versions = await history(env, orgAdmin, { id: first.entry });
   assert.deepEqual(
     versions.map((v) => [v.title, v.summary]),
     [
@@ -101,7 +101,7 @@ test("only the author can edit the current version and readers see title history
       ["集合时间", "八点"],
     ],
   );
-  assert.equal((await readPost(env, admin, { id: first.post })).opening.title, "集合时间");
+  assert.equal((await readPost(env, orgAdmin, { id: first.post })).opening.title, "集合时间");
 });
 
 // #107 counts encoded bytes, not JS code units. 333334 Hanzi alone are 1000002 bytes.
@@ -126,21 +126,21 @@ test("the encoded Entry size cap applies to publishing and editing", async () =>
 test("each reaction keeps its identity and never marks a Post read", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const member = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const member = await colleague(setup, orgAdmin);
   const id = (await home(env, member)).me.id;
-  const post = await publish(env, admin, opening("色样"));
+  const post = await publish(env, orgAdmin, opening("色样"));
   const symbol = "👀";
   const reaction = { id: post.entry, symbol, active: true };
   await Promise.all([react(env, member, reaction), react(env, member, reaction)]);
-  const view = () => readPost(env, admin, { id: post.post });
+  const view = () => readPost(env, orgAdmin, { id: post.post });
   assert.deepEqual(
     (await view()).reactions.map((r) => [r.member, r.symbol]),
     [[id, symbol]],
   );
   assert.equal((await history(env, member, { id: post.entry })).length, 1);
   assert.equal((await activity(env, member)).ambient.length, 1);
-  assert.deepEqual((await activity(env, admin)).direct, []);
+  assert.deepEqual((await activity(env, orgAdmin)).direct, []);
   await react(env, member, { ...reaction, active: false });
   assert.deepEqual((await view()).reactions, []);
   await assert.rejects(react(env, member, { ...reaction, symbol: "🦊" }));
@@ -150,8 +150,8 @@ test("each reaction keeps its identity and never marks a Post read", async () =>
 test("locking freezes all contributions but allows explicit pinning and unlocking", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const writer = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const writer = await colleague(setup, orgAdmin);
   const check = { ...prose(""), data: [{ kind: "check", text: "拍照", checked: false }] };
   const head = await publish(env, writer, { ...opening(""), blocks: [check] });
   const id = head.post;
@@ -161,13 +161,13 @@ test("locking freezes all contributions but allows explicit pinning and unlockin
     blocks: [{ ...check, data: [{ kind: "check", text: "拍照", checked: true }] }],
   };
   await assert.rejects(lock(env, writer, { id, locked: true }));
-  await lock(env, admin, { id, locked: true, reason: "保留记录" });
+  await lock(env, orgAdmin, { id, locked: true, reason: "保留记录" });
   await assert.rejects(revise(env, writer, edit), /锁定/);
   await assert.rejects(publish(env, writer, { ...opening("晚到"), post: id }), /锁定/);
   await assert.rejects(react(env, writer, { id: head.entry, symbol: "❤", active: true }), /锁定/);
-  await pin(env, admin, { id, pinned: true });
+  await pin(env, orgAdmin, { id, pinned: true });
   assert.ok((await posts(env, writer, { space: "commons" }))[0].pinned);
-  await lock(env, admin, { id, locked: false });
+  await lock(env, orgAdmin, { id, locked: false });
   await revise(env, writer, edit);
   assert.deepEqual(
     (await activity(env, writer)).notices.map((row) => row.kind),
@@ -178,19 +178,19 @@ test("locking freezes all contributions but allows explicit pinning and unlockin
 // #96. Pin order is independent of the order for regular Posts.
 test("three pins stay in pin order until an explicit unpin", async () => {
   const { env, messages } = await site();
-  const admin = await bootstrap(env, messages);
+  const orgAdmin = await bootstrap(env, messages);
   const ids: string[] = [];
   for (const item of ["甲", "乙", "丙", "丁", "戊"])
-    ids.push((await publish(env, admin, opening(item))).post);
-  for (const i of [1, 0, 2]) await pin(env, admin, { id: ids[i], pinned: true });
-  await assert.rejects(pin(env, admin, { id: ids[3], pinned: true }), /取消置顶/);
-  await publish(env, admin, { ...opening("补充"), post: ids[3] });
+    ids.push((await publish(env, orgAdmin, opening(item))).post);
+  for (const i of [1, 0, 2]) await pin(env, orgAdmin, { id: ids[i], pinned: true });
+  await assert.rejects(pin(env, orgAdmin, { id: ids[3], pinned: true }), /取消置顶/);
+  await publish(env, orgAdmin, { ...opening("补充"), post: ids[3] });
   const order = async (by: "created" | "activity") =>
-    (await posts(env, admin, { space: "commons", order: by })).map((p) => p.summary);
+    (await posts(env, orgAdmin, { space: "commons", order: by })).map((p) => p.summary);
   assert.deepEqual(await order("created"), ["乙", "甲", "丙", "戊", "丁"]);
   assert.deepEqual(await order("activity"), ["乙", "甲", "丙", "丁", "戊"]);
-  await pin(env, admin, { id: ids[0], pinned: false });
-  await pin(env, admin, { id: ids[3], pinned: true });
+  await pin(env, orgAdmin, { id: ids[0], pinned: false });
+  await pin(env, orgAdmin, { id: ids[3], pinned: true });
   assert.deepEqual(await order("created"), ["乙", "丙", "丁", "戊", "甲"]);
 });
 
@@ -198,15 +198,19 @@ test("three pins stay in pin order until an explicit unpin", async () => {
 test("a grouped page ends mid-chain and its cursor cannot outlive membership", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const reader = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const reader = await colleague(setup, orgAdmin);
   const member = (await home(env, reader)).me.id;
-  const room = await createSpace(env, admin, { name: "拼版", private: true });
-  await membership(env, admin, { ...room, member, add: true });
-  const head = await publish(env, admin, opening("目录", room.id));
-  const root = await publish(env, admin, { ...opening("主线", room.id), post: head.post });
+  const room = await createSpace(env, orgAdmin, { name: "拼版", private: true });
+  await membership(env, orgAdmin, { ...room, member, add: true });
+  const head = await publish(env, orgAdmin, opening("目录", room.id));
+  const root = await publish(env, orgAdmin, { ...opening("主线", room.id), post: head.post });
   const child = async (i: number) =>
-    publish(env, admin, { ...opening(`校样 ${i}`, room.id), post: head.post, replyTo: root.entry });
+    publish(env, orgAdmin, {
+      ...opening(`校样 ${i}`, room.id),
+      post: head.post,
+      replyTo: root.entry,
+    });
   for (let i = 3; i <= 34; i++) await child(i);
   const end = await child(35);
   const query = { id: head.post, order: "grouped" as const };
@@ -230,7 +234,7 @@ test("a grouped page ends mid-chain and its cursor cannot outlive membership", a
   await assert.rejects(readPost(env, reader, { ...next, order: "oldest" }));
   const deep = await readPost(env, reader, { ...query, target: end.entry });
   assert.equal(deep.replies.at(-1)?.seq, 35);
-  await membership(env, admin, { ...room, member, add: false });
+  await membership(env, orgAdmin, { ...room, member, add: false });
   await assert.rejects(readPost(env, reader, next), /此内容不可用/);
 });
 
@@ -238,20 +242,20 @@ test("a grouped page ends mid-chain and its cursor cannot outlive membership", a
 test("My Posts excludes lost access and replies while retaining readable archives", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const writer = await colleague(setup, admin);
-  const room = await createSpace(env, admin, { name: "取景", private: true });
+  const orgAdmin = await bootstrap(env, messages);
+  const writer = await colleague(setup, orgAdmin);
+  const room = await createSpace(env, orgAdmin, { name: "取景", private: true });
   const member = (await home(env, writer)).me.id;
-  await membership(env, admin, { ...room, member, add: true });
-  const archived = await createSpace(env, admin, { name: "项目" });
-  const their = await publish(env, admin, opening("讨论"));
+  await membership(env, orgAdmin, { ...room, member, add: true });
+  const archived = await createSpace(env, orgAdmin, { name: "项目" });
+  const their = await publish(env, orgAdmin, opening("讨论"));
   await publish(env, writer, { ...opening("好的"), post: their.post });
   await publish(env, writer, opening("成稿", archived.id));
-  await archive(env, admin, { ...archived, archive: true });
+  await archive(env, orgAdmin, { ...archived, archive: true });
   await publish(env, writer, opening("方案", room.id));
   const mine = async () => (await myPosts(env, writer)).map((post) => post.summary);
   assert.deepEqual(await mine(), ["方案", "成稿"]);
-  await membership(env, admin, { ...room, member, add: false });
+  await membership(env, orgAdmin, { ...room, member, add: false });
   assert.deepEqual(await mine(), ["成稿"]);
 });
 
@@ -259,11 +263,11 @@ test("My Posts excludes lost access and replies while retaining readable archive
 test("Drive links resolve live across moves and an unavailable sibling survives a prose edit", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const peer = await colleague(setup, admin);
-  const room = await createSpace(env, admin, { name: "未发布", private: true });
-  const a = await folder(env, admin, { space: room.id, name: "原样" });
-  const b = await folder(env, admin, { space: room.id, name: "收纳" });
+  const orgAdmin = await bootstrap(env, messages);
+  const peer = await colleague(setup, orgAdmin);
+  const room = await createSpace(env, orgAdmin, { name: "未发布", private: true });
+  const a = await folder(env, orgAdmin, { space: room.id, name: "原样" });
+  const b = await folder(env, orgAdmin, { space: room.id, name: "收纳" });
   const ref = {
     id: crypto.randomUUID(),
     type: "reference",
@@ -272,16 +276,16 @@ test("Drive links resolve live across moves and an unavailable sibling survives 
   };
   const change = { ...room, member: (await home(env, peer)).me.id };
   await assert.rejects(publish(env, peer, { ...opening(""), blocks: [ref] }));
-  await membership(env, admin, { ...change, add: true });
+  await membership(env, orgAdmin, { ...change, add: true });
   const target = await publish(env, peer, { ...opening(""), blocks: [ref] });
   const read = () => readPost(env, peer, { id: target.post });
   assert.equal((await read()).links[a.id].name, "原样");
-  await organize(env, admin, { id: a.id, version: 1, parent: b.id, name: "新样" });
+  await organize(env, orgAdmin, { id: a.id, version: 1, parent: b.id, name: "新样" });
   assert.equal((await read()).links[a.id].name, "新样");
-  await membership(env, admin, { ...change, add: false });
+  await membership(env, orgAdmin, { ...change, add: false });
   await revise(env, peer, { id: target.entry, version: 1, blocks: [prose("更新"), ref] });
   assert.doesNotMatch(JSON.stringify(await read()), /原样|新样|未发布|收纳/);
-  await membership(env, admin, { ...change, add: true });
+  await membership(env, orgAdmin, { ...change, add: true });
   assert.equal((await read()).links[a.id].parent, b.id);
 });
 
@@ -289,8 +293,8 @@ test("Drive links resolve live across moves and an unavailable sibling survives 
 test("an attachment-only Post claims the completed upload without creating a Drive File", async (t) => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const writer = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const writer = await colleague(setup, orgAdmin);
   google(t);
   const input = { ...upload("展签.png", png), kind: "attachment" as const };
   const draft = await begin(env, writer, input);
@@ -307,17 +311,17 @@ test("an attachment-only Post claims the completed upload without creating a Dri
   const completed = await chunk(env, writer, input.id, request);
   assert.ok(completed.handle);
   const post = make(completed.handle);
-  await assert.rejects(publish(env, admin, post));
+  await assert.rejects(publish(env, orgAdmin, post));
   const head = await publish(env, writer, post);
   assert.equal((await publish(env, writer, post)).post, head.post);
   await assert.rejects(publish(env, writer, make(completed.handle)));
-  const read = await readPost(env, admin, { id: head.post });
+  const read = await readPost(env, orgAdmin, { id: head.post });
   assert.equal(read.assets[completed.handle].name, "展签.png");
   assert.equal(read.assets[completed.handle].mime, "image/png");
   assert.deepEqual((await drive(env, writer, { space: "commons" })).items, []);
   await revise(env, writer, { id: head.entry, version: 1, blocks: [prose("改用文字")] });
   assert.equal(
-    (await history(env, admin, { id: head.entry }))[0].assets[completed.handle].name,
+    (await history(env, orgAdmin, { id: head.entry }))[0].assets[completed.handle].name,
     "展签.png",
   );
 });
@@ -326,23 +330,23 @@ test("an attachment-only Post claims the completed upload without creating a Dri
 test("Gallery counts and Table filters span all visible replies and re-evaluate live links", async (t) => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const reader = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const reader = await colleague(setup, orgAdmin);
   google(t);
-  const source = await createSpace(env, admin, { name: "内部取景", private: true });
+  const source = await createSpace(env, orgAdmin, { name: "内部取景", private: true });
   const change = { ...source, member: (await home(env, reader)).me.id };
-  await membership(env, admin, { ...change, add: true });
-  const image = await stored(env, admin, "北门窗景.png", png, source.id);
+  await membership(env, orgAdmin, { ...change, add: true });
+  const image = await stored(env, orgAdmin, "北门窗景.png", png, source.id);
   const ref = () => ({
     id: crypto.randomUUID(),
     type: "reference",
     schemaVersion: 1,
     data: { kind: "file", target: image.file },
   });
-  const head = await publish(env, admin, { ...opening(""), blocks: [ref()] });
+  const head = await publish(env, orgAdmin, { ...opening(""), blocks: [ref()] });
   for (let i = 2; i <= 31; i++)
-    await publish(env, admin, { ...opening(`纯文字 ${i}`), post: head.post });
-  await publish(env, admin, { ...opening(""), blocks: [ref()], post: head.post });
+    await publish(env, orgAdmin, { ...opening(`纯文字 ${i}`), post: head.post });
+  await publish(env, orgAdmin, { ...opening(""), blocks: [ref()], post: head.post });
   const query = { id: head.post, view: "gallery" as const };
   const gallery = await readPost(env, reader, query);
   assert.deepEqual(
@@ -361,7 +365,7 @@ test("Gallery counts and Table filters span all visible replies and re-evaluate 
     (await readPost(env, reader, filter)).replies.map((row) => row.seq),
     [32],
   );
-  await membership(env, admin, { ...change, add: false });
+  await membership(env, orgAdmin, { ...change, add: false });
   assert.deepEqual((await readPost(env, reader, filter)).replies, []);
   const hidden = await readPost(env, reader, query);
   assert.equal(hidden.withoutImages, 31);

@@ -31,7 +31,7 @@ export function steward(space: Space, member: Member) {
   return (
     canRead(space, member) &&
     (space.managers.includes(member.id) ||
-      (member.admin && !space.private && (space.commons || !space.managers.length)))
+      (member.orgAdmin && !space.private && (space.commons || !space.managers.length)))
   );
 }
 

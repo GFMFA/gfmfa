@@ -32,12 +32,12 @@ test("a checkpoint from a different installation cannot open this backup", async
 test("Time Travel recovery invalidates old grants and replays later removals", async () => {
   const old = await site();
   const { env, messages } = old;
-  const admin = await bootstrap(env, messages);
-  const guest = await colleague(old, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const guest = await colleague(old, orgAdmin);
   const member = (await home(env, guest)).me.id;
-  const room = await createSpace(env, admin, { name: "创作记录", private: true });
-  await membership(env, admin, { ...room, member, add: true });
-  await invite(env, admin);
+  const room = await createSpace(env, orgAdmin, { name: "创作记录", private: true });
+  await membership(env, orgAdmin, { ...room, member, add: true });
+  await invite(env, orgAdmin);
   const before = await snapshot(env);
   assert.ok(before);
   await pause(env, { incident: "transfer" });
@@ -54,7 +54,7 @@ test("Time Travel recovery invalidates old grants and replays later removals", a
   await assert.rejects(restoreBookmark(env, latest), /maintenance/i);
   await restoreBookmark({ ...env, MAINTENANCE: "closed" }, latest);
   await reopen(env);
-  await assert.rejects(home(env, admin), /重新登录/);
+  await assert.rejects(home(env, orgAdmin), /重新登录/);
   await assert.rejects(home(env, guest), /重新登录/);
   assert.deepEqual(await invitations(env, await login(old, env.OWNER)), []);
   await assert.rejects(overview(env, await login(old, "li@example.org"), room));
@@ -65,14 +65,19 @@ test("Time Travel recovery invalidates old grants and replays later removals", a
 test("a failed recovery target cannot be recycled as a new Time Travel source", async () => {
   const src = await site();
   const { env, messages } = src;
-  const admin = await bootstrap(env, messages);
-  const room = await createSpace(env, admin, { name: "方案" });
+  const orgAdmin = await bootstrap(env, messages);
+  const room = await createSpace(env, orgAdmin, { name: "方案" });
   const before = await snapshot(env);
   assert.ok(before);
-  const later = await colleague(src, admin);
+  const later = await colleague(src, orgAdmin);
   const peer = (await home(env, later)).me.id;
-  const lead = (await home(env, admin)).me.id;
-  await makePrivate(env, admin, { ...room, members: [peer, lead], managers: [lead], excluded: [] });
+  const lead = (await home(env, orgAdmin)).me.id;
+  await makePrivate(env, orgAdmin, {
+    ...room,
+    members: [peer, lead],
+    managers: [lead],
+    excluded: [],
+  });
   await pause(env, { incident: "transfer" });
   const proof = await checkpoint(env);
   const dest = await site();
@@ -89,8 +94,8 @@ test("a failed recovery target cannot be recycled as a new Time Travel source", 
 // #107. Neither a valid digest nor an old D1 can establish a missing operation's outcome.
 test("a manifest with an unaccounted operation cannot pass the recovery fence", async () => {
   const { env, messages } = await site();
-  const admin = await bootstrap(env, messages);
-  await createSpace(env, admin, { name: "讨论" });
+  const orgAdmin = await bootstrap(env, messages);
+  await createSpace(env, orgAdmin, { name: "讨论" });
   const source = await snapshot(env);
   assert.ok(source);
   const record = await (await env.VAULT.get(source.key))?.json<object>();

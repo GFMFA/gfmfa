@@ -9,7 +9,7 @@ import { changeEmail, startChange } from "../src/email.ts";
 import worker from "../src/index.ts";
 import { invitations, invite } from "../src/invitations.ts";
 import { inspectLedger } from "../src/ledger.ts";
-import { deactivate, reactivate, setAdmin } from "../src/members.ts";
+import { deactivate, reactivate, setOrgAdmin } from "../src/members.ts";
 import { completeOperatorRecovery, startOperatorRecovery } from "../src/operations/account.ts";
 import { audit } from "../src/operations/audit.ts";
 import { snapshot, snapshots } from "../src/operations/backup.ts";
@@ -43,9 +43,9 @@ async function isolated(source: Site) {
 test("isolated restore retains first admission and invalidates old codes, sessions and invitations", async () => {
   const origin = await site();
   const { env, messages } = origin;
-  const admin = await bootstrap(env, messages);
-  const member = (await home(env, admin)).me.id;
-  const link = await invite(env, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const member = (await home(env, orgAdmin)).me.id;
+  const link = await invite(env, orgAdmin);
   await requestCode(env, { email: "invited@example.org", invitation: link.id });
   const code = codeFor(messages, "invited@example.org");
   const copy = await snapshot(env);
@@ -53,14 +53,14 @@ test("isolated restore retains first admission and invalidates old codes, sessio
   const target = await isolated(origin);
   await restoreSnapshot(target.env, copy, target.boundary);
   await reopen(target.env);
-  await assert.rejects(home(target.env, admin), /重新登录/);
+  await assert.rejects(home(target.env, orgAdmin), /重新登录/);
   await assert.rejects(
     verifyCode(target.env, { email: "invited@example.org", invitation: link.id, code }),
   );
   const session = await login(target, target.env.OWNER);
   const profile = await home(target.env, session);
   assert.equal(profile.me.id, member);
-  assert.equal(profile.me.admin, true);
+  assert.equal(profile.me.orgAdmin, true);
   assert.deepEqual(
     profile.spaces.map((space) => space.name),
     ["广场"],
@@ -76,14 +76,14 @@ test("isolated restore retains first admission and invalidates old codes, sessio
 test("restoring an older snapshot cannot reinstate a removed private Member", async () => {
   const source = await site();
   const { env, messages } = source;
-  const admin = await bootstrap(env, messages);
-  const guest = await colleague(source, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const guest = await colleague(source, orgAdmin);
   const member = (await home(env, guest)).me.id;
-  const space = await createSpace(env, admin, { name: "内部创作", private: true });
-  await membership(env, admin, { ...space, member, add: true });
+  const space = await createSpace(env, orgAdmin, { name: "内部创作", private: true });
+  await membership(env, orgAdmin, { ...space, member, add: true });
   const before = await snapshot(env);
   assert.ok(before);
-  await membership(env, admin, { ...space, member, add: false });
+  await membership(env, orgAdmin, { ...space, member, add: false });
   const target = await isolated(source);
   await restoreSnapshot(target.env, before, target.boundary);
   await reopen(target.env);
@@ -101,21 +101,21 @@ test("restoring an older snapshot cannot reinstate a removed private Member", as
 test("replay applies conversion, role changes and deactivation resets to an earlier open Space", async () => {
   const source = await site();
   const { env, messages } = source;
-  const admin = await bootstrap(env, messages);
-  const writer = await colleague(source, admin);
-  const reader = await colleague(source, admin, "other@example.org");
-  const a = (await home(env, admin)).me.id;
+  const orgAdmin = await bootstrap(env, messages);
+  const writer = await colleague(source, orgAdmin);
+  const reader = await colleague(source, orgAdmin, "other@example.org");
+  const a = (await home(env, orgAdmin)).me.id;
   const b = (await home(env, writer)).me.id;
   const c = (await home(env, reader)).me.id;
   const room = await createSpace(env, writer, { name: "未定方案" });
-  const open = await createSpace(env, admin, { name: "场务" });
+  const open = await createSpace(env, orgAdmin, { name: "场务" });
   await follow(env, reader, { ...open, following: true });
-  await setAdmin(env, admin, { id: c, admin: true });
+  await setOrgAdmin(env, orgAdmin, { id: c, orgAdmin: true });
   const before = await snapshot(env);
   assert.ok(before);
   await makePrivate(env, writer, { ...room, members: [b, c], managers: [b], excluded: [] });
-  await setAdmin(env, admin, { id: b, admin: true });
-  await deactivate(env, admin, { id: c });
+  await setOrgAdmin(env, orgAdmin, { id: b, orgAdmin: true });
+  await deactivate(env, orgAdmin, { id: c });
   const target = await isolated(source);
   await restoreSnapshot(target.env, before, target.boundary);
   await reopen(target.env);
@@ -123,14 +123,14 @@ test("replay applies conversion, role changes and deactivation resets to an earl
   const creator = await login(target, "li@example.org");
   assert.equal((await home(target.env, lead)).me.id, a);
   await assert.rejects(overview(target.env, lead, room));
-  assert.equal((await home(target.env, creator)).me.admin, true);
+  assert.equal((await home(target.env, creator)).me.orgAdmin, true);
   const data = await overview(target.env, creator, room);
   assert.equal(data.private, true);
   assert.deepEqual(data.managers, [b]);
   assert.deepEqual(data.members, [b]);
   await reactivate(target.env, lead, { id: c });
   const reset = await login(target, "other@example.org");
-  assert.equal((await home(target.env, reset)).me.admin, false);
+  assert.equal((await home(target.env, reset)).me.orgAdmin, false);
   assert.equal((await overview(target.env, reset, open)).following, false);
   await assert.rejects(overview(target.env, reset, room));
 });
@@ -139,20 +139,20 @@ test("replay applies conversion, role changes and deactivation resets to an earl
 test("Folder replay honors the exact purge set and spares a moved File and an independent copy", async (t) => {
   const source = await site();
   const { env, messages } = source;
-  const admin = await bootstrap(env, messages);
+  const orgAdmin = await bootstrap(env, messages);
   google(t);
   const space = "commons";
-  const folderA = await folder(env, admin, { space, name: "候选" });
-  const first = await stored(env, admin, "保留.png", png);
-  const last = await stored(env, admin, "销毁.png", png);
-  const outside = await drive(env, admin, { space });
+  const folderA = await folder(env, orgAdmin, { space, name: "候选" });
+  const first = await stored(env, orgAdmin, "保留.png", png);
+  const last = await stored(env, orgAdmin, "销毁.png", png);
+  const outside = await drive(env, orgAdmin, { space });
   const keep = outside.items.find((item) => item.id === first.file);
   const destroy = outside.items.find((item) => item.id === last.file);
   assert.ok(keep && destroy);
-  const nested = await organize(env, admin, { ...keep, parent: folderA.id });
+  const nested = await organize(env, orgAdmin, { ...keep, parent: folderA.id });
   const dest = { space, handle: last.handle };
-  const choice = await copyPlan(env, admin, dest);
-  const saved = await copy(env, admin, {
+  const choice = await copyPlan(env, orgAdmin, dest);
+  const saved = await copy(env, orgAdmin, {
     ...dest,
     name: "副本.png",
     audience: choice.audience,
@@ -161,9 +161,9 @@ test("Folder replay honors the exact purge set and spares a moved File and an in
   });
   const before = await snapshot(env);
   assert.ok(before);
-  await organize(env, admin, { ...nested, parent: undefined });
-  await organize(env, admin, { ...destroy, parent: folderA.id });
-  await eraseItem(env, admin, { ...folderA, confirm: true, fromTrash: false });
+  await organize(env, orgAdmin, { ...nested, parent: undefined });
+  await organize(env, orgAdmin, { ...destroy, parent: folderA.id });
+  await eraseItem(env, orgAdmin, { ...folderA, confirm: true, fromTrash: false });
   const target = await isolated(source);
   await restoreSnapshot(target.env, before, target.boundary);
   await reopen(target.env);
@@ -177,13 +177,13 @@ test("Folder replay honors the exact purge set and spares a moved File and an in
 test("replaying a purge removes the old Post and its free-text reasons", async () => {
   const source = await site();
   const { env, messages } = source;
-  const admin = await bootstrap(env, messages);
-  const writer = await colleague(source, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const writer = await colleague(source, orgAdmin);
   const { post } = await publish(env, writer, opening("旧版"));
-  await lock(env, admin, { id: post, locked: true, reason: "需要核对署名" });
+  await lock(env, orgAdmin, { id: post, locked: true, reason: "需要核对署名" });
   const before = await snapshot(env);
   assert.ok(before);
-  await erase(env, admin, { kind: "post", id: post, confirm: true, fromTrash: false });
+  await erase(env, orgAdmin, { kind: "post", id: post, confirm: true, fromTrash: false });
   const target = await isolated(source);
   await restoreSnapshot(target.env, before, target.boundary);
   await reopen(target.env);
@@ -201,15 +201,15 @@ test("replaying a purge removes the old Post and its free-text reasons", async (
 test("disposal replay removes private notices and Space audit without erasing Organization events", async () => {
   const source = await site();
   const { env, messages } = source;
-  const admin = await bootstrap(env, messages);
-  const writer = await colleague(source, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const writer = await colleague(source, orgAdmin);
   const member = (await home(env, writer)).me.id;
-  const room = await createSpace(env, admin, { name: "备选素材", private: true });
-  await membership(env, admin, { ...room, member, add: true });
+  const room = await createSpace(env, orgAdmin, { name: "备选素材", private: true });
+  await membership(env, orgAdmin, { ...room, member, add: true });
   const before = await snapshot(env);
   assert.ok(before);
-  await archive(env, admin, { ...room, archive: true });
-  await dispose(env, admin, { ...room, blind: false, confirm: true });
+  await archive(env, orgAdmin, { ...room, archive: true });
+  await dispose(env, orgAdmin, { ...room, blind: false, confirm: true });
   const target = await isolated(source);
   await restoreSnapshot(target.env, before, target.boundary);
   await reopen(target.env);
@@ -222,16 +222,16 @@ test("disposal replay removes private notices and Space audit without erasing Or
 });
 
 // #107. The ledger excludes email addresses. Never guess the new binding.
-test("a sole administrator rebind keeps restore fenced until a new identity proof", async () => {
+test("a sole Org Admin rebind keeps restore fenced until a new identity proof", async () => {
   const source = await site();
   const { env, messages } = source;
-  const admin = await bootstrap(env, messages);
-  const member = (await home(env, admin)).me.id;
+  const orgAdmin = await bootstrap(env, messages);
+  const member = (await home(env, orgAdmin)).me.id;
   const before = await snapshot(env);
   assert.ok(before);
   const email = "new@example.org";
-  await startChange(env, admin, { email });
-  await changeEmail(env, admin, {
+  await startChange(env, orgAdmin, { email });
+  await changeEmail(env, orgAdmin, {
     oldCode: codeFor(messages, env.OWNER),
     newCode: codeFor(messages, email),
   });
@@ -256,11 +256,11 @@ test("an expired blind interval needs newer evidence before restoring", async (t
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 1, 1) });
   const source = await site();
   const { env, messages } = source;
-  const admin = await bootstrap(env, messages);
-  const { post } = await publish(env, admin, opening("回收站示例"));
+  const orgAdmin = await bootstrap(env, messages);
+  const { post } = await publish(env, orgAdmin, opening("回收站示例"));
   const before = await snapshot(env);
   assert.ok(before);
-  await trash(env, admin, { kind: "post", id: post });
+  await trash(env, orgAdmin, { kind: "post", id: post });
   t.mock.timers.tick(31 * 86400000);
   await worker.scheduled({ scheduledTime: Date.now() }, noWrites(env));
   const target = await isolated(source);
@@ -273,9 +273,9 @@ test("offline recovery commits original Trash expiry to the ledger before reopen
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 1, 1) });
   const source = await site();
   const { env, messages } = source;
-  const admin = await bootstrap(env, messages);
-  const { post } = await publish(env, admin, opening("30 天清理"));
-  await trash(env, admin, { kind: "post", id: post });
+  const orgAdmin = await bootstrap(env, messages);
+  const { post } = await publish(env, orgAdmin, opening("30 天清理"));
+  await trash(env, orgAdmin, { kind: "post", id: post });
   t.mock.timers.tick(5 * 86400000);
   const before = await snapshot(env);
   assert.ok(before);
@@ -320,39 +320,41 @@ test("reopening rechecks the expiry window after a lengthy restore hold", async 
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 1, 1) });
   const source = await site();
   const { env, messages } = source;
-  const admin = await bootstrap(env, messages);
-  const post = await publish(env, admin, opening("停用前的记录"));
+  const orgAdmin = await bootstrap(env, messages);
+  const post = await publish(env, orgAdmin, opening("停用前的记录"));
   const before = await snapshot(env);
   assert.ok(before);
-  await trash(env, admin, { kind: "post", id: post.post });
+  await trash(env, orgAdmin, { kind: "post", id: post.post });
   const target = await isolated(source);
   t.mock.timers.tick(29 * 86400000);
   await restoreSnapshot(target.env, before, target.boundary);
   t.mock.timers.tick(86400000);
   await assert.rejects(reopen(target.env), /expiry.*newer/i);
-  await assert.rejects(home(target.env, admin), /暂停/);
+  await assert.rejects(home(target.env, orgAdmin), /暂停/);
 });
 
 // #107: a moved subtree survives even when its old parent owned the Trash event at cutoff.
 test("replay releases inherited Trash on all descendants moved out before purge", async (t) => {
   const source = await site();
   const { env, messages } = source;
-  const admin = await bootstrap(env, messages);
+  const orgAdmin = await bootstrap(env, messages);
   google(t);
   const space = "commons";
-  const outer = await folder(env, admin, { space, name: "归档" });
-  const inner = await folder(env, admin, { space, name: "保留", parent: outer.id });
-  const image = await stored(env, admin, "图.png", png);
-  await organize(env, admin, { id: image.file, name: "图.png", version: 1, parent: inner.id });
-  const receipt = await trashItem(env, admin, outer);
+  const outer = await folder(env, orgAdmin, { space, name: "归档" });
+  const inner = await folder(env, orgAdmin, { space, name: "保留", parent: outer.id });
+  const image = await stored(env, orgAdmin, "图.png", png);
+  await organize(env, orgAdmin, { id: image.file, name: "图.png", version: 1, parent: inner.id });
+  const receipt = await trashItem(env, orgAdmin, outer);
   const before = await snapshot(env);
   assert.ok(before);
-  await restore(env, admin, { ...receipt, id: outer.id });
-  const [nested] = (await drive(env, admin, { space, parent: outer.id })).items;
-  await organize(env, admin, { ...nested, parent: undefined });
-  const original = (await drive(env, admin, { space })).items.find((item) => item.id === outer.id);
+  await restore(env, orgAdmin, { ...receipt, id: outer.id });
+  const [nested] = (await drive(env, orgAdmin, { space, parent: outer.id })).items;
+  await organize(env, orgAdmin, { ...nested, parent: undefined });
+  const original = (await drive(env, orgAdmin, { space })).items.find(
+    (item) => item.id === outer.id,
+  );
   assert.ok(original);
-  await eraseItem(env, admin, { ...original, confirm: true, fromTrash: false });
+  await eraseItem(env, orgAdmin, { ...original, confirm: true, fromTrash: false });
   const target = await isolated(source);
   await restoreSnapshot(target.env, before, target.boundary);
   await reopen(target.env);

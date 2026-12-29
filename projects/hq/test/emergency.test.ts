@@ -13,11 +13,11 @@ import { bootstrap, codeFor, colleague, login, noWrites, site } from "./site.ts"
 test("an emergency closes both hosts during a ledger outage and requires revocation evidence", async (t) => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const member = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const member = await colleague(setup, orgAdmin);
   const id = (await home(env, member)).me.id;
   google(t);
-  const { handle } = await stored(env, admin, "最新排期.png", png);
+  const { handle } = await stored(env, orgAdmin, "最新排期.png", png);
   const { origin, cookie } = await exchange(env, member);
   const read = () =>
     worker.fetch(new Request(`${origin}/m/${handle}`, { headers: { cookie } }), env);
@@ -36,21 +36,21 @@ test("an emergency closes both hosts during a ledger outage and requires revocat
   assert.equal((await read()).status, 503);
 });
 
-// #107. Operator receives the administrator's request over an existing trusted route.
+// #107. Operator receives the Org Admin's request over an existing trusted route.
 // A failed ledger write keeps both hosts closed. A committed deactivation permits reopening.
-test("emergency recovery needs an active administrator and a verified durable revocation", async () => {
+test("emergency recovery needs an active Org Admin and a verified durable revocation", async () => {
   const setup = await site();
   const { env, messages } = setup;
   const lead = await bootstrap(env, messages);
   const peer = await colleague(setup, lead);
-  const admin = (await home(env, lead)).me.id;
+  const orgAdmin = (await home(env, lead)).me.id;
   const incident = (await home(env, peer)).me.id;
   await pause(env, { incident });
-  await assert.rejects(revokeIncident(env, { admin: incident, verified: true }));
-  await assert.rejects(revokeIncident(env, { admin, verified: false }));
-  await assert.rejects(revokeIncident(noWrites(env), { admin, verified: true }));
+  await assert.rejects(revokeIncident(env, { orgAdmin: incident, verified: true }));
+  await assert.rejects(revokeIncident(env, { orgAdmin, verified: false }));
+  await assert.rejects(revokeIncident(noWrites(env), { orgAdmin, verified: true }));
   await assert.rejects(reopen(env));
-  const proof = await revokeIncident(env, { admin, verified: true });
+  const proof = await revokeIncident(env, { orgAdmin, verified: true });
   assert.equal(proof.subject, incident);
   assert.ok(proof.revision > 0);
   assert.equal(
@@ -66,13 +66,13 @@ test("emergency recovery needs an active administrator and a verified durable re
   await assert.rejects(home(env, peer), /重新登录/);
 });
 
-// #101. The only administrator is recovered in place, with the same private-access reset.
-test("sole administrator recovery requires independent proof and a fresh mailbox", async () => {
+// #101. The only Org Admin is recovered in place, with the same private-access reset.
+test("sole Org Admin recovery requires independent proof and a fresh mailbox", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const incident = (await home(env, admin)).me.id;
-  const space = await createSpace(env, admin, { name: "试印", private: true });
+  const orgAdmin = await bootstrap(env, messages);
+  const incident = (await home(env, orgAdmin)).me.id;
+  const space = await createSpace(env, orgAdmin, { name: "试印", private: true });
   await pause(env, { incident });
   const email = "recovered@example.org";
   const input = { member: incident, email, operator: crypto.randomUUID(), verified: true };
@@ -85,10 +85,10 @@ test("sole administrator recovery requires independent proof and a fresh mailbox
   await assert.rejects(reopen(env));
   await completeOperatorRecovery(env, { ...input, code });
   await reopen(env);
-  await assert.rejects(home(env, admin));
+  await assert.rejects(home(env, orgAdmin));
   const profile = await home(env, await login(setup, email));
   assert.equal(profile.me.id, incident);
-  assert.ok(profile.me.admin);
+  assert.ok(profile.me.orgAdmin);
   assert.ok(!profile.spaces.some((s) => s.id === space.id));
   const trace = (await audit(env)).filter((a) => a.action === "operator-recovery");
   assert.deepEqual(

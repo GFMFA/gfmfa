@@ -6,7 +6,7 @@ import type { Member } from "./records.ts";
 
 export async function people(members: Member[]) {
   const { pinyin } = await import("pinyin-pro");
-  return members.map(({ id, realName, displayName, admin, bio, contacts, avatar }) => {
+  return members.map(({ id, realName, displayName, orgAdmin, bio, contacts, avatar }) => {
     const keys = [realName, displayName].flatMap((name) => {
       const syllables = pinyin(name, {
         type: "array",
@@ -15,7 +15,7 @@ export async function people(members: Member[]) {
       });
       return [name, syllables.join(""), syllables.map((s) => s[0]).join("")];
     });
-    return { id, realName, displayName, admin, bio, contacts, avatar, keys };
+    return { id, realName, displayName, orgAdmin, bio, contacts, avatar, keys };
   });
 }
 
@@ -52,13 +52,13 @@ export async function editProfile(
 
 export async function roster(env: Env, token: string) {
   return transact(env, async (tx) => {
-    requireThat((await actor(tx, token)).admin);
+    requireThat((await actor(tx, token)).orgAdmin);
     const members = await tx.list("member");
-    return members.map(({ id, displayName, realName, admin, active }) => ({
+    return members.map(({ id, displayName, realName, orgAdmin, active }) => ({
       id,
       displayName,
       realName,
-      admin,
+      orgAdmin,
       active,
     }));
   });

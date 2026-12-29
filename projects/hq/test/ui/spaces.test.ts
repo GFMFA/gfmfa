@@ -37,9 +37,9 @@ test("a phone can create a private Space and switch between it and Commons", asy
 // https://playwright.dev/docs/api/class-browsercontext#browser-context-set-offline
 test("offline follow rolls back and retries into the visible rail", async (t) => {
   const { page, env, messages } = await visit(t);
-  const admin = await bootstrap(env, messages);
-  await createSpace(env, admin, { name: "联展" });
-  await session(page, env.ORIGIN, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  await createSpace(env, orgAdmin, { name: "联展" });
+  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/spaces`);
   const follow = page.getByRole("button", { name: "关注", exact: true });
   await follow.waitFor();
@@ -50,7 +50,7 @@ test("offline follow rolls back and retries into the visible rail", async (t) =>
   const rail = page.getByRole("navigation", { name: "常用空间" });
   assert.equal(await rail.getByText("联展").count(), 0);
   // An older snapshot can arrive after the new follow was acknowledged.
-  await createSpace(env, admin, { name: "茶室" });
+  await createSpace(env, orgAdmin, { name: "茶室" });
   const held = Promise.withResolvers<void>();
   const deliver = Promise.withResolvers<void>();
   await page.route(
@@ -125,12 +125,12 @@ test("a Space Manager adds a colleague, hands over and sees the archive freeze",
 test("the private conversion dialog shows a changed exclusion before a second decision", async (t) => {
   const setup = await visit(t);
   const { page, env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const writer = await colleague(setup, admin);
-  const peer = await colleague(setup, admin, "new@example.org", "陈青");
-  const room = await createSpace(env, admin, { name: "轮值" });
+  const orgAdmin = await bootstrap(env, messages);
+  const writer = await colleague(setup, orgAdmin);
+  const peer = await colleague(setup, orgAdmin, "new@example.org", "陈青");
+  const room = await createSpace(env, orgAdmin, { name: "轮值" });
   await publish(env, writer, opening("器材清单", room.id));
-  await session(page, env.ORIGIN, admin);
+  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/s/${room.id}?tab=manage`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("改为私密空间").click();
@@ -151,14 +151,14 @@ test("the private conversion dialog shows a changed exclusion before a second de
 });
 
 // #100. The blind flow must identify a target without naming its Space.
-test("an administrator disposes of an orphan without seeing the Space name", async (t) => {
+test("an Org Admin disposes of an orphan without seeing the Space name", async (t) => {
   const setup = await visit(t);
   const { page, env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const writer = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const writer = await colleague(setup, orgAdmin);
   const room = await createSpace(env, writer, { name: "保密名册", private: true });
   await leave(env, writer, { ...room, confirm: true });
-  await session(page, env.ORIGIN, admin);
+  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/admin`);
   await page.getByText(room.id, { exact: true }).waitFor();
   assert.doesNotMatch(await page.locator("body").innerText(), /保密名册/);
@@ -179,10 +179,10 @@ test("an administrator disposes of an orphan without seeing the Space name", asy
 // #107. Logical usage belongs on the Space overview, separate from provider capacity.
 test("the steward can see storage usage on the management page", async (t) => {
   const { page, env, messages } = await visit(t, true);
-  const admin = await bootstrap(env, messages);
+  const orgAdmin = await bootstrap(env, messages);
   google(t);
-  await stored(env, admin, "样图.png", png);
-  await session(page, env.ORIGIN, admin);
+  await stored(env, orgAdmin, "样图.png", png);
+  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/?tab=manage`);
   await page.getByRole("heading", { name: "空间概况" }).waitFor();
   await page.getByText(/已用空间\s*68 字节/).waitFor();
@@ -193,9 +193,9 @@ test("the steward can see storage usage on the management page", async (t) => {
 // The specified blue at 6% over white is approximately RGB(241,244,251).
 test("rail tint follows the pointer, clears on leave and retains a visible keyboard target", async (t) => {
   const { page, env, messages } = await visit(t);
-  const admin = await bootstrap(env, messages);
-  await createSpace(env, admin, { name: "同事", private: true });
-  await session(page, env.ORIGIN, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  await createSpace(env, orgAdmin, { name: "同事", private: true });
+  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(env.ORIGIN);
   const rail = page.getByRole("navigation", { name: "常用空间" });
   const next = rail.getByRole("link", { name: "同事" });

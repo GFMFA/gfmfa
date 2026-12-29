@@ -9,7 +9,14 @@ import { drive, folder, links, organize } from "./drive.ts";
 import { changeEmail, finishRecovery, startChange, startRecovery } from "./email.ts";
 import { invitations, invite, revoke } from "./invitations.ts";
 import { mediaCode } from "./media.ts";
-import { correctName, deactivate, forceSignOut, reactivate, setAdmin, signOut } from "./members.ts";
+import {
+  correctName,
+  deactivate,
+  forceSignOut,
+  reactivate,
+  setOrgAdmin,
+  signOut,
+} from "./members.ts";
 import {
   changes,
   citations,
@@ -192,7 +199,7 @@ const actions = {
   changeEmail: action(z.strictObject({ oldCode: pin, newCode: pin }), changeEmail),
   roster: action(z.strictObject({}), roster),
   correctName: action(member.extend({ realName: z.string().trim().min(1).max(64) }), correctName),
-  setAdmin: action(member.extend({ admin: z.boolean() }), setAdmin),
+  setOrgAdmin: action(member.extend({ orgAdmin: z.boolean() }), setOrgAdmin),
   deactivate: action(member, deactivate),
   reactivate: action(member, reactivate),
   forceSignOut: action(member, forceSignOut),

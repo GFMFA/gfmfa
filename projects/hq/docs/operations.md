@@ -46,7 +46,7 @@ Run that example only when you want a fresh snapshot. Repeat just the `result` c
 
 1. Block ordinary traffic at the Cloudflare edge for **both** hosts. Include every path and any existing media URLs. Verify denial with an existing session and a fresh range request. Keep operator access and scheduled work available.
 2. Set `$member` to the affected Member's verified UUID. Run `Invoke-HqOperation @{ action = 'pause'; subject = $member }`. Check `status` for `paused` and the matching `incident`. Leave the edge block in place.
-3. For a compromised inbox, wait for R2. Verify the acting Org Admin independently. Submit `@{ action = 'revoke'; admin = $admin; verified = $true }` with their UUID. Require a completed receipt with the affected Member and committed revision. Use the sole Org Admin procedure below if revoking would leave none.
+3. For a compromised inbox, wait for R2. Verify the acting Org Admin independently. Submit `@{ action = 'revoke'; orgAdmin = $orgAdmin; verified = $true }` with their UUID. Require a completed receipt with the affected Member and committed revision. Use the sole Org Admin procedure below if revoking would leave none.
 4. Reopen only after the incident is resolved. A forced sign-out ends old sessions but an active Member with the same inbox can sign in again.
 
 ## Recover a Member

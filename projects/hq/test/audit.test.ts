@@ -5,7 +5,7 @@ import { home } from "../src/admission.ts";
 import worker from "../src/index.ts";
 import { invite, revoke } from "../src/invitations.ts";
 import { inspectLedger } from "../src/ledger.ts";
-import { setAdmin } from "../src/members.ts";
+import { setOrgAdmin } from "../src/members.ts";
 import { audit } from "../src/operations/audit.ts";
 import { pause } from "../src/operations/control.ts";
 import { checkpoint } from "../src/operations/recovery.ts";
@@ -26,9 +26,9 @@ import { afterBatch, bootstrap, colleague, noWrites, site } from "./site.ts";
 // #101 event inventory. The operator alone gets audit records.
 test("first admission and invitation governance leave recoverable metadata only", async () => {
   const { env, messages } = await site();
-  const admin = await bootstrap(env, messages);
-  const issued = await invite(env, admin, { email: "visitor@example.org", note: "本周来访" });
-  await revoke(env, admin, issued.id);
+  const orgAdmin = await bootstrap(env, messages);
+  const issued = await invite(env, orgAdmin, { email: "visitor@example.org", note: "本周来访" });
+  await revoke(env, orgAdmin, issued.id);
   const report = await audit(env);
   assert.deepEqual(
     report.map((row) => row.action),
@@ -46,10 +46,10 @@ test("first admission and invitation governance leave recoverable metadata only"
 test("ledger inspection accounts for both grants under head contention", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const a = (await home(env, await colleague(setup, admin))).me.id;
-  const b = (await home(env, await colleague(setup, admin, "sun@example.org", "孙明"))).me.id;
-  await Promise.all([a, b].map((id) => setAdmin(env, admin, { id, admin: true })));
+  const orgAdmin = await bootstrap(env, messages);
+  const a = (await home(env, await colleague(setup, orgAdmin))).me.id;
+  const b = (await home(env, await colleague(setup, orgAdmin, "sun@example.org", "孙明"))).me.id;
+  await Promise.all([a, b].map((id) => setOrgAdmin(env, orgAdmin, { id, orgAdmin: true })));
   const report = await inspectLedger(env);
   assert.deepEqual(report.pending, []);
   const subjects = report.committed.flatMap((change) => change.effects.map((e) => e.subject));
@@ -84,14 +84,14 @@ test("disposal drops scoped audit and only open disposal survives in the Organiz
 test("lost D1 commit responses reconcile against authoritative revision evidence", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const member = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const member = await colleague(setup, orgAdmin);
   const id = (await home(env, member)).me.id;
   const fault = afterBatch(env, () => {
     throw new Error("Response lost");
   });
-  await setAdmin(fault, admin, { id, admin: true });
-  await setAdmin(env, admin, { id, admin: true });
+  await setOrgAdmin(fault, orgAdmin, { id, orgAdmin: true });
+  await setOrgAdmin(env, orgAdmin, { id, orgAdmin: true });
   const report = await inspectLedger(env);
   assert.equal(report.pending.length, 0);
   assert.equal(report.committed.length, 1);
@@ -106,13 +106,13 @@ test("lost D1 commit responses reconcile against authoritative revision evidence
 test("a scheduled sweep repairs a throttled outcome once", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const member = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const member = await colleague(setup, orgAdmin);
   const id = (await home(env, member)).me.id;
   const interrupted = afterBatch(env, () => {
     interrupted.VAULT = noWrites(env).VAULT;
   });
-  await setAdmin(interrupted, admin, { id, admin: true });
+  await setOrgAdmin(interrupted, orgAdmin, { id, orgAdmin: true });
   const pending = await inspectLedger(env);
   assert.equal(pending.pending.length, 1);
   const run = () => worker.scheduled({ scheduledTime: Date.UTC(2027, 1, 3, 8, 15) }, env);
@@ -131,14 +131,14 @@ test("a scheduled sweep repairs a throttled outcome once", async () => {
 test("a damaged ledger tip prevents the next protected commit", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const member = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const member = await colleague(setup, orgAdmin);
   const id = (await home(env, member)).me.id;
-  await setAdmin(env, admin, { id, admin: true });
+  await setOrgAdmin(env, orgAdmin, { id, orgAdmin: true });
   const valid = await inspectLedger(env);
   assert.ok(valid.tip);
   await env.VAULT.delete(`ledger/log/${valid.tip.hash}`);
-  await assert.rejects(setAdmin(env, admin, { id, admin: false }), /安全记录/);
+  await assert.rejects(setOrgAdmin(env, orgAdmin, { id, orgAdmin: false }), /安全记录/);
   assert.equal((await audit(env)).filter((event) => event.action === "demote").length, 0);
 });
 
@@ -146,10 +146,10 @@ test("a damaged ledger tip prevents the next protected commit", async () => {
 test("a missing ledger head cannot produce an empty recovery checkpoint", async () => {
   const source = await site();
   const { env, messages } = source;
-  const admin = await bootstrap(env, messages);
-  const other = await colleague(source, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const other = await colleague(source, orgAdmin);
   const id = (await home(env, other)).me.id;
-  await setAdmin(env, admin, { id, admin: true });
+  await setOrgAdmin(env, orgAdmin, { id, orgAdmin: true });
   await env.VAULT.delete("ledger/head");
   await pause(env, { incident: "transfer" });
   await assert.rejects(checkpoint(env), /missing|continuity|watermark/i);
@@ -160,8 +160,8 @@ test("a missing ledger head cannot produce an empty recovery checkpoint", async 
 test("an unacknowledged mutation keeps its operation open for operator verification", async () => {
   const source = await site();
   const { env, messages } = source;
-  const admin = await bootstrap(env, messages);
-  const peer = await colleague(source, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const peer = await colleague(source, orgAdmin);
   const id = (await home(env, peer)).me.id;
   const DB = new Proxy(env.DB, {
     get(db, key) {
@@ -173,7 +173,7 @@ test("an unacknowledged mutation keeps its operation open for operator verificat
       return typeof prop === "function" ? prop.bind(db) : prop;
     },
   });
-  await assert.rejects(setAdmin({ ...env, DB }, admin, { id, admin: true }), /timeout/);
+  await assert.rejects(setOrgAdmin({ ...env, DB }, orgAdmin, { id, orgAdmin: true }), /timeout/);
   const [unknown] = (await inspectLedger(env)).pending;
   assert.ok(unknown);
   await pause(env, { incident: "transfer" });
@@ -189,9 +189,9 @@ test("an unacknowledged mutation keeps its operation open for operator verificat
 test("a lost head response followed by a competing writer leaves no duplicate intent", async () => {
   const source = await site();
   const { env, messages } = source;
-  const admin = await bootstrap(env, messages);
-  const a = (await home(env, await colleague(source, admin))).me.id;
-  const b = (await home(env, await colleague(source, admin, "third@example.org"))).me.id;
+  const orgAdmin = await bootstrap(env, messages);
+  const a = (await home(env, await colleague(source, orgAdmin))).me.id;
+  const b = (await home(env, await colleague(source, orgAdmin, "third@example.org"))).me.id;
   let lost = false;
   const VAULT = new Proxy(env.VAULT, {
     get(bucket, key) {
@@ -200,7 +200,7 @@ test("a lost head response followed by a competing writer leaves no duplicate in
           const stored = await bucket.put(...args);
           if (stored && !lost && args[0] === "ledger/head") {
             lost = true;
-            await setAdmin(env, admin, { id: b, admin: true });
+            await setOrgAdmin(env, orgAdmin, { id: b, orgAdmin: true });
             throw new TypeError("Connection interrupted after storage commit");
           }
           return stored;
@@ -209,7 +209,7 @@ test("a lost head response followed by a competing writer leaves no duplicate in
       return typeof prop === "function" ? prop.bind(bucket) : prop;
     },
   });
-  await setAdmin({ ...env, VAULT }, admin, { id: a, admin: true });
+  await setOrgAdmin({ ...env, VAULT }, orgAdmin, { id: a, orgAdmin: true });
   const report = await inspectLedger(env);
   assert.deepEqual(report.pending, []);
   assert.deepEqual(
@@ -222,9 +222,9 @@ test("a lost head response followed by a competing writer leaves no duplicate in
 test("a contradictory outcome cannot authorize a handoff", async () => {
   const source = await site();
   const { env, messages } = source;
-  const admin = await bootstrap(env, messages);
-  const peer = await colleague(source, admin);
-  await setAdmin(env, admin, { id: (await home(env, peer)).me.id, admin: true });
+  const orgAdmin = await bootstrap(env, messages);
+  const peer = await colleague(source, orgAdmin);
+  await setOrgAdmin(env, orgAdmin, { id: (await home(env, peer)).me.id, orgAdmin: true });
   const { tip, committed } = await inspectLedger(env);
   assert.ok(tip);
   const position = tip.position + 1;

@@ -50,15 +50,15 @@ test("single-use media exchange is host-only, short lived and origin-bound", asy
 test("an old private media URL serves no more ranges after Space removal", async (t) => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const guest = await colleague(setup, admin);
-  const room = await createSpace(env, admin, { name: "未发表", private: true });
+  const orgAdmin = await bootstrap(env, messages);
+  const guest = await colleague(setup, orgAdmin);
+  const room = await createSpace(env, orgAdmin, { name: "未发表", private: true });
   const change = { ...room, member: (await home(env, guest)).me.id };
-  await membership(env, admin, { ...change, add: true });
+  await membership(env, orgAdmin, { ...change, add: true });
   google(t);
   const { handle } = await stored(
     env,
-    admin,
+    orgAdmin,
     "资料.txt",
     new TextEncoder().encode("hello"),
     room.id,
@@ -71,7 +71,7 @@ test("an old private media URL serves no more ranges after Space removal", async
   assert.equal(live.status, 206);
   assert.equal(live.headers.get("Content-Range"), "bytes 0-1/5");
   assert.equal(await live.text(), "he");
-  await membership(env, admin, { ...change, add: false });
+  await membership(env, orgAdmin, { ...change, add: false });
   const denied = await read("bytes=2-4");
   assert.equal(denied.status, 404);
   assert.equal((await denied.arrayBuffer()).byteLength, 0);
@@ -84,19 +84,19 @@ test("an old private media URL serves no more ranges after Space removal", async
 // #107. The protected origin must ignore names and alleged provider media types.
 test("only recognized media can render inline and the application cookie grants no bytes", async (t) => {
   const { env, messages } = await site();
-  const admin = await bootstrap(env, messages);
+  const orgAdmin = await bootstrap(env, messages);
   google(t);
-  const { origin, cookie } = await exchange(env, admin);
-  const photo = await stored(env, admin, "原图.bin", png);
+  const { origin, cookie } = await exchange(env, orgAdmin);
+  const photo = await stored(env, orgAdmin, "原图.bin", png);
   const text = new TextEncoder();
-  const attack = await stored(env, admin, "图片.jpg", text.encode("<svg onload='alert(1)'/>"));
-  const pdf = await stored(env, admin, "说明", text.encode("%PDF-1.7\n%%EOF"));
+  const attack = await stored(env, orgAdmin, "图片.jpg", text.encode("<svg onload='alert(1)'/>"));
+  const pdf = await stored(env, orgAdmin, "说明", text.encode("%PDF-1.7\n%%EOF"));
   const read = (id: string, suffix = "", credential = cookie) =>
     worker.fetch(
       new Request(`${origin}/m/${id}${suffix}`, { headers: { cookie: credential } }),
       env,
     );
-  assert.equal((await read(photo.handle, "", `__Host-hq=${admin}`)).status, 401);
+  assert.equal((await read(photo.handle, "", `__Host-hq=${orgAdmin}`)).status, 401);
   const image = await read(photo.handle);
   assert.equal(image.headers.get("Content-Type"), "image/png");
   assert.match(image.headers.get("Content-Disposition") ?? "", /^inline/);
@@ -114,7 +114,7 @@ test("only recognized media can render inline and the application cookie grants 
   const document = await read(pdf.handle);
   assert.equal(document.headers.get("Content-Type"), "application/pdf");
   assert.match(document.headers.get("Content-Security-Policy") ?? "", /sandbox/);
-  await app(env, admin).post("signOut", { all: false });
+  await app(env, orgAdmin).post("signOut", { all: false });
   assert.equal((await read(photo.handle)).status, 401);
 });
 
@@ -122,14 +122,14 @@ test("only recognized media can render inline and the application cookie grants 
 // Synthetic credentialed link. #107 requires an independently validated raster fallback.
 test("a private thumbnail is proxied and unrecognized bytes fall back to a small raster original", async (t) => {
   const { env, messages } = await site();
-  const admin = await bootstrap(env, messages);
+  const orgAdmin = await bootstrap(env, messages);
   const options: { thumbnail?: Uint8Array } = { thumbnail: png };
   google(t, options);
   const original = Uint8Array.from(
     Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64"),
   );
-  const { handle } = await stored(env, admin, "小图.gif", original);
-  const { origin, cookie } = await exchange(env, admin);
+  const { handle } = await stored(env, orgAdmin, "小图.gif", original);
+  const { origin, cookie } = await exchange(env, orgAdmin);
   const read = () =>
     worker.fetch(new Request(`${origin}/m/${handle}?thumb=1`, { headers: { cookie } }), env);
   const preview = await read();
@@ -146,11 +146,11 @@ test("a private thumbnail is proxied and unrecognized bytes fall back to a small
 test("avatar replacement publishes only raster bytes and activation loss ends access", async (t) => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const person = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const person = await colleague(setup, orgAdmin);
   google(t);
   const client = app(env, person);
-  const peer = app(env, admin);
+  const peer = app(env, orgAdmin);
   const change = async (data: Uint8Array) => {
     const file = { ...upload("头像.png", data), kind: "avatar" };
     const response = await client.post("begin", file);
@@ -166,7 +166,7 @@ test("avatar replacement publishes only raster bytes and activation loss ends ac
   assert.equal((await change(png)).ok, true);
   const first = await avatar();
   assert.ok(first?.avatar);
-  const { origin, cookie } = await exchange(env, admin);
+  const { origin, cookie } = await exchange(env, orgAdmin);
   const get = (id: string) =>
     worker.fetch(new Request(`${origin}/m/${id}`, { headers: { cookie } }), env);
   assert.equal((await change(new TextEncoder().encode("<svg/>"))).ok, false);

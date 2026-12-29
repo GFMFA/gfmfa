@@ -13,15 +13,15 @@ async function eligible(tx: Change, input: Request) {
   const { operator, member, verified, email } = input;
   if (!verified || !operator || !email)
     throw new OperatorError("Verify the account holder over an independent trusted route first.");
-  const admins = await tx.list(
+  const orgAdmins = await tx.list(
     "member",
-    "json_extract(data,'$.active') AND json_extract(data,'$.admin')",
+    "json_extract(data,'$.active') AND json_extract(data,'$.orgAdmin')",
   );
-  if (admins.length !== 1 || admins[0].id !== member)
-    throw new OperatorError("Use normal administrator recovery with an active peer.");
+  if (orgAdmins.length !== 1 || orgAdmins[0].id !== member)
+    throw new OperatorError("Use normal Org Admin recovery with an active peer.");
   if ((await tx.list("member", "json_extract(data,'$.email')=?", email)).length)
     throw new OperatorError("Select an unused address.");
-  return admins[0];
+  return orgAdmins[0];
 }
 
 export async function startOperatorRecovery(env: Env, input: Request) {

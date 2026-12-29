@@ -7,9 +7,11 @@ import type { Env } from "../cloudflare.config.ts";
 import { join, requestCode, verifyCode } from "../src/admission.ts";
 import { invite } from "../src/invitations.ts";
 
+const batchSize = 16;
+const runtimes: Miniflare[] = [];
 let database = 0;
 const databases = Object.fromEntries(
-  Array.from({ length: 24 }, (_, i) => [
+  Array.from({ length: batchSize }, (_, i) => [
     `DB${i}`,
     { type: "d1" as const, id: crypto.randomUUID() },
   ]),
@@ -17,7 +19,7 @@ const databases = Object.fromEntries(
 const folder = mkdtempSync(path(tmpdir(), "hq-static-"));
 copyFileSync("index.html", path(folder, "index.html"));
 const buckets = Object.fromEntries(
-  Array.from({ length: 24 }, (_, i) => [
+  Array.from({ length: batchSize }, (_, i) => [
     `VAULT${i}`,
     { type: "r2" as const, name: crypto.randomUUID() },
   ]),
@@ -47,25 +49,26 @@ function localRuntime(directory: string) {
     ],
   });
 }
-let runtime: Miniflare | undefined;
 after(async () => {
-  await runtime?.dispose();
+  await Promise.all(runtimes.map((runtime) => runtime.dispose()));
   rmSync(folder, { recursive: true, force: true });
 });
 
 export async function site(assets = folder) {
-  runtime ??= localRuntime(assets);
+  const slot = database++ % batchSize;
+  if (slot === 0) runtimes.push(localRuntime(assets));
+  const runtime = runtimes[runtimes.length - 1];
   const messages: Parameters<Env["EMAIL"]["send"]>[0][] = [];
   const service = await runtime.getBindings<
     Pick<Env, "ASSETS"> & Record<`VAULT${number}`, Env["VAULT"]>
   >();
   const env: Env = {
     ASSETS: service.ASSETS,
-    VAULT: service[`VAULT${database}`],
+    VAULT: service[`VAULT${slot}`],
     MAINTENANCE: "open",
     MEDIA_ORIGIN: "https://media.hq.test",
     ORIGIN: "https://hq.test",
-    DB: await runtime.getD1Database(`DB${database++}`),
+    DB: await runtime.getD1Database(`DB${slot}`),
     OWNER: "first@example.org",
     FROM: "hq@example.org",
     GOOGLE_REFRESH_TOKEN: "grant-for-test",
@@ -113,11 +116,11 @@ export type Site = Awaited<ReturnType<typeof site>>;
 
 export async function colleague(
   { env, messages }: Site,
-  admin: string,
+  orgAdmin: string,
   email = "li@example.org",
   realName = "李澄",
 ) {
-  const { id: invitation } = await invite(env, admin);
+  const { id: invitation } = await invite(env, orgAdmin);
   await requestCode(env, { invitation, email });
   const { proof } = await verifyCode(env, { invitation, email, code: codeFor(messages, email) });
   if (!proof) throw new Error("Invitation expected");

@@ -11,8 +11,8 @@ import { capture, session, visit } from "./browser.ts";
 // #103 neutral invitation foyer, #104 touch targets, #107 sign-in destination.
 test("an invited Member joins on a phone and arrives in Commons", async (t) => {
   const { page, env, messages } = await visit(t, true);
-  const admin = await bootstrap(env, messages);
-  const { link } = await invite(env, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const { link } = await invite(env, orgAdmin);
   await page.goto(link);
   await page.getByRole("heading", { name: "受邀加入 HQ" }).waitFor();
   await capture(page, "foyer-mobile");
@@ -64,8 +64,8 @@ test("desktop sign-in keeps focus and supports changing the address after an err
 // #102: membership management stays separate from the directory.
 test("an Org Admin can fold the rail and issue and revoke an invitation", async (t) => {
   const { env, messages, page } = await visit(t);
-  const admin = await bootstrap(env, messages);
-  await session(page, env.ORIGIN, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(env.ORIGIN);
   await page.getByRole("button", { name: "收起" }).click();
   await page.getByRole("link", { name: "成员", exact: true }).click();

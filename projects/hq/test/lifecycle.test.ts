@@ -48,32 +48,32 @@ test("retracting an opening hides its title and history without touching later r
 test("steward removal of a Post respects independent replies, notices and pin reset", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const author = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const author = await colleague(setup, orgAdmin);
   const head = await publish(env, author, opening("初稿"));
   const a = await publish(env, author, { ...opening("自己的旧回复"), post: head.post });
   const b = await publish(env, author, { ...opening("其他回复"), post: head.post });
   const single = await trash(env, author, { kind: "entry", id: a.entry });
   const [prior] = await bin(env, author, { space: "commons" });
-  await pin(env, admin, { id: head.post, pinned: true });
-  const group = await trash(env, admin, { kind: "post", id: head.post, reason: "内容重复" });
+  await pin(env, orgAdmin, { id: head.post, pinned: true });
+  const group = await trash(env, orgAdmin, { kind: "post", id: head.post, reason: "内容重复" });
   await assert.rejects(readPost(env, author, { id: head.post }));
   await assert.rejects(restore(env, author, { ...group, id: head.post }));
   await assert.rejects(restore(env, author, { ...single, id: a.entry }), /帖子/);
-  await assert.rejects(restore(env, admin, { ...group, id: b.entry }));
-  assert.deepEqual(await posts(env, admin, { space: "commons" }), []);
+  await assert.rejects(restore(env, orgAdmin, { ...group, id: b.entry }));
+  assert.deepEqual(await posts(env, orgAdmin, { space: "commons" }), []);
   assert.equal((await activity(env, author)).notices[0].reason, "内容重复");
-  const record = (await bin(env, admin, { space: "commons" })).find((r) => r.id === a.entry);
+  const record = (await bin(env, orgAdmin, { space: "commons" })).find((r) => r.id === a.entry);
   assert.equal(record?.expires, prior.expires);
-  await restore(env, admin, { ...group, id: head.post });
-  assert.ok(!(await posts(env, admin, { space: "commons" }))[0].pinned);
+  await restore(env, orgAdmin, { ...group, id: head.post });
+  assert.ok(!(await posts(env, orgAdmin, { space: "commons" }))[0].pinned);
   assert.deepEqual(
     (await readPost(env, author, { id: head.post })).replies.map((r) => r.seq),
     [3],
   );
   await restore(env, author, { ...single, id: a.entry });
   assert.deepEqual(
-    (await readPost(env, admin, { id: head.post })).replies.map((r) => r.seq),
+    (await readPost(env, orgAdmin, { id: head.post })).replies.map((r) => r.seq),
     [2, 3],
   );
 });
@@ -82,11 +82,15 @@ test("steward removal of a Post respects independent replies, notices and pin re
 test("a locked Post permits only steward Trash and authorized sensitive erasure", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const writer = await colleague(setup, admin);
-  const root = await publish(env, admin, opening("校对"));
+  const orgAdmin = await bootstrap(env, messages);
+  const writer = await colleague(setup, orgAdmin);
+  const root = await publish(env, orgAdmin, opening("校对"));
   const reply = await publish(env, writer, { ...opening("错误版本"), post: root.post });
-  const receipt = await trash(env, admin, { kind: "entry", id: reply.entry, reason: "姓名误植" });
+  const receipt = await trash(env, orgAdmin, {
+    kind: "entry",
+    id: reply.entry,
+    reason: "姓名误植",
+  });
   await assert.rejects(
     erase(env, writer, {
       kind: "entry",
@@ -96,18 +100,18 @@ test("a locked Post permits only steward Trash and authorized sensitive erasure"
       fromTrash: true,
     }),
   );
-  await restore(env, admin, { ...receipt, id: reply.entry });
-  await lock(env, admin, { id: root.post, locked: true });
+  await restore(env, orgAdmin, { ...receipt, id: reply.entry });
+  await lock(env, orgAdmin, { id: root.post, locked: true });
   await assert.rejects(trash(env, writer, { kind: "entry", id: reply.entry }), /锁定/);
   await assert.rejects(
     erase(env, writer, { kind: "entry", id: reply.entry, confirm: false, fromTrash: false }),
   );
   await erase(env, writer, { kind: "entry", id: reply.entry, confirm: true, fromTrash: false });
-  await assert.rejects(history(env, admin, { id: reply.entry }));
+  await assert.rejects(history(env, orgAdmin, { id: reply.entry }));
   assert.doesNotMatch(JSON.stringify(await activity(env, writer)), /误植/);
-  const result = await readPost(env, admin, { id: root.post });
+  const result = await readPost(env, orgAdmin, { id: root.post });
   assert.deepEqual(result.replies, []);
-  await lock(env, admin, { id: root.post, locked: false });
+  await lock(env, orgAdmin, { id: root.post, locked: false });
   const next = await publish(env, writer, { ...opening("修正"), post: root.post });
   assert.equal(next.seq, 3);
 });
@@ -141,12 +145,12 @@ test("scheduled expiry retries in archived Spaces and scrubs prior free text", a
   const setup = await site();
   const { env, messages } = setup;
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 1, 12) });
-  const admin = await bootstrap(env, messages);
-  const writer = await colleague(setup, admin);
-  const room = await createSpace(env, admin, { name: "排版" });
+  const orgAdmin = await bootstrap(env, messages);
+  const writer = await colleague(setup, orgAdmin);
+  const room = await createSpace(env, orgAdmin, { name: "排版" });
   const head = await publish(env, writer, opening("小样", room.id));
-  const receipt = await trash(env, admin, { id: head.post, kind: "post", reason: "排版测试" });
-  await archive(env, admin, { ...room, archive: true });
+  const receipt = await trash(env, orgAdmin, { id: head.post, kind: "post", reason: "排版测试" });
+  await archive(env, orgAdmin, { ...room, archive: true });
   const run = (service = env) => worker.scheduled({ scheduledTime: Date.now() }, service);
   t.mock.timers.tick(30 * 86400000 - 900000);
   await run();
@@ -186,15 +190,15 @@ test("a steward can still manage the discussion after erasure of its opening", a
 test("an author cannot bypass a steward removal by purging the whole Post", async () => {
   const setup = await site();
   const { env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const writer = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const writer = await colleague(setup, orgAdmin);
   const head = await publish(env, writer, opening("排期"));
   const child = await publish(env, writer, { ...opening("分工"), post: head.post });
-  const receipt = await trash(env, admin, { kind: "entry", id: child.entry });
+  const receipt = await trash(env, orgAdmin, { kind: "entry", id: child.entry });
   await assert.rejects(
     erase(env, writer, { id: head.post, kind: "post", fromTrash: false, confirm: true }),
   );
-  await restore(env, admin, { ...receipt, id: child.entry });
+  await restore(env, orgAdmin, { ...receipt, id: child.entry });
   assert.equal((await readPost(env, writer, { id: head.post })).replies[0].summary, "分工");
 });
 

@@ -74,8 +74,8 @@ test("restore commands explain a missing checkpoint and can proceed with valid p
 test("operator commands recover a missing sole inbox and keep mailbox and code out of receipts", async () => {
   const source = await site();
   const { env, messages } = source;
-  const admin = await bootstrap(env, messages);
-  const member = (await home(env, admin)).me.id;
+  const orgAdmin = await bootstrap(env, messages);
+  const member = (await home(env, orgAdmin)).me.id;
   const query: Query = async (sql, args) =>
     (
       await env.DB.prepare(sql)
@@ -83,7 +83,7 @@ test("operator commands recover a missing sole inbox and keep mailbox and code o
         .all()
     ).results;
   await suspend(query, member);
-  await assert.rejects(home(env, admin), /暂停/);
+  await assert.rejects(home(env, orgAdmin), /暂停/);
   const send = async (input: object) => {
     const id = await request(query, input, "open");
     await worker.scheduled({ scheduledTime: Date.now() }, env);
@@ -108,7 +108,7 @@ test("a fresh incident cancels older commands before verified revocation", async
   const lead = await bootstrap(env, messages);
   const guest = await colleague(source, lead);
   const member = (await home(env, guest)).me.id;
-  const admin = (await home(env, lead)).me.id;
+  const orgAdmin = (await home(env, lead)).me.id;
   const query: Query = async (sql, args) =>
     (
       await env.DB.prepare(sql)
@@ -116,7 +116,7 @@ test("a fresh incident cancels older commands before verified revocation", async
         .all()
     ).results;
   const tick = () => worker.scheduled({ scheduledTime: Date.now() }, env);
-  const command = { action: "revoke", admin, verified: true };
+  const command = { action: "revoke", orgAdmin, verified: true };
   const stale = await request(query, command, "open");
   await suspend(query, member);
   await tick();
@@ -136,8 +136,8 @@ test("a fresh incident cancels older commands before verified revocation", async
 // https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#put
 test("on-demand snapshots stay at one cutoff while collaboration continues", async () => {
   const { env, messages } = await site();
-  const admin = await bootstrap(env, messages);
-  await publish(env, admin, opening("导出之前"));
+  const orgAdmin = await bootstrap(env, messages);
+  await publish(env, orgAdmin, opening("导出之前"));
   const query: Query = async (sql, args) =>
     (
       await env.DB.prepare(sql)
@@ -153,7 +153,7 @@ test("on-demand snapshots stay at one cutoff while collaboration continues", asy
           const outcome = await bucket.put(...args);
           if (!written) {
             written = true;
-            await publish(env, admin, opening("导出之后"));
+            await publish(env, orgAdmin, opening("导出之后"));
           }
           return outcome;
         };
@@ -179,8 +179,8 @@ test("on-demand snapshots stay at one cutoff while collaboration continues", asy
 // #107. A cancellation that wins during manifest publication must change the operator receipt.
 test("an erased export cannot be handed off with a success receipt", async () => {
   const { env, messages } = await site();
-  const admin = await bootstrap(env, messages);
-  const head = await publish(env, admin, opening("临时文件"));
+  const orgAdmin = await bootstrap(env, messages);
+  const head = await publish(env, orgAdmin, opening("临时文件"));
   const query: Query = async (sql, args) =>
     (
       await env.DB.prepare(sql)
@@ -194,7 +194,7 @@ test("an erased export cannot be handed off with a success receipt", async () =>
         return async (...args: Parameters<R2Bucket["put"]>) => {
           const outcome = await bucket.put(...args);
           if (args[0].endsWith("/manifest.json"))
-            await erase(env, admin, {
+            await erase(env, orgAdmin, {
               id: head.post,
               kind: "post",
               confirm: true,
@@ -240,7 +240,7 @@ test("the console distinguishes suspension from approval and lists only ready ba
 // #101. Restrict the investigation to governance records after the last checked revision.
 test("the operator console limits an investigation to the requested audit interval", async () => {
   const { env, messages } = await site();
-  const admin = await bootstrap(env, messages);
+  const orgAdmin = await bootstrap(env, messages);
   const query: Query = async (sql, args) =>
     (
       await env.DB.prepare(sql)
@@ -248,7 +248,7 @@ test("the operator console limits an investigation to the requested audit interv
         .all()
     ).results;
   const mark = await consoleAction(query, { action: "status" }, "open");
-  const link = await invite(env, admin, { note: "不要外传" });
+  const link = await invite(env, orgAdmin, { note: "不要外传" });
   const events = await consoleAction(query, { action: "audit", after: mark.revision }, "open");
   assert.ok(Array.isArray(events.records));
   assert.deepEqual(

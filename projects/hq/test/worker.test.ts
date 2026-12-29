@@ -8,8 +8,8 @@ import { bootstrap, codeFor, site } from "./site.ts";
 // https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Methods/HEAD
 test("invitation previews hide identity and do not spend a use", async () => {
   const { env, messages } = await site();
-  const admin = await bootstrap(env, messages);
-  const { link } = await invite(env, admin, { email: "guest@example.org", note: "本周来访" });
+  const orgAdmin = await bootstrap(env, messages);
+  const { link } = await invite(env, orgAdmin, { email: "guest@example.org", note: "本周来访" });
   for (const method of ["HEAD", "GET", "GET"]) {
     const response = await worker.fetch(new Request(link, { method }), env);
     assert.equal(response.status, 200);
@@ -19,7 +19,7 @@ test("invitation previews hide identity and do not spend a use", async () => {
     else assert.match(html, /<title>受邀加入 HQ<\/title>/);
   }
   const signed = await worker.fetch(
-    new Request(link, { headers: { cookie: `__Host-hq=${admin}` } }),
+    new Request(link, { headers: { cookie: `__Host-hq=${orgAdmin}` } }),
     env,
   );
   assert.equal(signed.status, 303);
@@ -71,8 +71,8 @@ test("a deployment fence blocks both origins independently of D1 state", async (
 // Invitation metadata stays anonymous even when the deployment has an identity.
 test("home-screen metadata uses the configured identity only on normal pages", async () => {
   const { env, messages } = await site();
-  const admin = await bootstrap(env, messages);
-  const link = await invite(env, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const link = await invite(env, orgAdmin);
   const regular = await (
     await worker.fetch(new Request(`${env.ORIGIN}/`), { ...env, ORG_SHORT_NAME: '图册 & "印刷"' })
   ).text();

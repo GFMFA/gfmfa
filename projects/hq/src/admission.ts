@@ -112,7 +112,7 @@ export async function deliver(env: Env, email: string, time: number, offline = f
       const issuer = item.issuer ? await tx.get("member", item.issuer) : null;
       const eligible = item.issuer
         ? issuer?.active &&
-          issuer.admin &&
+          issuer.orgAdmin &&
           item.forMember &&
           !(await tx.get("member", item.forMember))?.active
         : item.forMember
@@ -234,7 +234,7 @@ export async function join(
       displayName: displayName?.trim() ?? "",
       bio: "",
       contacts: "",
-      admin: target === "bootstrap",
+      orgAdmin: target === "bootstrap",
       active: true,
       activation: tx.revision + 1,
     });

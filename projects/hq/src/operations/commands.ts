@@ -22,7 +22,7 @@ const account = {
 const actions = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("snapshot") }),
   z.strictObject({ action: z.literal("checkpoint") }),
-  z.strictObject({ action: z.literal("revoke"), admin: z.uuid(), verified: z.literal(true) }),
+  z.strictObject({ action: z.literal("revoke"), orgAdmin: z.uuid(), verified: z.literal(true) }),
   z.strictObject({ action: z.literal("start"), ...account }),
   z.strictObject({ action: z.literal("complete"), ...account, code: z.string().regex(/^\d{6}$/) }),
   z.strictObject({ action: z.literal("restore"), source: receipt, proof: z.uuid() }),

@@ -5,7 +5,7 @@ import { home } from "../src/admission.ts";
 import worker from "../src/index.ts";
 import { invite } from "../src/invitations.ts";
 import { inspectLedger } from "../src/ledger.ts";
-import { setAdmin } from "../src/members.ts";
+import { setOrgAdmin } from "../src/members.ts";
 import { snapshot, snapshots } from "../src/operations/backup.ts";
 import { publish } from "../src/posts.ts";
 import { archive, createSpace, dispose } from "../src/spaces.ts";
@@ -18,12 +18,12 @@ import { bootstrap, colleague, site } from "./site.ts";
 test("daily snapshots have independent content, identity, binary and audit evidence", async (t) => {
   const { env, messages } = await site();
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 1) });
-  const admin = await bootstrap(env, messages);
-  const room = await createSpace(env, admin, { name: "底片" });
-  const invitation = await invite(env, admin);
-  await publish(env, admin, opening("北门集合", room.id));
+  const orgAdmin = await bootstrap(env, messages);
+  const room = await createSpace(env, orgAdmin, { name: "底片" });
+  const invitation = await invite(env, orgAdmin);
+  await publish(env, orgAdmin, opening("北门集合", room.id));
   google(t);
-  await stored(env, admin, "样张.png", png);
+  await stored(env, orgAdmin, "样张.png", png);
   await worker.scheduled({ scheduledTime: Date.now() }, env);
   const entries = await snapshots(env);
   assert.equal(entries.length, 1);
@@ -50,7 +50,7 @@ test("daily snapshots have independent content, identity, binary and audit evide
   assert.match(sections.get("binary") ?? "", /"bytes":"68"/);
   assert.ok(sections.get("binary")?.includes(createHash("sha256").update(png).digest("hex")));
   const serialized = [manifest, ...sections.values()].join("\n");
-  for (const secret of [admin, invitation.id, "upload_id", "local-access", "grant-for-test"])
+  for (const secret of [orgAdmin, invitation.id, "upload_id", "local-access", "grant-for-test"])
     assert.ok(!serialized.includes(secret));
 });
 
@@ -59,9 +59,9 @@ test("daily rotation keeps seven complete manifests without rotating the indepen
   const setup = await site();
   const { env, messages } = setup;
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 1, 1) });
-  const admin = await bootstrap(env, messages);
-  const peer = await colleague(setup, admin);
-  await setAdmin(env, admin, { id: (await home(env, peer)).me.id, admin: true });
+  const orgAdmin = await bootstrap(env, messages);
+  const peer = await colleague(setup, orgAdmin);
+  await setOrgAdmin(env, orgAdmin, { id: (await home(env, peer)).me.id, orgAdmin: true });
   const tick = () => worker.scheduled({ scheduledTime: Date.now() }, env);
   await tick();
   const [oldest] = await snapshots(env);
@@ -83,8 +83,8 @@ test("daily rotation keeps seven complete manifests without rotating the indepen
 test("erasure retires existing exports and cancels a concurrent snapshot", async (t) => {
   const { env, messages } = await site();
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 3, 1) });
-  const admin = await bootstrap(env, messages);
-  const head = await publish(env, admin, opening("敏感信息"));
+  const orgAdmin = await bootstrap(env, messages);
+  const head = await publish(env, orgAdmin, opening("敏感信息"));
   const tick = (target = env) => worker.scheduled({ scheduledTime: Date.now() }, target);
   await tick();
   const [old] = await snapshots(env);
@@ -106,7 +106,7 @@ test("erasure retires existing exports and cancels a concurrent snapshot", async
   });
   const during = tick({ ...env, VAULT });
   await reached.promise;
-  await erase(env, admin, { id: head.post, kind: "post", fromTrash: false, confirm: true });
+  await erase(env, orgAdmin, { id: head.post, kind: "post", fromTrash: false, confirm: true });
   resume.resolve();
   await during;
   assert.deepEqual(await snapshots(env), []);

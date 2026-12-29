@@ -34,7 +34,7 @@ function Card({ member, close }: { member: string; close: () => void }) {
               <Avatar id={person.avatar} name={person.displayName || person.realName} />
               <strong>{person.displayName || person.realName}</strong>
               {person.displayName && <span>{person.realName}</span>}
-              {person.admin && <small>组织管理员</small>}
+              {person.orgAdmin && <small>组织管理员</small>}
             </div>
             {person.bio && <p>{person.bio}</p>}
             {person.contacts && <p>{person.contacts}</p>}

@@ -50,8 +50,8 @@ test("revocation dismisses an open dialog and erases names, content and the loca
 test("force sign-out removes protected UI on the next request, including history", async (t) => {
   const setup = await visit(t);
   const { page, env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const peer = await colleague(setup, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const peer = await colleague(setup, orgAdmin);
   await session(page, env.ORIGIN, peer);
   await page.goto(env.ORIGIN);
   await page.getByRole("link", { name: "成员", exact: true }).click();
@@ -59,7 +59,7 @@ test("force sign-out removes protected UI on the next request, including history
   await page.getByRole("button", { name: "发新帖" }).click();
   const draft = page.getByRole("textbox", { name: "正文", exact: true });
   await draft.fill("待发布的小样");
-  await forceSignOut(env, admin, { id: (await home(env, peer)).me.id });
+  await forceSignOut(env, orgAdmin, { id: (await home(env, peer)).me.id });
   await page.getByRole("button", { name: "发布帖子" }).click();
   const login = page.getByRole("heading", { name: "邮箱验证码登录" });
   await login.waitFor();
@@ -112,9 +112,9 @@ test("a quiet update preserves the reading position and jumps only on demand", a
 test("a draft remains copyable while a lock prevents submission", async (t) => {
   const setup = await visit(t, true);
   const { page, env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const peer = await colleague(setup, admin);
-  const head = await publish(env, admin, opening("安排"));
+  const orgAdmin = await bootstrap(env, messages);
+  const peer = await colleague(setup, orgAdmin);
+  const head = await publish(env, orgAdmin, opening("安排"));
   await session(page, env.ORIGIN, peer);
   await page
     .context()
@@ -123,7 +123,7 @@ test("a draft remains copyable while a lock prevents submission", async (t) => {
   await page.goto(`${env.ORIGIN}/?post=${head.post}`);
   await page.getByRole("button", { name: "写回复" }).click();
   await page.getByRole("textbox", { name: "正文", exact: true }).fill("上午十点到北门。");
-  await lock(env, admin, { id: head.post, locked: true });
+  await lock(env, orgAdmin, { id: head.post, locked: true });
   await page.clock.fastForward(30000);
   const copy = page.getByRole("button", { name: "复制草稿" });
   await copy.waitFor();
@@ -190,9 +190,9 @@ test("a cold Post waits 180 ms for a skeleton and replaces it with the authorize
 // #107. Only a cold list needs placeholder geometry.
 test("the slow list indicates a cold load and retains its rows on reordering", async (t) => {
   const { page, env, messages } = await visit(t);
-  const admin = await bootstrap(env, messages);
-  await publish(env, admin, opening("集合地点"));
-  await session(page, env.ORIGIN, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  await publish(env, orgAdmin, opening("集合地点"));
+  await session(page, env.ORIGIN, orgAdmin);
   await page.clock.install();
   let unblock = Promise.withResolvers<void>();
   let started = Promise.withResolvers<void>();
@@ -228,9 +228,9 @@ test("the slow list indicates a cold load and retains its rows on reordering", a
 test("removing the open Post closes overlays and discards its draft even after restoration", async (t) => {
   const setup = await visit(t);
   const { page, env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const guest = await colleague(setup, admin);
-  const head = await publish(env, admin, { ...opening("第一版"), title: "策划草图" });
+  const orgAdmin = await bootstrap(env, messages);
+  const guest = await colleague(setup, orgAdmin);
+  const head = await publish(env, orgAdmin, { ...opening("第一版"), title: "策划草图" });
   await session(page, env.ORIGIN, guest);
   await page.clock.install();
   await page.goto(`${env.ORIGIN}/?post=${head.post}`);
@@ -241,12 +241,12 @@ test("removing the open Post closes overlays and discards its draft even after r
   await page.getByRole("button", { name: /提及成员/ }).click();
   await page.getByRole("dialog").waitFor();
   await page.clock.fastForward(1000);
-  const receipt = await trash(env, admin, { kind: "post", id: head.post });
+  const receipt = await trash(env, orgAdmin, { kind: "post", id: head.post });
   await page.clock.fastForward(30000);
   await page.getByText("此内容不可用", { exact: true }).waitFor();
   assert.equal(await page.getByRole("dialog").count(), 0);
   assert.doesNotMatch(await page.locator("body").innerText(), /策划草图|第一版|过期待发/);
-  await restore(env, admin, { ...receipt, id: head.post });
+  await restore(env, orgAdmin, { ...receipt, id: head.post });
   await page.reload();
   await reply.click();
   assert.equal((await editor.innerText()).trim(), "");
@@ -256,18 +256,18 @@ test("removing the open Post closes overlays and discards its draft even after r
 test("a purged reply disappears from the open lightbox while the new reply stays behind its cue", async (t) => {
   const setup = await visit(t);
   const { page, env, messages } = setup;
-  const admin = await bootstrap(env, messages);
-  const guest = await colleague(setup, admin);
-  const head = await publish(env, admin, opening("场地照片"));
+  const orgAdmin = await bootstrap(env, messages);
+  const guest = await colleague(setup, orgAdmin);
+  const head = await publish(env, orgAdmin, opening("场地照片"));
   google(t);
-  const client = app(env, admin);
+  const client = app(env, orgAdmin);
   const add = async (name: string) => {
     const data = { ...upload(name, png), post: head.post, kind: "attachment" };
     await client.post("begin", data);
     const { handle } = await (await client.put(data.id, "bytes 0-67/68", png)).json<{
       handle: string;
     }>();
-    return publish(env, admin, {
+    return publish(env, orgAdmin, {
       ...opening(""),
       post: head.post,
       blocks: [
@@ -287,7 +287,7 @@ test("a purged reply disappears from the open lightbox while the new reply stays
   await page.getByRole("button", { name: "预览旧角度.png" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.waitFor();
-  await erase(env, admin, { kind: "entry", id: initial.entry, fromTrash: false, confirm: true });
+  await erase(env, orgAdmin, { kind: "entry", id: initial.entry, fromTrash: false, confirm: true });
   await add("新角度.png");
   await page.clock.fastForward(30000);
   await page.getByRole("button", { name: "有 1 条新回复 · 点击查看" }).waitFor();
@@ -300,10 +300,10 @@ test("a purged reply disappears from the open lightbox while the new reply stays
 // #107. A Reference contains no durable presentation data of its own.
 test("an open discussion follows a Drive rename and removes a revoked link label", async (t) => {
   const { env, page, messages } = await visit(t);
-  const admin = await bootstrap(env, messages);
+  const orgAdmin = await bootstrap(env, messages);
   google(t);
-  const { file } = await stored(env, admin, "待选.png", png);
-  const head = await publish(env, admin, {
+  const { file } = await stored(env, orgAdmin, "待选.png", png);
+  const head = await publish(env, orgAdmin, {
     ...opening(""),
     blocks: [
       {
@@ -314,14 +314,14 @@ test("an open discussion follows a Drive rename and removes a revoked link label
       },
     ],
   });
-  await session(page, env.ORIGIN, admin);
+  await session(page, env.ORIGIN, orgAdmin);
   await page.clock.install();
   await page.goto(`${env.ORIGIN}/?post=${head.post}`);
   await page.getByRole("link", { name: "待选.png" }).waitFor();
-  const moved = await organize(env, admin, { id: file, version: 1, name: "选中.png" });
+  const moved = await organize(env, orgAdmin, { id: file, version: 1, name: "选中.png" });
   await page.clock.fastForward(30000);
   await page.getByRole("link", { name: "选中.png" }).waitFor();
-  await eraseItem(env, admin, { ...moved, fromTrash: false, confirm: true });
+  await eraseItem(env, orgAdmin, { ...moved, fromTrash: false, confirm: true });
   await page.clock.fastForward(30000);
   await page.getByText("此内容不可用", { exact: true }).waitFor();
   assert.doesNotMatch(await page.locator("body").innerText(), /待选|选中/);
@@ -330,13 +330,13 @@ test("an open discussion follows a Drive rename and removes a revoked link label
 // #107. Restore the reading position after an actual document navigation, not just a view switch.
 test("Back from a Drive folder restores the mobile discussion's reading position", async (t) => {
   const { page, env, messages } = await visit(t, true);
-  const admin = await bootstrap(env, messages);
-  const { post } = await publish(env, admin, opening("展陈清单"));
-  const dir = await folder(env, admin, { space: "commons", name: "参考资料" });
+  const orgAdmin = await bootstrap(env, messages);
+  const { post } = await publish(env, orgAdmin, opening("展陈清单"));
+  const dir = await folder(env, orgAdmin, { space: "commons", name: "参考资料" });
   const add = () =>
-    publish(env, admin, { ...opening("把照片贴到板上，再后退三步看看。".repeat(8)), post });
+    publish(env, orgAdmin, { ...opening("把照片贴到板上，再后退三步看看。".repeat(8)), post });
   for (let i = 0; i < 5; i++) await add();
-  await publish(env, admin, {
+  await publish(env, orgAdmin, {
     ...opening(""),
     post,
     blocks: [
@@ -349,7 +349,7 @@ test("Back from a Drive folder restores the mobile discussion's reading position
     ],
   });
   for (let i = 0; i < 5; i++) await add();
-  await session(page, env.ORIGIN, admin);
+  await session(page, env.ORIGIN, orgAdmin);
   await page.goto(`${env.ORIGIN}/?post=${post}`);
   const target = page.getByRole("link", { name: "参考资料" });
   await target.evaluate((el) => el.scrollIntoView({ block: "center" }));
@@ -411,9 +411,9 @@ test("a lightbox keeps the selected photo when an earlier photo disappears", asy
 // #107. A later intent on another device supersedes a confirmed optimistic reaction.
 test("an open Post follows reaction changes on a second device", async (t) => {
   const { env, messages, page } = await visit(t);
-  const admin = await bootstrap(env, messages);
-  const head = await publish(env, admin, opening("集合地点"));
-  await session(page, env.ORIGIN, admin);
+  const orgAdmin = await bootstrap(env, messages);
+  const head = await publish(env, orgAdmin, opening("集合地点"));
+  await session(page, env.ORIGIN, orgAdmin);
   await page.clock.install();
   await page.goto(`${env.ORIGIN}/?post=${head.post}`);
   await page.getByRole("button", { name: "表情回应" }).click();
@@ -421,10 +421,10 @@ test("an open Post follows reaction changes on a second device", async (t) => {
   const toggle = page.getByRole("button", { name: /👍.*李文/ });
   await page.getByRole("button", { name: /👍.*李文/, disabled: false }).waitFor();
   const desired = { id: head.entry, symbol: "👍" };
-  await react(env, admin, { ...desired, active: false });
+  await react(env, orgAdmin, { ...desired, active: false });
   await page.clock.fastForward(30000);
   await toggle.waitFor({ state: "detached" });
-  await react(env, admin, { ...desired, active: true });
+  await react(env, orgAdmin, { ...desired, active: true });
   await page.clock.fastForward(30000);
   await toggle.waitFor();
 });

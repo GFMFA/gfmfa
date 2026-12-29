@@ -19,33 +19,33 @@ export async function revokeIssued(tx: Change, by: string, issuer: string) {
   }
 }
 
-async function keepAdmin(tx: Change, id: string) {
+async function keepOrgAdmin(tx: Change, id: string) {
   const others = await tx.list(
     "member",
-    "id!=? AND json_extract(data,'$.active') AND json_extract(data,'$.admin')",
+    "id!=? AND json_extract(data,'$.active') AND json_extract(data,'$.orgAdmin')",
     id,
   );
   requireThat(others.length, "请先将另一位成员设为组织管理员。", 409);
 }
 
-export async function setAdmin(
+export async function setOrgAdmin(
   env: Env,
   token: string,
-  { id, admin }: { id: string; admin: boolean },
+  { id, orgAdmin }: { id: string; orgAdmin: boolean },
 ) {
   return transact(env, async (tx) => {
     const me = await actor(tx, token);
-    requireThat(me.admin);
+    requireThat(me.orgAdmin);
     const member = await tx.get("member", id);
     requireThat(member?.active);
-    if (member.admin === admin) return;
-    if (!admin) {
-      await keepAdmin(tx, id);
+    if (member.orgAdmin === orgAdmin) return;
+    if (!orgAdmin) {
+      await keepOrgAdmin(tx, id);
       await revokeIssued(tx, me.id, id);
     }
-    tx.put("member", { ...member, admin });
-    tx.effects.push({ kind: "admin", subject: id, admin });
-    tx.audit(me.id, admin ? "promote" : "demote", id);
+    tx.put("member", { ...member, orgAdmin });
+    tx.effects.push({ kind: "orgAdmin", subject: id, orgAdmin });
+    tx.audit(me.id, orgAdmin ? "promote" : "demote", id);
   });
 }
 
@@ -66,7 +66,7 @@ export async function signOut(env: Env, token: string, { all }: { all: boolean }
 export async function forceSignOut(env: Env, token: string, { id }: { id: string }) {
   return transact(env, async (tx) => {
     const me = await actor(tx, token);
-    requireThat(me.admin && (await tx.get("member", id))?.active);
+    requireThat(me.orgAdmin && (await tx.get("member", id))?.active);
     endSessions(tx, id);
     tx.audit(me.id, "force-sign-out", id);
   });
@@ -79,7 +79,7 @@ export async function correctName(
 ) {
   return transact(env, async (tx) => {
     const me = await actor(tx, token);
-    requireThat(me.admin);
+    requireThat(me.orgAdmin);
     const member = await tx.get("member", id);
     requireThat(member);
     requireThat(realName.trim(), "请填写真实姓名。", 400);
@@ -136,11 +136,11 @@ export async function deactivate(env: Env, token: string, { id }: { id: string }
   return transact(env, async (tx) => deactivateBy(tx, await actor(tx, token), id));
 }
 
-export async function deactivateBy(tx: Change, me: { id: string; admin: boolean }, id: string) {
-  requireThat(me.admin);
+export async function deactivateBy(tx: Change, me: { id: string; orgAdmin: boolean }, id: string) {
+  requireThat(me.orgAdmin);
   const member = await tx.get("member", id);
   requireThat(member?.active);
-  if (member.admin) await keepAdmin(tx, id);
+  if (member.orgAdmin) await keepOrgAdmin(tx, id);
   endSessions(tx, id);
   tx.forget("challenge", member.email);
   tx.forget("challenge", `原邮箱:${id}`);
@@ -157,7 +157,7 @@ export async function deactivateBy(tx: Change, me: { id: string; admin: boolean 
   tx.put("member", {
     ...member,
     active: false,
-    admin: false,
+    orgAdmin: false,
     avatar: undefined,
     bio: "",
     contacts: "",
@@ -165,13 +165,13 @@ export async function deactivateBy(tx: Change, me: { id: string; admin: boolean 
   tx.effects.push({ kind: "deactivate", subject: id });
   await resetSpaces(tx, me.id, id);
   tx.audit(me.id, "deactivate", id);
-  if (member.admin) tx.audit(me.id, "demote", id);
+  if (member.orgAdmin) tx.audit(me.id, "demote", id);
 }
 
 export async function reactivate(env: Env, token: string, { id }: { id: string }) {
   return transact(env, async (tx) => {
     const me = await actor(tx, token);
-    requireThat(me.admin);
+    requireThat(me.orgAdmin);
     const member = await tx.get("member", id);
     requireThat(member && !member.active);
     tx.forget("challenge", `重新启用:${id}`);
