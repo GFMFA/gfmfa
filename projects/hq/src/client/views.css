@@ -4,6 +4,14 @@
   gap: 16px;
   margin-top: 16px;
 }
+.object-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-object);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  overflow: hidden;
+}
 .picture {
   display: grid;
   place-items: center;
@@ -12,9 +20,14 @@
   aspect-ratio: 4 / 3;
   overflow: hidden;
   position: relative;
-  background: var(--chip);
+  background: var(--subtle);
   border: 1px solid light-dark(rgb(22 34 56 / 0.11), rgb(220 232 255 / 0.1));
-  border-radius: 2px;
+  border-radius: 3px;
+}
+.object-card > .picture {
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  border-radius: 0;
 }
 .picture img {
   position: absolute;
@@ -34,12 +47,32 @@
 .reading article .photos:has(> :only-child) img {
   object-fit: contain;
 }
-.photos figcaption {
+.object-footer {
   font-size: 13px;
-  padding-top: 6px;
+  padding: 8px 10px;
   color: var(--secondary);
-  line-height: 1.65;
+  line-height: 1.6;
   text-wrap: pretty;
+}
+.object-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text);
+  font-weight: 450;
+}
+.object-name .glyph {
+  color: var(--muted);
+}
+.object-name > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.object-caption {
+  color: var(--text);
 }
 .photos .meta {
   gap: 2px 6px;
@@ -84,12 +117,12 @@
 }
 .chip {
   font-size: 13px;
-  background: var(--chip);
-  border: 1px solid var(--edge);
+  background: var(--surface-object);
+  border: 1px solid var(--line);
   color: var(--text);
   padding: 4px 10px;
   gap: 6px;
-  border-radius: 2px;
+  border-radius: 4px;
   min-height: 30px;
   text-decoration: none;
   max-width: 100%;
@@ -111,36 +144,40 @@
   display: inline-flex;
   max-width: 100%;
   min-width: 0;
-  border: 1px solid var(--edge);
-  background: var(--chip);
-  border-radius: 3px;
+  border: 1px solid var(--line);
+  background: var(--surface-object);
+  border-radius: 4px;
   color: var(--text);
 }
 .drive-reference > button {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
   border: 0;
-  border-radius: 2px 0 0 2px;
+  border-radius: 3px 0 0 3px;
   font-size: 14px;
   line-height: 1.55;
   padding: 5px 10px;
   text-align: left;
   overflow-wrap: anywhere;
 }
-.drive-reference .glyph {
+.drive-reference .glyph:not(.folder-glyph) {
   color: var(--muted);
-  flex: none;
 }
 .drive-reference .drive-link {
   border-inline-start: 1px solid var(--line);
-  border-radius: 0 2px 2px 0;
+  border-radius: 0 3px 3px 0;
   padding-inline: 9px 7px;
 }
 @media (hover: hover) and (pointer: fine) {
   .drive-link:hover {
     background: var(--selection);
+  }
+  .drive-reference:hover,
+  .object-card:has(.picture:enabled:hover),
+  .object-row:has(.object-trigger:hover) {
+    border-color: var(--selected-border);
   }
 }
 @container (max-width: 560px) {
@@ -153,6 +190,9 @@
   .drive-reference .drive-link {
     padding-inline: 13px 10px;
   }
+}
+.folder-preview-body {
+  min-height: 112px;
 }
 .folder-contents {
   list-style: none;
@@ -168,9 +208,8 @@
 .folder-contents > li + li {
   border-top: 1px solid var(--rule);
 }
-.folder-contents .glyph {
+.folder-contents .glyph:not(.folder-glyph) {
   color: var(--muted);
-  flex: none;
 }
 @media (max-width: 767px), (pointer: coarse) {
   .drive-link {
@@ -306,11 +345,39 @@
 .files {
   margin-top: 12px;
 }
-.file-row {
+.files {
+  display: grid;
   gap: 8px;
-  padding-block: 4px;
+}
+.object-row {
+  background: var(--surface-object);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 5px 10px;
+  gap: 8px;
   font-size: 13px;
 }
-.file-row button {
+.object-trigger {
+  gap: 7px;
+  padding: 3px 4px;
+  margin-inline-start: -4px;
+  color: var(--text);
+  font-size: 14px;
+  text-align: left;
+  min-width: 0;
+}
+.object-trigger .glyph:not(.folder-glyph) {
+  color: var(--muted);
+}
+.object-note {
+  color: var(--secondary);
+}
+.file-row button.link {
   font-size: 13px;
+}
+.object-card > .picture:focus-visible {
+  outline-offset: -2px;
+}
+.object-card:has(> .picture:focus-visible) {
+  border-color: var(--link);
 }

@@ -117,6 +117,12 @@ test("ordinary repeat visits reuse unchanged JavaScript while rendering fresh co
     .getByRole("link", { name: "广场" })
     .click();
   await page.getByRole("link", { name: /另一个窗口新增/ }).waitFor();
+  // In-app navigation reuses already-loaded modules without re-downloading them.
+  const afterNav = await metrics();
+  assert.equal(afterNav.filter((row) => first.some((s) => s.url === row.url)).length, first.length);
+  // A hard reload still reuses cached content-addressed scripts with zero transferred bytes.
+  await page.reload();
+  await page.getByRole("link", { name: /另一个窗口新增/ }).waitFor();
   const reused = (await metrics()).filter((row) => first.some((s) => s.url === row.url));
   assert.ok(reused.length > 0);
   assert.equal(

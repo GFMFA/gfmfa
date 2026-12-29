@@ -54,9 +54,12 @@ export function Invitations() {
   const [shown, show] = useState("");
   const [revoked, setRevoked] = useState("");
   const receipt = useRef<HTMLOutputElement>(null);
+  const revokedState = revoked ? list.data?.find((item) => item.id === revoked)?.state : undefined;
   useLayoutEffect(() => {
-    if (revoked) receipt.current?.focus();
-  }, [revoked]);
+    if (!revoked || !revokedState || !receipt.current) return;
+    receipt.current.focus();
+    receipt.current.scrollIntoView({ block: "center" });
+  }, [revoked, revokedState]);
   const rows = list.data?.filter((item) => item.state === "valid" || item.id === revoked);
   const active = rows?.filter((item) => item.id !== revoked);
   const chosen = active?.find((item) => item.id === pending);

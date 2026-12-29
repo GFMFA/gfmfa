@@ -1,5 +1,6 @@
 :root {
   color-scheme: light dark;
+  scrollbar-gutter: stable;
   --field: light-dark(#eceff3, #0b0d10);
   --grid: light-dark(rgb(22 34 56 / 0.038), rgb(220 232 255 / 0.028));
   --bar: light-dark(rgb(247 249 252 / 0.92), rgb(15 18 23 / 0.9));
@@ -11,6 +12,8 @@
   --edge: light-dark(rgb(22 34 56 / 0.16), rgb(220 232 255 / 0.11));
   --rule: light-dark(rgb(22 34 56 / 0.09), rgb(220 232 255 / 0.075));
   --shine: light-dark(rgb(255 255 255 / 0.95), rgb(235 242 255 / 0.13));
+  --diamond-fill: light-dark(#fff, #0b0d10);
+  --diamond-stroke: light-dark(rgb(22 34 56 / 0.34), rgb(220 232 255 / 0.28));
   --text: light-dark(#111622, #eceff5);
   --secondary: light-dark(#343f52, #c3ccd9);
   --muted: light-dark(#566378, #8e99ab);
@@ -23,6 +26,18 @@
   --cap: light-dark(rgb(22 34 56 / 0.05), rgb(255 255 255 / 0.05));
   --cap-border: light-dark(rgb(22 34 56 / 0.14), rgb(255 255 255 / 0.14));
   --danger: light-dark(#a11f2d, #ff9ea8);
+  --surface-field: var(--field);
+  --surface-paper: var(--sheet);
+  --surface-object: var(--chip);
+  --surface-control: var(--subtle);
+  --surface-overlay: var(--sheet);
+  --motion-fast: 120ms;
+  --motion-base: 155ms;
+  --ease-crisp: cubic-bezier(0.2, 0.9, 0.25, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --mobile-outer: clamp(5px, 1.8vw, 8px);
+  --mobile-inset: clamp(6px, 2.2vw, 10px);
+  --mobile-sheet-x: clamp(10px, 3vw, 14px);
   --title: "Songti SC", STSong, "Noto Serif SC", "Source Han Serif SC", SimSun, Georgia, serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font:
@@ -35,7 +50,7 @@
     "Microsoft YaHei",
     sans-serif;
   color: var(--text);
-  background: var(--field);
+  background: var(--surface-field);
   background-image:
     linear-gradient(to right, var(--grid) 1px, transparent 1px),
     linear-gradient(to bottom, var(--grid) 1px, transparent 1px);
@@ -97,14 +112,19 @@ button {
 }
 :where(input:not([type="checkbox"], [type="radio"], [type="file"]), select, textarea) {
   width: 100%;
+  max-width: 100%;
   min-width: 0;
   color: var(--text);
-  background: var(--chip);
+  background: var(--surface-control);
   padding: 7px 12px;
   border: 1px solid var(--edge);
   border-bottom-color: var(--input-line);
   border-radius: 3px;
   font-size: 14px;
+}
+textarea {
+  resize: vertical;
+  max-width: 100%;
 }
 label {
   display: block;
@@ -165,21 +185,28 @@ button:enabled:is(:active, [data-touch]),
   cursor: pointer;
 }
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-  :where(button, a[href], summary, input, select, textarea, .choice, .personal .cap):not(
-    :active,
-    [data-touch],
-    :disabled
-  ) {
+  :where(
+    button,
+    a[href],
+    summary,
+    input,
+    select,
+    textarea,
+    .choice,
+    .personal .cap,
+    .object-card,
+    .drive-reference
+  ):not(:active, [data-touch], :disabled) {
     &,
     &::before {
-      transition-property: background-color, border-color, filter;
-      transition-duration: 85ms;
+      transition-property: background-color, border-color, color, filter;
+      transition-duration: 90ms;
       transition-timing-function: ease-out;
     }
     &:hover,
     &:hover::before {
-      transition-duration: 120ms;
-      transition-timing-function: cubic-bezier(0.2, 0.9, 0.25, 1);
+      transition-duration: var(--motion-fast);
+      transition-timing-function: var(--ease-crisp);
     }
   }
 }
@@ -192,6 +219,14 @@ button:enabled:is(:active, [data-touch]),
   :where(summary, .choice:has(input:enabled)):hover {
     background-color: var(--hover-fill, var(--cap));
   }
+  :where(
+    .sign-outs button,
+    .action-set button,
+    .space-actions button,
+    .organization button.destructive
+  ):enabled:hover {
+    border-color: var(--muted);
+  }
   button.primary:enabled:hover {
     background-color: transparent;
     filter: brightness(1.08);
@@ -201,7 +236,7 @@ button:enabled:is(:active, [data-touch]),
   }
 }
 .panel {
-  background: var(--sheet);
+  background: var(--surface-paper);
   border-radius: 3px;
   border: 1px solid var(--edge);
   box-shadow:
@@ -213,11 +248,45 @@ button:enabled:is(:active, [data-touch]),
   position: relative;
   max-width: 1160px;
   margin-inline: auto;
+  border: 1px solid transparent;
+  padding: 20px;
 }
 .points {
   position: absolute;
   inset: 0;
   pointer-events: none;
+}
+.points::before,
+.points::after {
+  content: "";
+  position: absolute;
+}
+.points::before {
+  inset: -100vh -1px;
+  border-inline: 1px solid var(--line);
+}
+.points::after {
+  inset: -1px -100vw;
+  border-block: 1px solid var(--line);
+}
+.points i {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  top: -3px;
+  left: -3px;
+  border: 1px solid var(--diamond-stroke);
+  background: var(--diamond-fill);
+  rotate: 45deg;
+  z-index: 1;
+}
+.points i:nth-child(even) {
+  left: auto;
+  right: -3px;
+}
+.points i:nth-child(n + 3) {
+  top: auto;
+  bottom: -3px;
 }
 .error {
   background: light-dark(#fdf2f3, rgb(168 42 56 / 0.16));
@@ -322,48 +391,17 @@ button:enabled:is(:active, [data-touch]),
 .admission input {
   background: var(--subtle);
 }
-@media (min-width: 768px) {
-  .frame {
-    border: 1px solid var(--line);
-    padding: 20px;
-  }
-  .points::before,
-  .points::after {
-    content: "";
-    position: absolute;
-  }
-  .points::before {
-    inset: -100vh -1px;
-    border-inline: 1px solid var(--line);
-  }
-  .points::after {
-    inset: -1px -100vw;
-    border-block: 1px solid var(--line);
-  }
-  .frame {
-    border-color: transparent;
-  }
-  .points i {
-    position: absolute;
-    width: 5px;
-    height: 5px;
-    top: -3px;
-    left: -3px;
-    border: 1px solid light-dark(rgb(22 34 56 / 0.34), rgb(220 232 255 / 0.28));
-    background: light-dark(white, #0b0d10);
-    rotate: 45deg;
-    z-index: 1;
-  }
-  .points i:nth-child(even) {
-    left: auto;
-    right: -3px;
-  }
-  .points i:nth-child(n + 3) {
-    top: auto;
-    bottom: -3px;
+@media (max-width: 359px) {
+  :root {
+    --mobile-outer: 4px;
+    --mobile-inset: 6px;
+    --mobile-sheet-x: 9px;
   }
 }
 @media (max-width: 767px) {
+  .frame {
+    padding: var(--mobile-inset);
+  }
   .foyer {
     max-width: 390px;
   }
@@ -410,4 +448,78 @@ button:enabled:is(:active, [data-touch]) {
 }
 button.primary:enabled:is(:active, [data-touch]) {
   filter: brightness(0.96);
+}
+
+/* Progressive-enhancement View Transitions for spatial hierarchy */
+::view-transition,
+::view-transition-group(*),
+::view-transition-image-pair(*),
+::view-transition-old(*),
+::view-transition-new(*) {
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  ::view-transition-group(hq-top),
+  ::view-transition-group(hq-rail) {
+    animation-duration: 0ms;
+  }
+  ::view-transition-old(hq-sheet),
+  ::view-transition-new(hq-sheet) {
+    animation-duration: var(--motion-base);
+    animation-timing-function: var(--ease-out);
+  }
+  :root[data-transition="drill-in"]::view-transition-old(hq-sheet) {
+    animation-name: vt-fade-out-left;
+  }
+  :root[data-transition="drill-in"]::view-transition-new(hq-sheet) {
+    animation-name: vt-fade-in-right;
+  }
+  :root[data-transition="drill-out"]::view-transition-old(hq-sheet) {
+    animation-name: vt-fade-out-right;
+  }
+  :root[data-transition="drill-out"]::view-transition-new(hq-sheet) {
+    animation-name: vt-fade-in-left;
+  }
+  :root[data-transition="lateral"]::view-transition-old(hq-sheet) {
+    animation-duration: 120ms;
+    animation-name: vt-fade-out;
+  }
+  :root[data-transition="lateral"]::view-transition-new(hq-sheet) {
+    animation-duration: 135ms;
+    animation-name: vt-fade-in;
+  }
+}
+@keyframes vt-fade-out-left {
+  to {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+}
+@keyframes vt-fade-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+}
+@keyframes vt-fade-out-right {
+  to {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+}
+@keyframes vt-fade-in-left {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+}
+@keyframes vt-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes vt-fade-in {
+  from {
+    opacity: 0;
+  }
 }

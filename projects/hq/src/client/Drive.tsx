@@ -8,7 +8,9 @@ import { DriveUploads } from "./DriveUploads.tsx";
 import { Folders, Glyph } from "./Folders.tsx";
 import { fileSize } from "./file-size.ts";
 import { Inspect } from "./Inspect.tsx";
+import { glideHandlers } from "./motion.ts";
 import { NewPostDialog } from "./PostList.tsx";
+import { navigate, useLocation } from "./router.ts";
 import type { Summary } from "./scope.ts";
 import { restoreScroll } from "./session.ts";
 import { driveFile, Thumb } from "./Viewer.tsx";
@@ -244,13 +246,19 @@ function Tools({
 }
 
 export default function Drive({ space, me }: { space: Summary; me: string }) {
-  const query = new URLSearchParams(location.search);
+  const loc = useLocation();
+  const query = new URLSearchParams(loc.search);
   const target = query.get("item") || undefined;
   const folder = query.get("folder") || undefined;
+  const layout: Layout = query.get("layout") === "grid" ? "grid" : "list";
   const list = useLoad("drive", { space: space.id, parent: folder, item: target });
-  const parent = target ? list.data?.path.at(-1)?.id : folder;
+  const fresh =
+    list.data && list.applied?.parent === folder && list.applied?.item === target
+      ? list.data
+      : undefined;
+  const parent = target ? fresh?.path.at(-1)?.id : folder;
   const linked = useRef<HTMLButtonElement>(null);
-  const ready = !!list.data;
+  const ready = !!fresh;
   useLayoutEffect(() => {
     if (ready && restoreScroll()) return;
     const el = linked.current;
@@ -261,11 +269,15 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
     const timer = window.setTimeout(() => el.classList.remove("arrival"), 900);
     return () => window.clearTimeout(timer);
   }, [target, ready]);
-  const [layout, set] = useState<Layout>(query.get("layout") === "grid" ? "grid" : "list");
-  const [add, create] = useState(false);
-  const [shared, share] = useState<DriveItem>();
-  const [selected, view] = useState("");
-  const files = (list.data?.items ?? []).flatMap((item) => {
+  const scope = `${folder ?? ""}:${target ?? ""}`;
+  const [addState, create] = useState<{ scope: string; parent?: string } | null>(null);
+  const [sharedState, share] = useState<{ scope: string; item: DriveItem }>();
+  const [selectedState, view] = useState<{ scope: string; id: string }>();
+  const add = addState?.scope === scope ? addState : null;
+  const shared = sharedState?.scope === scope ? sharedState.item : undefined;
+  const selected = selectedState?.scope === scope ? selectedState.id : "";
+  const listGlide = glideHandlers(".drive-name");
+  const files = (fresh?.items ?? []).flatMap((item) => {
     const file = driveFile(item);
     return file ? [{ ...file, item }] : [];
   });
@@ -275,15 +287,20 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
     chosen?.mime.startsWith("image/") ? file.mime.startsWith("image/") : file.id === selected,
   );
   useLayoutEffect(() => {
-    if (selected && !chosen) view("");
+    if (selected && !chosen) view(undefined);
   }, [selected, chosen]);
   const href = (id?: string) =>
     `?tab=drive${id ? `&folder=${id}` : ""}${layout === "grid" ? "&layout=grid" : ""}`;
   function select(key: Layout) {
-    query.set("layout", key);
-    history.replaceState(null, "", `?${query}`);
-    set(key);
+    const next = new URLSearchParams(loc.search);
+    next.set("layout", key);
+    navigate(`${loc.pathname}?${next}`, {
+      replace: true,
+      transition: "none",
+      preserveScroll: true,
+    });
   }
+  const back = loc.returnContext;
   return (
     <>
       <div className="tools layouts">
@@ -296,10 +313,35 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
         />
       </div>
       <section className="drive">
+        {back && (
+          <div className="context-return">
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                if (back.steps && history.length > back.steps) history.go(-back.steps);
+                else navigate(back.href, { transition: "drill-out" });
+              }}
+            >
+              <svg
+                aria-hidden="true"
+                width="14"
+                height="14"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+              >
+                <path d="M10 3 5 8l5 5" />
+              </svg>
+              {back.label}
+            </button>
+          </div>
+        )}
         <div className="location">
           <nav className="crumbs row wrap" aria-label="当前位置">
             <a href={href()}>网盘首页</a>
-            {list.data?.path.map((p) => (
+            {fresh?.path.map((p) => (
               <span key={p.id}>
                 {" "}
                 / <a href={href(p.id)}>{p.name}</a>
@@ -308,17 +350,24 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
           </nav>
           {ready && !space.archived && (
             <>
-              <button type="button" className="create-folder" onClick={() => create(true)}>
+              <button
+                type="button"
+                className="create-folder"
+                onClick={() => create({ scope, parent })}
+              >
                 新建文件夹
               </button>
               <DriveUploads parent={parent} space={space.id} reload={list.reload} />
             </>
           )}
         </div>
-        {!list.data && !list.error && <Loading />}
+        {!fresh && !list.error && <Loading />}
         <ErrorText message={list.error} retry={list.reload} />
-        <div className={layout === "grid" ? "drive-grid" : "drive-list"}>
-          {list.data?.items.map((item) => {
+        <div
+          className={layout === "grid" ? "drive-grid" : "drive-list glide-y"}
+          {...(layout === "list" ? listGlide : {})}
+        >
+          {fresh?.items.map((item) => {
             const file = item.handle ? byHandle.get(item.handle) : undefined;
             return (
               <div key={item.id} className={`drive-item drive-${item.kind}`}>
@@ -328,15 +377,20 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
                     ref={item.id === target ? linked : undefined}
                     className={layout === "list" ? "drive-name row-hit" : "drive-name"}
                     aria-label={`预览${item.name}`}
-                    onClick={() => view(file.id)}
+                    onClick={() => view({ scope, id: file.id })}
                   >
                     {layout === "grid" && (
                       <span className="tile">
-                        <Thumb asset={file} fallback={<Glyph folder={false} />} />
+                        <Thumb
+                          asset={file}
+                          fallback={<Glyph folder={false} image={file.mime.startsWith("image/")} />}
+                        />
                       </span>
                     )}
                     <span className="row">
-                      {layout === "list" && <Glyph folder={false} />}
+                      {layout === "list" && (
+                        <Glyph folder={false} image={file.mime.startsWith("image/")} />
+                      )}
                       {file.name}
                     </span>
                   </button>
@@ -361,7 +415,7 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
                     file={file}
                     space={space}
                     me={me}
-                    share={() => share(item)}
+                    share={() => share({ scope, item })}
                     reload={list.reload}
                   />
                 )}
@@ -379,24 +433,22 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
             sequence={{
               files: sequence,
               index: sequence.indexOf(chosen),
-              move: (file) => view(file.id),
+              move: (file) => view({ scope, id: file.id }),
             }}
-            close={() => view("")}
-            unavailable={() => view("")}
+            close={() => view(undefined)}
+            unavailable={() => view(undefined)}
           />
         )}
-        {!list.data?.items.length && list.data && (
-          <p className="empty">
-            {space.archived ? "这里没有文件。" : "这里还没有文件，可以新建文件夹。"}
-          </p>
+        {!fresh?.items.length && fresh && (
+          <p className="empty">{space.archived ? "此空间没有文件。" : "还没有文件。"}</p>
         )}
         {add && (
           <Name
-            parent={parent}
+            parent={add.parent}
             space={space.id}
-            close={() => create(false)}
+            close={() => create(null)}
             done={() => {
-              create(false);
+              create(null);
               list.reload();
             }}
           />

@@ -1,12 +1,12 @@
 import type { EditorView } from "prosemirror-view";
-import { type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Prose } from "../content.ts";
 import { reference } from "../projections.ts";
 import type { Entry } from "../records.ts";
 import { Arrange } from "./Arrange.tsx";
 import { useAttachments } from "./Attachments.tsx";
 import { call, HttpError, useLoad, useTask } from "./api.ts";
-import { Confirm, ErrorText, Popover } from "./Controls.tsx";
+import { Confirm, ErrorText } from "./Controls.tsx";
 import { DraftPreview } from "./DraftPreview.tsx";
 import { type Destination, text, useDraft } from "./draft.ts";
 import { blankParagraph, createEditor } from "./editor.ts";
@@ -255,42 +255,6 @@ function ReplyContext({ edit, replyTo, entries }: Props) {
   return <ReplyOnAnotherPage post={replyTo.post} id={replyTo.id} />;
 }
 
-function AttachmentPicker({
-  mode,
-  select,
-  children,
-}: {
-  mode: "regular" | "photos";
-  select: (key: "regular" | "photos") => void;
-  children: ReactNode;
-}) {
-  return (
-    <div className="row draft-add">
-      {children}
-      <Popover label="撰写方式" caption="" className="link choose-kind">
-        {(["regular", "photos"] as const).map((key) => {
-          const label = key === "regular" ? "常规撰写" : "传图附来源";
-          return (
-            <button
-              type="button"
-              key={key}
-              aria-label={label}
-              aria-pressed={key === mode}
-              onClick={(event) => {
-                select(key);
-                event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
-              }}
-            >
-              {label}
-              <small>{key === "regular" ? "添加任意文件" : "只选图片，展开来源网址"}</small>
-            </button>
-          );
-        })}
-      </Popover>
-    </div>
-  );
-}
-
 function DraftNotice({
   draft,
   frozen,
@@ -336,7 +300,6 @@ function Writing(props: Props & { restart: () => void }) {
   const { views, editor, title, uploads, saveError, forget } = draft;
   const conflict = edit && draft.version !== undefined && draft.version !== edit.version;
   const frozen = locked || !!conflict;
-  const [mode, select] = useState<"regular" | "photos">(photos ? "photos" : "regular");
   const [browse, pick] = useState(false);
   const [arranging, arrange] = useState(false);
   const ids = draft.visible.flatMap((part) =>
@@ -348,7 +311,7 @@ function Writing(props: Props & { restart: () => void }) {
     space: space.id,
     post,
     frozen,
-    photos: mode === "photos",
+    expandSource: photos,
     rows: uploads,
     change: draft.updateFiles,
     removed: draft.discard?.part.id,
@@ -448,9 +411,7 @@ function Writing(props: Props & { restart: () => void }) {
         <div className="row wrap draft-footer">
           {!frozen && (
             <div className="row wrap draft-insert">
-              <AttachmentPicker mode={mode} select={select}>
-                {files.choose}
-              </AttachmentPicker>
+              {files.choose}
               <button
                 type="button"
                 className="link"

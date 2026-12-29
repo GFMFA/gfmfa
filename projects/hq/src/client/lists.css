@@ -34,15 +34,25 @@ strong.subject {
   gap: 4px 14px;
   align-items: center;
   flex-wrap: wrap;
-  margin-top: 5px;
+  margin-top: 6px;
 }
-.post-info > span:first-child {
+.post-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--secondary);
   font-size: 13px;
   max-width: min(100%, 20em);
+}
+.post-author > span:last-child {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.post-author .portrait {
+  width: 20px;
+  height: 20px;
+  font-size: 11px;
 }
 .post-photo {
   display: grid;
@@ -107,6 +117,15 @@ strong.subject {
   color: var(--secondary);
   font-size: 15px;
   text-wrap: pretty;
+}
+.signal-body .post-author {
+  vertical-align: -4px;
+}
+.activity-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
 }
 .signal strong {
   color: var(--text);

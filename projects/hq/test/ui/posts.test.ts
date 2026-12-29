@@ -182,7 +182,7 @@ test("the order menu groups surviving replies and deep links focus the target", 
   const order = page.getByRole("button", { name: "视图内排列" });
   await order.focus();
   await page.keyboard.press("Enter");
-  await page.getByRole("button", { name: "按回复关系分组" }).click();
+  await page.getByRole("button", { name: "按回复分组" }).click();
   const entries = page.getByRole("article");
   await page.getByText("#2 · 此内容不可用", { exact: true }).waitFor();
   assert.match(await entries.nth(2).innerText(), /南窗/);
@@ -190,7 +190,7 @@ test("the order menu groups surviving replies and deep links focus the target", 
   await capture(page, "grouped-light");
   await page.goto(`${env.ORIGIN}/?post=${head.post}&order=grouped&target=${end.entry}`);
   await page.locator("article:focus").filter({ hasText: "南窗" }).waitFor();
-  assert.match(await order.innerText(), /按回复关系分组/);
+  assert.match(await order.innerText(), /按回复分组/);
   await order.click();
   await page.keyboard.press("Escape");
   assert.ok(await order.evaluate((el) => document.activeElement === el));

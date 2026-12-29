@@ -27,7 +27,7 @@ test("copying a frozen photo draft keeps the name, caption and full source", asy
   await page.clock.install();
   await page.goto(`${env.ORIGIN}/?post=${head.post}&view=gallery`);
   await page.getByRole("button", { name: "写回复" }).click();
-  await page.getByLabel("添加图片", { exact: true }).setInputFiles({
+  await page.getByLabel("添加附件", { exact: true }).setInputFiles({
     name: "山下.png",
     mimeType: "image/png",
     buffer: Buffer.from(png),

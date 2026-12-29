@@ -278,7 +278,7 @@ test("the mobile top bar names the open Space before and after switching", async
   assert.match(await picker.innerText(), /广场/);
 });
 
-// #103 mobile inset, #104 touch targets. The header and reading sheet share a left edge.
+// Coherent mobile framing: header and elevated reading sheet share one optical left axis.
 test("the mobile identity follows the reading margin without shrinking navigation targets", async (t) => {
   const { env, page, messages } = await visit(t, true);
   await session(page, env.ORIGIN, await bootstrap(env, messages));
@@ -286,11 +286,19 @@ test("the mobile identity follows the reading margin without shrinking navigatio
   const bar = page.getByRole("banner");
   const heading = await page.getByRole("heading", { name: "广场" }).boundingBox();
   const home = await bar.getByRole("link", { name: "样例 HQ" }).boundingBox();
-  assert.equal(heading?.x, 16);
-  assert.equal(home?.x, 16);
+  assert.ok(heading && home);
+  assert.ok(Math.abs(heading.x - home.x) < 1.5, JSON.stringify({ heading, home }));
+  assert.ok(heading.x > 16, JSON.stringify(heading));
+  // Architectural registration marks stay visible around the sheet on mobile.
+  const marks = page.locator(".workspace .points i");
+  assert.equal(await marks.count(), 4);
+  for (const mark of await marks.all()) {
+    const box = await mark.boundingBox();
+    assert.ok((await mark.isVisible()) && box && box.width > 0 && box.height > 0);
+  }
   for (const link of await bar.getByRole("link").all()) {
     const box = await link.boundingBox();
-    assert.ok(box && box.height >= 44);
+    assert.ok(box && box.height >= 44 && box.width >= 44, JSON.stringify(box));
   }
 });
 

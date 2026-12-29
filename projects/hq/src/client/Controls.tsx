@@ -10,6 +10,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useTask } from "./api.ts";
+import { glideHandlers } from "./motion.ts";
 
 export function Unavailable() {
   return (
@@ -33,7 +34,7 @@ export function FirstLoad({ opened, children }: { opened: number | null; childre
 }
 
 export type LoadingLayout =
-  "rows" | "post" | "people" | "activity" | "files" | "settings" | "editor";
+  "rows" | "post" | "people" | "activity" | "files" | "folder" | "compact" | "settings" | "editor";
 
 export function Loading({ layout = "rows", label }: { layout?: LoadingLayout; label?: string }) {
   const opened = useContext(PageOpenedAt);
@@ -45,6 +46,7 @@ export function Loading({ layout = "rows", label }: { layout?: LoadingLayout; la
     return () => window.clearTimeout(timer);
   }, [delay]);
   const post = layout === "post";
+  const count = layout === "folder" ? 3 : layout === "compact" ? 1 : 4;
   return (
     <div
       role="status"
@@ -79,7 +81,7 @@ export function Loading({ layout = "rows", label }: { layout?: LoadingLayout; la
       ) : (
         <div className="skeleton rows" data-layout={layout} aria-hidden="true">
           {layout === "activity" && <b />}
-          {[1, 2, 3, 4].map((line) => (
+          {Array.from({ length: count }, (_, i) => i + 1).map((line) => (
             <div key={line}>
               <p />
               <i />
@@ -131,8 +133,6 @@ export function Dialog({
   useLayoutEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    // Preserve an existing scrollbar's space without adding a strip to short pages.
-    if (innerWidth > document.documentElement.clientWidth) dialog.dataset.gutter = "";
     dialog.showModal();
     return () => dialog.close();
   }, []);
@@ -350,8 +350,9 @@ export function Switch<T extends string>({
   select: (key: T) => void;
 }) {
   const keys = Object.keys(items) as T[];
+  const glide = glideHandlers("button:enabled", { skip: '[aria-pressed="true"]' });
   return (
-    <fieldset className="switch" aria-label={name}>
+    <fieldset className="switch glide-x" aria-label={name} {...glide}>
       <i
         aria-hidden="true"
         style={{

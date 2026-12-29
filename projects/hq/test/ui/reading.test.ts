@@ -102,8 +102,6 @@ test("a text-only reply sent from Gallery has a way back to the exact contributi
   await page.goto(`${env.ORIGIN}/?post=${post}&view=gallery`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("写回复").tap();
-  await button("撰写方式").tap();
-  await button("常规撰写").tap();
   await page.getByRole("textbox", { name: "正文", exact: true }).fill("底片在我这里。");
   await button("发送回复").tap();
   await page.getByText(/1 条回复没有图片/).waitFor();

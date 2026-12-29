@@ -34,7 +34,7 @@ async function mentionedNames(tx: Change, leads: Lead[]) {
 }
 
 const authorName = `coalesce(nullif(json_extract(m.data,'$.displayName'),''),json_extract(m.data,'$.realName'))`;
-export const attribution = `${authorName} AS author, json_extract(m.data,'$.active') AS authorActive`;
+export const attribution = `${authorName} AS author, json_extract(m.data,'$.active') AS authorActive, CASE WHEN json_extract(m.data,'$.active') THEN json_extract(m.data,'$.avatar') END AS authorAvatar`;
 
 // Don't use a partial sentence without its mentions or citations.
 export const staticSummary = `CASE WHEN json_extract(e.data,'$.lead') IS NULL

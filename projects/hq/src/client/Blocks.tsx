@@ -41,34 +41,41 @@ export function Blocks({ blocks, space, assets, links, render, entry, draftPictu
     const photo = files.find((photo) => photo.key === block.id);
     if (photo)
       return (
-        <figure key={block.id}>
+        <figure key={block.id} className="object-card photo-card">
           {draftPicture ? (
             <div className="picture">{draftPicture(block.id)}</div>
           ) : (
             <Frame asset={photo} open={() => open(asset.id)} />
           )}
-          <figcaption className="photo-note">
-            <p>{photo.caption || photo.name}</p>
+          <figcaption className="object-footer photo-note">
+            {photo.caption ? (
+              <p className="object-caption">{photo.caption}</p>
+            ) : (
+              <p className="object-name">
+                <Glyph folder={false} image />
+                <span>{photo.name}</span>
+              </p>
+            )}
             {photo.source && <Host source={photo.source} picture={photo.name} />}
             {!draftPicture && <Copy asset={photo} current={space} compact />}
           </figcaption>
         </figure>
       );
     return (
-      <fieldset key={block.id} aria-label={asset.name} className="file-row row wrap">
+      <fieldset key={block.id} aria-label={asset.name} className="object-row file-row row wrap">
         {draftPicture ? (
-          <span className="chip row">
+          <span className="object-trigger row">
             <Glyph folder={false} />
-            {asset.name}
+            <span>{asset.name}</span>
           </span>
         ) : (
-          <button type="button" className="chip row" onClick={() => open(asset.id)}>
+          <button type="button" className="object-trigger row" onClick={() => open(asset.id)}>
             <Glyph folder={false} />
-            {asset.name}
+            <span>{asset.name}</span>
           </button>
         )}
-        {block.data.caption && <small>{block.data.caption}</small>}
-        <small className="end">{fileSize(asset.bytes)}</small>
+        {block.data.caption && <small className="object-note">{block.data.caption}</small>}
+        <small className="time end">{fileSize(asset.bytes)}</small>
         {!draftPicture && <Copy asset={asset} current={space} />}
       </fieldset>
     );

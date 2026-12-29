@@ -1,10 +1,21 @@
+dialog:where(.panel)[open] {
+  @media (prefers-reduced-motion: no-preference) {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    transition:
+      opacity 145ms var(--ease-out),
+      transform 145ms var(--ease-out);
+    @starting-style {
+      opacity: 0;
+      transform: translateY(4px) scale(0.985);
+    }
+  }
+}
 dialog:where(.panel) {
+  background: var(--surface-overlay);
   color: var(--text);
   width: min(440px, calc(100% - 32px));
   padding: 24px;
-  @media (prefers-reduced-motion: no-preference) {
-    animation: enter 140ms ease-out;
-  }
 }
 .decision-subject {
   display: block;
@@ -38,22 +49,22 @@ button.irreversible:enabled {
 :root:has(dialog:modal) {
   overflow: hidden;
 }
-:root:has(dialog:modal[data-gutter]) {
-  scrollbar-gutter: stable;
-}
 dialog::backdrop {
   background: light-dark(rgb(17 22 34 / 0.32), rgb(5 7 11 / 0.62));
   backdrop-filter: blur(2px);
 }
+dialog[open]::backdrop {
+  @media (prefers-reduced-motion: no-preference) {
+    opacity: 1;
+    transition: opacity 145ms ease-out;
+    @starting-style {
+      opacity: 0;
+    }
+  }
+}
 dialog h2 {
   margin-bottom: 16px;
   font-size: 19px;
-}
-@keyframes enter {
-  from {
-    opacity: 0;
-    transform: translateY(4px) scale(0.985);
-  }
 }
 .popover {
   position: fixed;
@@ -61,6 +72,7 @@ dialog h2 {
   margin: 0;
   padding: 6px;
   min-width: 166px;
+  background: var(--surface-overlay);
   color: var(--text);
   box-shadow:
     0 5px 12px rgb(0 0 0 / 0.06),
@@ -72,13 +84,15 @@ dialog h2 {
 }
 .popover:popover-open {
   @media (prefers-reduced-motion: no-preference) {
-    animation: pop 120ms ease-out;
-  }
-}
-@keyframes pop {
-  from {
-    opacity: 0;
-    transform: translateY(-4px) scale(0.985);
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    transition:
+      opacity 120ms var(--ease-out),
+      transform 120ms var(--ease-out);
+    @starting-style {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.985);
+    }
   }
 }
 .popover nav {
@@ -138,7 +152,7 @@ dialog h2 {
   box-shadow: inset 0 1px 0 var(--shine);
   z-index: -1;
   @media (prefers-reduced-motion: no-preference) {
-    transition: transform 145ms cubic-bezier(0.2, 0.9, 0.25, 1);
+    transition: transform 145ms var(--ease-crisp);
   }
 }
 .switch button {
@@ -172,6 +186,60 @@ dialog h2 {
     margin-top: 6px;
   }
 }
+
+.glide-y,
+.glide-x {
+  position: relative;
+  isolation: isolate;
+}
+@media (hover: hover) and (pointer: fine) {
+  .switch:has([aria-pressed="true"]:hover) > i {
+    border-color: var(--accent);
+  }
+  :where(.glide-y, .glide-x)::before {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    z-index: -1;
+    border-radius: var(--glide-radius, 3px);
+    background: var(--glide-bg, var(--cap));
+    opacity: var(--glide-visible, 0);
+    top: calc(var(--glide-top, 0px) + var(--glide-inset-y, 0px));
+    left: calc(var(--glide-left, 0px) + var(--glide-inset-x, 0px));
+    width: calc(var(--glide-width, 0px) - var(--glide-inset-x, 0px) * 2);
+    height: calc(var(--glide-height, 0px) - var(--glide-inset-y, 0px) * 2);
+    @media (prefers-reduced-motion: no-preference) {
+      transition: opacity 85ms ease-out;
+    }
+  }
+  :where(.glide-y, .glide-x)[data-glide="move"]::before {
+    @media (prefers-reduced-motion: no-preference) {
+      transition:
+        top var(--motion-fast) var(--ease-crisp),
+        left var(--motion-fast) var(--ease-crisp),
+        width var(--motion-fast) var(--ease-crisp),
+        height var(--motion-fast) var(--ease-crisp),
+        opacity 85ms ease-out;
+    }
+  }
+  .post-list.glide-y,
+  .space-group.glide-y {
+    --glide-inset-y: 3px;
+    --glide-inset-x: -8px;
+  }
+  .drive-list.glide-y {
+    --glide-inset-y: 3px;
+    --glide-inset-x: -6px;
+  }
+  .switch.glide-x {
+    --glide-inset-x: 2px;
+  }
+  .destinations.glide-x {
+    --glide-inset-y: 4px;
+    --glide-inset-x: -6px;
+  }
+}
+
 :where(
   .row-hit,
   .picker button,
@@ -202,6 +270,17 @@ dialog h2 {
     background: var(--selection);
   }
 }
+@media (hover: hover) and (pointer: fine) {
+  :where(
+    .post-list.glide-y .row-hit,
+    .space-group.glide-y .row-hit,
+    .drive-list.glide-y .row-hit,
+    .switch.glide-x button,
+    .destinations.glide-x > a:not(.brand, .personal)
+  ):not(:active, [data-touch]):hover::before {
+    background: transparent;
+  }
+}
 .destinations > a::before {
   inset: 4px var(--destination-edge, -6px);
 }
@@ -225,7 +304,7 @@ button.row-hit:enabled:is(:active, [data-touch]) {
   scale: none;
 }
 .order .popover {
-  min-width: 176px;
+  min-width: 156px;
 }
 .order button[aria-pressed] {
   display: flex;
@@ -234,7 +313,7 @@ button.row-hit:enabled:is(:active, [data-touch]) {
   text-align: left;
 }
 .order [aria-pressed="true"]::after {
-  content: "✓";
+  content: "✓" / "";
   margin-left: auto;
 }
 .more {
@@ -308,6 +387,15 @@ progress::-moz-progress-bar {
   .skeleton.rows div {
     min-height: 74px;
   }
+}
+.skeleton[data-layout="folder"] div,
+.skeleton[data-layout="compact"] div {
+  min-height: 36px;
+  gap: 0;
+}
+.skeleton[data-layout="folder"] i,
+.skeleton[data-layout="compact"] i {
+  display: none;
 }
 .skeleton[data-layout="people"] div {
   grid-template-columns: 34px minmax(0, 1fr);

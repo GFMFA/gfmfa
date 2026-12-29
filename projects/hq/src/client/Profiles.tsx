@@ -149,7 +149,7 @@ export function ProfilePhoto({
       <Avatar name={me.displayName || me.realName} id={me.avatar} />
       <div className="grow">
         <strong>{me.realName}</strong>
-        <p className="muted">更正真实姓名，请联系组织管理员。</p>
+        <p className="muted">实名由组织管理员更正</p>
       </div>
       <input
         hidden

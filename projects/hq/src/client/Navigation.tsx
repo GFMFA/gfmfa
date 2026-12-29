@@ -83,7 +83,7 @@ export function usePostPath(scope: string) {
   return { path, go, search };
 }
 
-const labels = { oldest: "最早在前", newest: "最新在前", grouped: "按回复关系分组" };
+const labels = { oldest: "最早在前", newest: "最新在前", grouped: "按回复分组" };
 export function OrderMenu({
   value,
   select,

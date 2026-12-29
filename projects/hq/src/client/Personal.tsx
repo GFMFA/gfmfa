@@ -3,8 +3,10 @@ import type { Member } from "../records.ts";
 import { Resend } from "./Admission.tsx";
 import { call, useLoad, useTask } from "./api.ts";
 import { ErrorText, Loading } from "./Controls.tsx";
+import { glideHandlers } from "./motion.ts";
 import { PostLink } from "./PostList.tsx";
 import { ProfilePhoto } from "./Profiles.tsx";
+import { useLocation } from "./router.ts";
 import type { Summary } from "./scope.ts";
 import { deviceStorage, useReturnScroll } from "./session.ts";
 
@@ -148,6 +150,7 @@ function Theme() {
 
 function Mine({ spaces }: { spaces: Summary[] }) {
   const list = useLoad("myPosts", {});
+  const glide = glideHandlers("a.post-link");
   useReturnScroll(!!list.data);
   return (
     <section>
@@ -159,13 +162,17 @@ function Mine({ spaces }: { spaces: Summary[] }) {
           还没有发表过帖子。<a href="/">前往广场</a>
         </p>
       )}
-      {list.data?.map((post) => (
-        <PostLink
-          key={post.id}
-          post={post}
-          context={spaces.find((space) => space.id === post.space)?.name}
-        />
-      ))}
+      {list.data && list.data.length > 0 && (
+        <div className="post-list glide-y" {...glide}>
+          {list.data.map((post) => (
+            <PostLink
+              key={post.id}
+              post={post}
+              context={spaces.find((space) => space.id === post.space)?.name}
+            />
+          ))}
+        </div>
+      )}
     </section>
   );
 }
@@ -183,6 +190,7 @@ export default function Personal({
   spaces: Summary[];
   update: Settings["update"];
 }) {
+  const loc = useLocation();
   const task = useTask();
   const [saved, setSaved] = useState<number>();
   const signOut = useTask();
@@ -194,7 +202,7 @@ export default function Personal({
       window.dispatchEvent(new Event("hq-session-ended"));
     });
   }
-  if (location.pathname === "/me/posts") return <Mine spaces={spaces} />;
+  if (loc.pathname === "/me/posts") return <Mine spaces={spaces} />;
   return (
     <div className="stack profile-settings">
       <div className="row identity-head">
@@ -221,7 +229,7 @@ export default function Personal({
         }}
       >
         <label>
-          显示名 <small>留空则显示真实姓名</small>
+          显示名 <small>留空用实名</small>
           <input
             name="displayName"
             value={profile.displayName}

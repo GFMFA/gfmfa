@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { call, useTask } from "./api.ts";
 import { Dialog, ErrorText, Popover, Switch } from "./Controls.tsx";
+import { glideHandlers } from "./motion.ts";
 import { onDemand, Page } from "./Page.tsx";
 import { NewPost, PostList } from "./PostList.tsx";
+import { navigate, useLocation } from "./router.ts";
 import { type Summary, spacePath } from "./scope.ts";
 import { refreshHome, useReturnScroll } from "./session.ts";
 
@@ -34,9 +36,16 @@ export function SpaceIcon({ space }: { space?: Summary }) {
   );
 }
 
-function Create({ close }: { close: () => void }) {
+function Create({ close, refresh }: { close: () => void; refresh: () => Promise<unknown> }) {
   const task = useTask();
   const [restricted, setRestricted] = useState(false);
+  const alive = useRef(true);
+  useEffect(
+    () => () => {
+      alive.current = false;
+    },
+    [],
+  );
   return (
     <Dialog title="创建空间" close={close}>
       <form
@@ -50,6 +59,13 @@ function Create({ close }: { close: () => void }) {
               description: String(data.get("description")),
               private: restricted,
             });
+            const latest = await refresh();
+            if (!alive.current) return;
+            if (latest) {
+              close();
+              navigate(spacePath(space.id), { transition: "drill-in" });
+              return;
+            }
             location.assign(spacePath(space.id));
           });
         }}
@@ -141,8 +157,17 @@ export function Follow({ space, update }: { space: Summary; update: Update }) {
   );
 }
 
-export function Spaces({ spaces, update }: { spaces: Summary[]; update: Update }) {
+export function Spaces({
+  spaces,
+  update,
+  refresh,
+}: {
+  spaces: Summary[];
+  update: Update;
+  refresh: () => Promise<unknown>;
+}) {
   const [open, setOpen] = useState(false);
+  const glide = glideHandlers("a.row-hit");
   useReturnScroll(true);
   return (
     <section className="stack space-index">
@@ -155,7 +180,7 @@ export function Spaces({ spaces, update }: { spaces: Summary[]; update: Update }
       {[false, true].map((archive) => {
         const group = spaces.filter((s) => !!s.archived === archive);
         return group.length ? (
-          <div key={String(archive)}>
+          <div key={String(archive)} className="glide-y space-group" {...glide}>
             {archive && <h3>已归档</h3>}
             {group.map((space) => (
               <div className="list-row row" key={space.id}>
@@ -173,21 +198,23 @@ export function Spaces({ spaces, update }: { spaces: Summary[]; update: Update }
           </div>
         ) : null;
       })}
-      {open && <Create close={() => setOpen(false)} />}
+      {open && <Create close={() => setOpen(false)} refresh={refresh} />}
     </section>
   );
 }
 
 const drive = onDemand(() => import("./Drive.tsx"), "files");
 const management = onDemand(() => import("./Management.tsx"), "settings");
+const readerPage = onDemand(() => import("./Reader.tsx"), "post", "帖子");
 const sorts = { activity: "最近活跃", created: "最新发布" };
 const modes = { posts: "帖子", drive: "网盘", manage: "管理" };
-function currentTab() {
-  const value = new URL(location.href).searchParams.get("tab");
+
+function parseTab(search: string): keyof typeof modes {
+  const value = new URLSearchParams(search).get("tab");
   return value === "manage" || value === "drive" ? value : "posts";
 }
-function currentOrder() {
-  return new URLSearchParams(location.search).get("sort") === "created" ? "created" : "activity";
+function parseOrder(search: string): keyof typeof sorts {
+  return new URLSearchParams(search).get("sort") === "created" ? "created" : "activity";
 }
 
 export function SpacePage({
@@ -201,36 +228,37 @@ export function SpacePage({
   me: string;
   reader?: typeof import("./Reader.tsx").default;
 }) {
-  const [tab, setTab] = useState<keyof typeof modes>(currentTab);
-  const [sort, setSort] = useState<keyof typeof sorts>(currentOrder);
+  const loc = useLocation();
+  const query = new URLSearchParams(loc.search);
+  const tab = parseTab(loc.search);
+  const urlSort = parseOrder(loc.search);
+  const [savedSort, setSavedSort] = useState<keyof typeof sorts>(urlSort);
+  const sort = tab === "posts" ? urlSort : savedSort;
+  const post = query.get("post");
+
   function order(key: keyof typeof sorts) {
+    setSavedSort(key);
     const url = new URL(location.href);
     if (key === "activity") url.searchParams.delete("sort");
     else url.searchParams.set("sort", key);
-    history.replaceState(history.state, "", url);
-    setSort(key);
+    navigate(url.pathname + url.search, {
+      replace: true,
+      transition: "none",
+      preserveScroll: true,
+    });
   }
-  useEffect(() => {
-    const back = () => {
-      const tab = currentTab();
-      if (tab === "posts") setSort(currentOrder());
-      setTab(tab);
-    };
-    window.addEventListener("popstate", back);
-    return () => window.removeEventListener("popstate", back);
-  }, []);
   function select(next: keyof typeof modes) {
     if (tab === next) return;
-    history.pushState(
-      null,
-      "",
+    if (tab === "posts") setSavedSort(urlSort);
+    const target =
       spacePath(space.id) +
-        (next === "posts" ? (sort === "activity" ? "" : `?sort=${sort}`) : `?tab=${next}`),
-    );
-    setTab(next);
+      (next === "posts" ? (savedSort === "activity" ? "" : `?sort=${savedSort}`) : `?tab=${next}`);
+    navigate(target, { transition: "lateral", preserveScroll: true });
   }
-  const post = new URL(location.href).searchParams.get("post");
-  if (post && Reader) return <Reader space={space} id={post} me={me} />;
+  if (post) {
+    if (Reader) return <Reader key={post} space={space} id={post} me={me} />;
+    return <Page key={post} source={readerPage} params={{ space, id: post, me }} />;
+  }
   return (
     <section className="space">
       <div className="space-title row wrap">

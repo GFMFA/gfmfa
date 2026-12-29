@@ -356,33 +356,12 @@ dialog:has(.compose) {
   gap: 5px;
   align-items: center;
 }
-.draft-insert .draft-add {
-  gap: 0;
-}
-.draft-add .choose-kind {
-  min-width: 32px;
-}
-.draft-add .popover :where(button) {
-  display: block;
-  width: 100%;
-  text-align: left;
-  padding: 7px 12px;
-}
-.draft-add small {
-  display: block;
-  color: var(--secondary);
-  margin-top: 2px;
-  font-size: 12px;
-}
-.draft-add :where(button)[aria-pressed="true"] {
-  background: var(--selection);
-}
-:is(.format-tools, .draft-add) .popover button[aria-pressed] {
+.format-tools .popover button[aria-pressed] {
   position: relative;
   padding-inline-end: 32px;
 }
-:is(.format-tools, .draft-add) .popover button[aria-pressed="true"]::after {
-  content: "✓";
+.format-tools .popover button[aria-pressed="true"]::after {
+  content: "✓" / "";
   position: absolute;
   inset-block: 0;
   inset-inline-end: 10px;

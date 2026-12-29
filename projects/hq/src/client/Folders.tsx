@@ -1,9 +1,9 @@
 import { useLoad } from "./api.ts";
 import { ErrorText } from "./Controls.tsx";
-export function Glyph({ folder }: { folder: boolean }) {
+export function Glyph({ folder, image }: { folder: boolean; image?: boolean }) {
   return (
     <svg
-      className="glyph"
+      className={folder ? "glyph folder-glyph" : "glyph"}
       viewBox="0 0 16 16"
       width="15"
       height="15"
@@ -13,7 +13,15 @@ export function Glyph({ folder }: { folder: boolean }) {
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      <path d={folder ? "M1.5 3h5L8 4.75h6.5V13h-13z" : "M4 1.5h5l3.5 4v9H4zM9 2v4h4"} />
+      <path
+        d={
+          folder
+            ? "M1.5 3h5L8 4.75h6.5V13h-13z"
+            : image
+              ? "M2 3h12v10H2zM2 11l3.2-3.2L8 10.6l2.2-2.2L14 12M5.5 6.2h.01"
+              : "M4 1.5h5l3.5 4v9H4zM9 2v4h4"
+        }
+      />
     </svg>
   );
 }

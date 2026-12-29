@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { Start } from "../index.ts";
 import { call } from "./api.ts";
 
@@ -74,51 +74,84 @@ export function refreshHome() {
   return call("home", { descriptions: location.pathname === "/spaces" });
 }
 
+function handleRevocation(previous: Home, current: Home) {
+  markLost(previous, current);
+  if (!revoked.size) return false;
+  document.documentElement.hidden = true;
+  try {
+    cleanDrafts(current);
+  } finally {
+    location.reload();
+  }
+  return true;
+}
+
+function fetchHomeSafely() {
+  return refreshHome().catch(() => {
+    console.warn(
+      "Unable to refresh HQ access. Will retry on reconnect or the next foreground check.",
+    );
+    return undefined;
+  });
+}
+
+function nextMode(
+  pending: "background" | "navigate" | undefined,
+  outdated: boolean,
+): "background" | "navigate" | undefined {
+  return pending ?? (outdated ? "background" : undefined);
+}
+
 export function useSession(
   initial: Home,
   spaces: (s: Home["spaces"]) => void,
   identity: (m: Home["me"]) => void,
 ) {
+  const trigger = useRef<() => Promise<Home | undefined>>(async () => undefined);
   useEffect(() => {
     let live = true;
-    let busy = false;
+    let inflight: Promise<Home | undefined> | undefined;
     let previous = initial;
     let outdated = false;
+    let pending: "background" | "navigate" | undefined;
     const changed = () => {
       outdated = true;
     };
-    async function refresh() {
-      if (busy || document.hidden) return;
-      busy = true;
+    async function apply(mode: "background" | "navigate" | "force") {
+      const current = await fetchHomeSafely();
+      if (!live || !current || handleRevocation(previous, current)) return undefined;
+      // A committed local change can race an older reconnect response.
+      if (outdated && mode !== "force") return undefined;
+      window.dispatchEvent(new Event(mode === "background" ? "hq-refresh" : "hq-attention"));
+      previous = current;
+      spaces(current.spaces);
+      identity(current.me);
+      return current;
+    }
+    async function refresh(
+      mode: "background" | "navigate" | "force" = "background",
+    ): Promise<Home | undefined> {
+      if (mode === "background" && document.hidden) return undefined;
+      if (inflight) {
+        pending = mode === "background" ? "background" : (pending ?? "navigate");
+        await inflight;
+        return live && mode === "force" ? refresh("force") : undefined;
+      }
       outdated = false;
+      pending = undefined;
+      inflight = apply(mode);
       try {
-        const current = await refreshHome().catch(() => {
-          console.warn(
-            "Unable to refresh HQ access. Will retry on reconnect or the next foreground check.",
-          );
-        });
-        if (!live || !current) return;
-        markLost(previous, current);
-        if (revoked.size) {
-          document.documentElement.hidden = true;
-          try {
-            cleanDrafts(current);
-          } finally {
-            location.reload();
-          }
-          return;
-        }
-        // A committed local change can race an older reconnect response.
-        if (outdated) return;
-        window.dispatchEvent(new Event("hq-refresh"));
-        previous = current;
-        spaces(current.spaces);
-        identity(current.me);
+        return await inflight;
       } finally {
-        busy = false;
-        if (live && outdated) void refresh();
+        inflight = undefined;
+        const followUp = nextMode(pending, outdated);
+        pending = undefined;
+        if (live && followUp) void refresh(followUp);
       }
     }
+    trigger.current = () => refresh("force");
+    const onBackground = () => void refresh("background");
+    const onNavigate = () => void refresh("navigate");
     function signedOut() {
       for (const space of previous.spaces) revoked.add(space.id);
       document.documentElement.hidden = true;
@@ -129,21 +162,25 @@ export function useSession(
       }
     }
     window.addEventListener("hq-session-ended", signedOut);
-    const timer = window.setInterval(refresh, 20000);
+    const timer = window.setInterval(onBackground, 20000);
     window.addEventListener("hq-space-change", changed);
-    window.addEventListener("focus", refresh);
-    window.addEventListener("online", refresh);
-    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("hq-navigate", onNavigate);
+    window.addEventListener("focus", onBackground);
+    window.addEventListener("online", onBackground);
+    document.addEventListener("visibilitychange", onBackground);
     return () => {
       live = false;
+      trigger.current = async () => undefined;
       window.removeEventListener("hq-session-ended", signedOut);
       window.clearInterval(timer);
       window.removeEventListener("hq-space-change", changed);
-      window.removeEventListener("focus", refresh);
-      window.removeEventListener("online", refresh);
-      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("hq-navigate", onNavigate);
+      window.removeEventListener("focus", onBackground);
+      window.removeEventListener("online", onBackground);
+      document.removeEventListener("visibilitychange", onBackground);
     };
   }, [initial, spaces, identity]);
+  return useCallback(() => trigger.current(), []);
 }
 
 export function saveScroll(link?: HTMLAnchorElement) {

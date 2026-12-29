@@ -20,15 +20,15 @@ function DriveReference({ item }: { item: DriveItem }) {
     return <span className="muted">此内容不可用</span>;
   const folder = item.kind === "folder";
   return (
-    <span className="drive-reference">
+    <span className={folder ? "drive-reference is-folder" : "drive-reference"}>
       <button
         type="button"
         aria-label={`预览${item.name}`}
         aria-haspopup="dialog"
         onClick={() => setPreview("open")}
       >
-        <Glyph folder={folder} />
-        {item.name}
+        <Glyph folder={folder} image={item.mime?.startsWith("image/")} />
+        <span>{item.name}</span>
       </button>
       <DriveLink item={item} />
       {preview === "open" && (
@@ -208,7 +208,14 @@ export default function Visuals({ reading, table, jump, filter, progress, search
             </tbody>
           </table>
           {!progress && !replies.length && (
-            <p className="empty">{filter ? "没有匹配的回复，请换个关键词。" : "还没有回复。"}</p>
+            <p className="empty">
+              {filter ? "没有匹配的回复。" : "还没有回复。"}
+              {filter && (
+                <button type="button" className="link" onClick={() => search("")}>
+                  清除筛选
+                </button>
+              )}
+            </p>
           )}
         </section>
       ) : (
@@ -217,12 +224,13 @@ export default function Visuals({ reading, table, jump, filter, progress, search
             {groups.map(({ row, photos }) =>
               photos.map((photo, index) => (
                 <figure
+                  className="object-card gallery-card"
                   key={photo.key}
                   id={index === 0 ? `entry-${row.id}` : undefined}
                   tabIndex={-1}
                 >
                   {frame(photo)}
-                  <figcaption>
+                  <figcaption className="object-footer">
                     <div className="row meta">
                       <Byline id={row.author} author={bylines[row.author]} />
                       {photo.drive && <DriveLink item={photo.drive} />}
@@ -230,7 +238,7 @@ export default function Visuals({ reading, table, jump, filter, progress, search
                         回到 #{photo.seq}
                       </button>
                     </div>
-                    {photo.caption && <p>{photo.caption}</p>}
+                    {photo.caption && <p className="object-caption">{photo.caption}</p>}
                     {photo.source && <Host source={photo.source} picture={photo.name} />}
                   </figcaption>
                 </figure>

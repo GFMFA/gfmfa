@@ -104,13 +104,15 @@ function inbox(tx: Change, member: Member, visible: Space[], mode: "details" | "
 type Signal = {
   author: string;
   authorActive: number;
+  authorAvatar?: string;
   entry: string;
   post: string;
   seq: number;
   at: number;
   space: string;
 };
-type Item = Signal & {
+type Item = Omit<Signal, "authorAvatar"> & {
+  authorAvatar: string | null;
   summary: string;
   signalled: number;
   published: number;
@@ -171,9 +173,19 @@ export async function activity(env: Env, token: string) {
     }
     await labelReferences(tx, member, [...heads, ...results]);
     for (const row of heads) subjects[row.post] = row.summary;
-    const summary = ({ author, authorActive, entry, post, seq, at, space }: Item): Signal => ({
+    const summary = ({
       author,
       authorActive,
+      authorAvatar,
+      entry,
+      post,
+      seq,
+      at,
+      space,
+    }: Item): Signal => ({
+      author,
+      authorActive,
+      ...(authorAvatar ? { authorAvatar } : {}),
       entry,
       post,
       seq,

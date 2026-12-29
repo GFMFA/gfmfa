@@ -266,10 +266,12 @@ export type Sequence = { files: Picture[]; index: number; move: (file: Picture) 
 
 export function Preview({
   current,
+  expectedKind,
   sequence,
   close,
 }: {
   current: Picture | undefined;
+  expectedKind?: "image" | "pdf";
   sequence?: Sequence;
   close: () => void;
 }) {
@@ -291,14 +293,15 @@ export function Preview({
     return () => window.removeEventListener("keydown", step);
   }, [files, index, last, move]);
   const url = origin && current ? `${origin}/m/${current.id}` : undefined;
-  const image = !current || current.mime.startsWith("image/");
-  const downloadOnly = !image && current?.mime !== "application/pdf";
+  const image = current ? current.mime.startsWith("image/") : expectedKind !== "pdf";
+  const pdf = current ? current.mime === "application/pdf" : expectedKind === "pdf";
+  const downloadOnly = !image && !pdf;
   return (
     <div
       className={image ? "viewer lightbox" : downloadOnly ? "viewer download-only" : "viewer pdf"}
     >
       {!current && (
-        <span className="image-loading" role="status">
+        <span className={pdf ? "pdf-loading" : "image-loading"} role="status">
           正在读取网盘…
         </span>
       )}
@@ -371,14 +374,14 @@ export function Preview({
           </div>
         )}
         {url && current && (
-          <a href={`${url}?download=1`} download={current.name}>
+          <a className="viewer-action" href={`${url}?download=1`} download={current.name}>
             下载原件
           </a>
         )}
         {current?.jump && (
           <button
             type="button"
-            className="link"
+            className="viewer-action viewer-jump"
             onClick={() => {
               close();
               current.jump?.();

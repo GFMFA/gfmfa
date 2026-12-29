@@ -26,15 +26,24 @@ export function Page<Props extends object>({
 }) {
   const initial = useContext(PageOpenedAt);
   const [opened] = useState(() => initial ?? performance.now());
-  const [View, show] = useState(() => source.component);
+  const [loaded, setLoaded] = useState<{
+    source: Source<Props>;
+    View?: ComponentType<Props>;
+  }>(() => ({ source, View: source.component }));
   const [failed, fail] = useState(false);
+  const View = loaded.source === source ? loaded.View : source.component;
   useEffect(() => {
-    if (View) return;
+    if (source.component) {
+      setLoaded({ source, View: source.component });
+      fail(false);
+      return;
+    }
     let current = true;
+    fail(false);
     source.load().then(
       ({ default: Component }) => {
         source.component = Component;
-        if (current) show(() => Component);
+        if (current) setLoaded({ source, View: Component });
       },
       () => {
         if (current) fail(true);
@@ -43,7 +52,7 @@ export function Page<Props extends object>({
     return () => {
       current = false;
     };
-  }, [View, source]);
+  }, [source]);
   if (failed)
     return (
       <ErrorText

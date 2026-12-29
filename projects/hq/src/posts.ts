@@ -193,6 +193,7 @@ export async function posts(
         summary: string;
         author: string | null;
         authorActive: number | null;
+        authorAvatar: string | null;
         replies: number;
         lastReply: number | null;
         photo: string | null;

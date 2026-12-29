@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Calls } from "../http.ts";
 import type { DriveItem } from "../records.ts";
 import { useLoad } from "./api.ts";
 import { Dialog, ErrorText, Loading } from "./Controls.tsx";
+import { glideHandlers } from "./motion.ts";
 import { Composer } from "./Page.tsx";
-import { historicalName } from "./Profiles.tsx";
+import { Avatar, historicalName } from "./Profiles.tsx";
+import { navigate } from "./router.ts";
 import { type Summary, spacePath } from "./scope.ts";
 import { useReturnScroll } from "./session.ts";
 import { stamp } from "./stamp.ts";
@@ -21,6 +23,13 @@ export function NewPostDialog({
   item?: DriveItem;
   close: () => void;
 }) {
+  const alive = useRef(true);
+  useEffect(
+    () => () => {
+      alive.current = false;
+    },
+    [],
+  );
   return (
     <Dialog title="发新帖" close={close}>
       <Composer
@@ -28,7 +37,11 @@ export function NewPostDialog({
         space={space}
         me={me}
         close={close}
-        sent={(post) => location.assign(`?post=${post}`)}
+        sent={(post) => {
+          if (!alive.current) return;
+          close();
+          navigate(`${spacePath(space.id)}?post=${post}`, { transition: "drill-in" });
+        }}
       />
     </Dialog>
   );
@@ -62,8 +75,10 @@ export function PostLink({
   const last = active && "lastReply" in post ? post.lastReply : null;
   const at = last ?? post.created;
   const href = "space" in post ? spacePath(post.space) : "";
-  const name =
-    "author" in post ? post.author && historicalName(post.author, !!post.authorActive) : context;
+  const author = "author" in post ? post.author : null;
+  const authorActive = "authorActive" in post ? !!post.authorActive : false;
+  const authorAvatar = "authorAvatar" in post ? (post.authorAvatar ?? undefined) : undefined;
+  const name = author ? historicalName(author, authorActive) : context;
   return (
     <a className="post-link row-hit" href={`${href}?post=${post.id}`}>
       <span className="grow">
@@ -72,7 +87,16 @@ export function PostLink({
           {post.title ? <strong>{post.title}</strong> : post.summary || "无标题"}
         </span>
         <small className="post-info">
-          {name && <span>{name}</span>}
+          {name && (
+            <span className="post-author">
+              {author && authorActive && (
+                <span aria-hidden="true">
+                  <Avatar id={authorAvatar} name={author} />
+                </span>
+              )}
+              <span>{name}</span>
+            </span>
+          )}
           {"replies" in post && post.replies > 0 && <span>{post.replies} 条回复</span>}
           <span>
             {last !== null && "最后回复 "}
@@ -94,18 +118,21 @@ export function PostLink({
 
 export function PostList({ space, order }: { space: Summary; order: "activity" | "created" }) {
   const list = useLoad("posts", { space: space.id, order });
+  const glide = glideHandlers("a.post-link");
   useReturnScroll(!!list.data);
   return (
     <>
       {!list.data && !list.error && <Loading />}
       <ErrorText message={list.error} retry={list.reload} />
-      {list.data?.map((post) => (
-        <PostLink key={post.id} post={post} active={list.applied?.order === "activity"} />
-      ))}
+      {list.data && list.data.length > 0 && (
+        <div className="post-list glide-y" {...glide}>
+          {list.data.map((post) => (
+            <PostLink key={post.id} post={post} active={list.applied?.order === "activity"} />
+          ))}
+        </div>
+      )}
       {list.data?.length === 0 && (
-        <p className="empty">
-          {space.archived ? "此空间没有帖子。" : "还没有帖子。发新帖，和大家分享近况。"}
-        </p>
+        <p className="empty">{space.archived ? "此空间没有帖子。" : "还没有帖子。"}</p>
       )}
     </>
   );

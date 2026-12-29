@@ -8,23 +8,23 @@ import { driveFile, driveHref, Preview, type Sequence } from "./Viewer.tsx";
 function FolderContents({ item }: { item: DriveItem }) {
   const { data, error, reload } = useLoad("drive", { space: item.space, parent: item.id });
   return (
-    <>
-      {!data && !error && <Loading />}
+    <div className="folder-preview-body">
+      {!data && !error && <Loading layout="folder" label="正在读取文件夹" />}
       <ErrorText message={error} retry={reload} />
       {data &&
         (data.items.length ? (
           <ul className="folder-contents">
             {data.items.map((child) => (
               <li key={child.id} className="row">
-                <Glyph folder={child.kind === "folder"} />
-                {child.name}
+                <Glyph folder={child.kind === "folder"} image={child.mime?.startsWith("image/")} />
+                <span>{child.name}</span>
               </li>
             ))}
           </ul>
         ) : (
-          <p>文件夹为空。</p>
+          <p className="muted">文件夹为空。</p>
         ))}
-    </>
+    </div>
   );
 }
 
@@ -53,10 +53,20 @@ export function Inspect({
   }, [current, data, unavailable]);
   if (data && !current) return null;
   const file = current && driveFile(current);
+  const isFolder = item.kind === "folder";
+  const expectedKind =
+    item.kind === "file"
+      ? item.mime?.startsWith("image/")
+        ? "image"
+        : item.mime === "application/pdf"
+          ? "pdf"
+          : undefined
+      : undefined;
   return (
     <Dialog dismissOnOutside title={current?.name ?? "网盘预览"} close={close}>
-      {file || (!data && !error && item.mime?.startsWith("image/")) ? (
+      {file || (!data && !error && expectedKind) ? (
         <Preview
+          expectedKind={expectedKind}
           current={
             file
               ? {
@@ -70,8 +80,12 @@ export function Inspect({
           close={close}
         />
       ) : (
-        <div className="stack">
-          {!data && !error && <Loading label="正在读取网盘" />}
+        <div className="stack folder-preview">
+          {!data && !error && (
+            <div className="folder-preview-body">
+              <Loading layout={isFolder ? "folder" : "compact"} label="正在读取网盘" />
+            </div>
+          )}
           <ErrorText message={error} retry={reload} />
           {current && <FolderContents item={current} />}
           <div className="row">

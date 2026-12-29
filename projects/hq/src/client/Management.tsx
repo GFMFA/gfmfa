@@ -6,6 +6,7 @@ import Conversion from "./Conversion.tsx";
 import { fileSize } from "./file-size.ts";
 import { memberLabel, type Person, Picker } from "./Picker.tsx";
 import { Identity } from "./Profiles.tsx";
+import { useLocation } from "./router.ts";
 import type { Summary } from "./scope.ts";
 import { useReturnScroll } from "./session.ts";
 import Trash from "./Trash.tsx";
@@ -290,7 +291,8 @@ function Lifecycle({ room, reload }: { room: Overview; reload: () => void }) {
 }
 
 export default function Management(props: Props) {
-  if (new URLSearchParams(location.search).has("trash")) return <Trash space={props.space} />;
+  const loc = useLocation();
+  if (new URLSearchParams(loc.search).has("trash")) return <Trash space={props.space} />;
   return <OverviewPanel {...props} />;
 }
 

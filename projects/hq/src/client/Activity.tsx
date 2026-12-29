@@ -1,7 +1,7 @@
 import { useRef } from "react";
 import { call, useLoad, useTask } from "./api.ts";
 import { ErrorText, Loading } from "./Controls.tsx";
-import { historicalName } from "./Profiles.tsx";
+import { Avatar, historicalName } from "./Profiles.tsx";
 import { type Summary, spacePath } from "./scope.ts";
 import { useReturnScroll } from "./session.ts";
 import { stamp } from "./stamp.ts";
@@ -71,9 +71,16 @@ export default function Activity({ spaces }: { spaces: Summary[] }) {
                       href={`${url}&target=${item.entry}`}
                     >
                       <small className="cap sequence">#{item.seq}</small>
-                      <span>
-                        <strong>{historicalName(item.author, !!item.authorActive)}</strong>：
-                        <span>{data.previews[item.entry] || "查看回复"}</span>
+                      <span className="signal-body">
+                        <span className="post-author">
+                          {item.authorActive && (
+                            <span aria-hidden="true">
+                              <Avatar id={item.authorAvatar} name={item.author} />
+                            </span>
+                          )}
+                          <strong>{historicalName(item.author, !!item.authorActive)}</strong>
+                        </span>
+                        ：<span>{data.previews[item.entry] || "查看回复"}</span>
                       </span>
                     </a>
                   ),
@@ -83,9 +90,21 @@ export default function Activity({ spaces }: { spaces: Summary[] }) {
                 <div className="row">
                   <a className="grow row-hit" href={head ? `${url}&target=${head.entry}` : url}>
                     <strong className="subject">{subject}</strong>
-                    <small>
-                      {head && `${historicalName(head.author, !!head.authorActive)} · `}
-                      {names.get(first.space)} · {stamp(first.at)}
+                    <small className="activity-meta">
+                      {head && (
+                        <span className="post-author">
+                          {head.authorActive && (
+                            <span aria-hidden="true">
+                              <Avatar id={head.authorAvatar} name={head.author} />
+                            </span>
+                          )}
+                          <span>{historicalName(head.author, !!head.authorActive)}</span>
+                        </span>
+                      )}
+                      <span>
+                        {head && "· "}
+                        {names.get(first.space)} · {stamp(first.at)}
+                      </span>
                     </small>
                   </a>
                   <MarkRead post={post} through={data.through} reload={reload} />

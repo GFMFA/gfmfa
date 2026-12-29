@@ -175,11 +175,8 @@ test("Gallery opens photo capture and a retried upload keeps its explicit source
   await page.goto(`${env.ORIGIN}/?post=${head.post}&view=gallery`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("写回复").click();
-  await button("撰写方式").click();
-  assert.equal(await button("传图附来源").getAttribute("aria-pressed"), "true");
-  await button("撰写方式").click();
   await page
-    .getByLabel("添加图片", { exact: true })
+    .getByLabel("添加附件", { exact: true })
     .setInputFiles({ name: "午后.png", mimeType: "image/png", buffer: Buffer.from(png) });
   await button("重试上传").waitFor();
   assert.equal(await button("发送回复").isEnabled(), false);
@@ -302,11 +299,10 @@ test("the author edits a paired caption and link and the earlier values remain i
   await page.goto(env.ORIGIN);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("发新帖").click();
-  await button("撰写方式").click();
-  await button("传图附来源").click();
   await page
-    .getByLabel("添加图片", { exact: true })
+    .getByLabel("添加附件", { exact: true })
     .setInputFiles({ name: "入口.png", mimeType: "image/png", buffer: Buffer.from(png) });
+  await button("添加来源").click();
   const caption = page.getByRole("textbox", { name: "图片说明" });
   const address = page.getByRole("textbox", { name: "来源网址" });
   await caption.fill("北侧");
@@ -364,8 +360,6 @@ test("the citation picker in Gallery can reach a text-only reply", async (t) => 
   await page.goto(`${env.ORIGIN}/?post=${root.post}&view=gallery`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("写回复").click();
-  await button("撰写方式").click();
-  await button("常规撰写").click();
   await button("# 帖内引用").click();
   await button("引用 #2").click();
   await button("发送回复").click();
@@ -415,7 +409,7 @@ test("a lost publication response lets an unchanged photo and source retry once"
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("写回复").click();
   await page
-    .getByLabel("添加图片", { exact: true })
+    .getByLabel("添加附件", { exact: true })
     .setInputFiles({ name: "暖光.png", mimeType: "image/png", buffer: Buffer.from(png) });
   await page.getByLabel("来源网址").fill("https://light.example.org/photo");
   await page.route(
@@ -512,9 +506,13 @@ test("one untitled picture has a recognizable preview in the Space and my Posts"
     assert.ok(await image.isVisible());
   }
   await link.tap();
+  const article = await page.getByRole("article").boundingBox();
   const preview = page.getByRole("article").getByRole("button", { name: /预览渡口.png/ });
   const area = await preview.boundingBox();
-  assert.ok(area && Math.abs(area.width - (375 - 16 * 2)) < 2, JSON.stringify(area));
+  assert.ok(
+    article && area && area.width >= 310 && Math.abs(area.width - article.width) <= 4,
+    JSON.stringify({ article, area }),
+  );
 });
 
 // #104 and #107: a single photo in discussion is the content on a phone.

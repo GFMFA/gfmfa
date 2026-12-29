@@ -1,0 +1,220 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { home } from "../../src/admission.ts";
+import { folder } from "../../src/drive.ts";
+import { publish } from "../../src/posts.ts";
+import { createSpace, membership } from "../../src/spaces.ts";
+import { opening } from "../post-data.ts";
+import { app, google, png, upload } from "../provider.ts";
+import { bootstrap, colleague } from "../site.ts";
+import { colorsAt, session, visit } from "./browser.ts";
+
+test("profile and space textareas stay within their container and forbid horizontal resize", async (t) => {
+  const { page, env, messages } = await visit(t);
+  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  for (const [path, openDialog] of [
+    ["/me", false],
+    ["/spaces", true],
+  ] as const) {
+    await page.goto(`${env.ORIGIN}${path}`);
+    if (openDialog) await page.getByRole("button", { name: "创建空间" }).click();
+    const field = page.getByLabel(/简介/);
+    await field.waitFor();
+    const check = await field.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      const box = el.getBoundingClientRect();
+      const parent = el.parentElement?.getBoundingClientRect();
+      return {
+        resize: cs.resize,
+        overflows: parent ? box.right > parent.right + 0.5 : true,
+      };
+    });
+    assert.equal(check.resize, "vertical", path);
+    assert.equal(check.overflows, false, path);
+  }
+});
+
+test("Post list displays the author's avatar consistent with directory and reading views", async (t) => {
+  const { page, env, messages } = await visit(t);
+  const owner = await bootstrap(env, messages);
+  google(t);
+  const client = app(env, owner);
+  const file = { ...upload("头像.png", png), kind: "avatar" };
+  await client.post("begin", file);
+  await client.put(file.id, `bytes 0-${png.length - 1}/${png.length}`, png);
+  await publish(env, owner, { ...opening("江岸试音"), title: "头班船记录" });
+  await session(page, env.ORIGIN, owner);
+  await page.goto(env.ORIGIN);
+  const row = page.getByRole("link", { name: /头班船记录/ });
+  await row.waitFor();
+  const avatar = row.locator("img").first();
+  await avatar.waitFor();
+  const naturalWidth = await avatar.evaluate(async (el: HTMLImageElement) => {
+    await el.decode();
+    return el.naturalWidth;
+  });
+  assert.ok(naturalWidth > 0 && (await avatar.isVisible()));
+});
+
+test("Post to Drive preserves in-app return across layout switch and subfolder navigation", async (t) => {
+  const { page, env, messages } = await visit(t);
+  const owner = await bootstrap(env, messages);
+  const dir = await folder(env, owner, { space: "commons", name: "渡口与早市" });
+  await folder(env, owner, { space: "commons", parent: dir.id, name: "早班船" });
+  const head = await publish(env, owner, {
+    ...opening("先看这组素材"),
+    title: "挑照片",
+    blocks: [
+      {
+        type: "reference",
+        id: crypto.randomUUID(),
+        schemaVersion: 1,
+        data: { kind: "folder", target: dir.id },
+      },
+    ],
+  });
+  await session(page, env.ORIGIN, owner);
+  await page.goto(`${env.ORIGIN}/?post=${head.post}`);
+  await page.getByRole("link", { name: "在网盘中打开渡口与早市" }).click();
+  await page.getByRole("navigation", { name: "当前位置" }).getByText("渡口与早市").waitFor();
+  await page.getByRole("button", { name: "返回原帖" }).waitFor();
+  await page.getByRole("button", { name: "网格" }).click();
+  await page.getByRole("button", { name: "返回原帖" }).waitFor();
+  await page.getByRole("link", { name: "早班船" }).click();
+  await page.getByRole("navigation", { name: "当前位置" }).getByText("早班船").waitFor();
+  await page.getByRole("button", { name: "返回原帖" }).click();
+  await page.getByRole("heading", { name: "挑照片" }).waitFor();
+});
+
+test("browser Back closes a folder-bound Drive dialog instead of submitting to the wrong parent", async (t) => {
+  const { page, env, messages } = await visit(t);
+  const owner = await bootstrap(env, messages);
+  await folder(env, owner, { space: "commons", name: "渡口与早市" });
+  await session(page, env.ORIGIN, owner);
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  await page.getByRole("link", { name: "渡口与早市" }).click();
+  await page.getByRole("navigation", { name: "当前位置" }).getByText("渡口与早市").waitFor();
+  await page.getByRole("button", { name: "新建文件夹" }).click();
+  const dialog = page.getByRole("dialog", { name: "新建文件夹" });
+  await dialog.waitFor();
+  await page.goBack();
+  await page.getByRole("link", { name: "渡口与早市" }).waitFor();
+  assert.equal(await dialog.count(), 0);
+});
+
+test("Space switching keeps sheet width fixed and slow folder preview avoids collapse jump", async (t) => {
+  const { page, env, messages } = await visit(t);
+  const owner = await bootstrap(env, messages);
+  const quiet = await createSpace(env, owner, { name: "安静空间", private: true });
+  const dir = await folder(env, owner, { space: "commons", name: "录音笔记" });
+  await folder(env, owner, { space: "commons", parent: dir.id, name: "早班船" });
+  for (let i = 1; i <= 18; i++) await publish(env, owner, opening(`记录第 ${i} 条`));
+  const target = await publish(env, owner, {
+    ...opening(""),
+    blocks: [
+      {
+        type: "reference",
+        id: crypto.randomUUID(),
+        schemaVersion: 1,
+        data: { kind: "folder", target: dir.id },
+      },
+    ],
+  });
+  await session(page, env.ORIGIN, owner);
+  await page.goto(env.ORIGIN);
+  await page.getByRole("link", { name: /记录第 18 条/ }).waitFor();
+  const longWidth = (await page.getByRole("main").boundingBox())?.width;
+  await page
+    .getByRole("navigation", { name: "常用空间" })
+    .getByRole("link", { name: "安静空间" })
+    .click();
+  assert.ok(quiet.id);
+  await page.getByText("还没有帖子。").waitFor();
+  const shortWidth = (await page.getByRole("main").boundingBox())?.width;
+  assert.ok(
+    longWidth && shortWidth && Math.abs(longWidth - shortWidth) < 0.5,
+    JSON.stringify({ longWidth, shortWidth }),
+  );
+
+  const release = Promise.withResolvers<void>();
+  await page.route(
+    "**/api/drive",
+    async (route) => {
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await page.goto(`${env.ORIGIN}/?post=${target.post}`);
+    await page.getByRole("button", { name: "预览录音笔记" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("status", { name: "正在读取文件夹" }).waitFor({ timeout: 5000 });
+    const loadingBox = await dialog.boundingBox();
+    release.resolve();
+    await dialog.getByText("早班船", { exact: true }).waitFor();
+    const loadedBox = await dialog.boundingBox();
+    assert.ok(
+      loadingBox &&
+        loadedBox &&
+        Math.abs(loadingBox.width - loadedBox.width) < 1 &&
+        Math.abs(loadingBox.height - loadedBox.height) <= 24,
+      JSON.stringify({ loadingBox, loadedBox }),
+    );
+  } finally {
+    release.resolve();
+  }
+});
+
+test("revoking private Space access clears private names and drafts on immediate in-app navigation", async (t) => {
+  const { page, env, messages } = await visit(t);
+  const owner = await bootstrap(env, messages);
+  const peer = await colleague({ env, messages }, owner);
+  const peerMe = (await home(env, peer)).me.id;
+  const secret = await createSpace(env, owner, { name: "私密稿件", private: true });
+  await membership(env, owner, { id: secret.id, member: peerMe, add: true });
+
+  await session(page, env.ORIGIN, peer);
+  await page.goto(`${env.ORIGIN}/s/${secret.id}`);
+  await page.getByRole("button", { name: "发新帖" }).click();
+  await page.getByRole("textbox", { name: /^标题/ }).fill("未发出的机密草稿");
+  await page.getByRole("button", { name: "取消" }).click();
+  const hadDraft = await page.evaluate(() =>
+    Object.keys(localStorage).some((k) => k.startsWith("draft:")),
+  );
+  assert.equal(hadDraft, true);
+
+  await membership(env, owner, { id: secret.id, member: peerMe, add: false });
+  await page
+    .getByRole("navigation", { name: "常用空间" })
+    .getByRole("link", { name: "广场" })
+    .click();
+  await page.waitForFunction(
+    () =>
+      !(document.body.textContent ?? "").includes("私密稿件") &&
+      !Object.keys(localStorage).some((k) => k.startsWith("draft:")),
+    undefined,
+    { timeout: 5000 },
+  );
+});
+
+test("Personal settings controls show fine-pointer hover feedback without leaks", async (t) => {
+  const { page, env, messages } = await visit(t);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  await page.goto(`${env.ORIGIN}/me`);
+  const targets = [
+    page.locator(".appearance .choice").first(),
+    page.getByRole("button", { name: "更换邮箱" }),
+    page.getByRole("button", { name: "退出当前登录" }),
+    page.locator("summary", { hasText: "访问与备份" }),
+  ];
+  for (const target of targets) {
+    await target.waitFor();
+    await page.mouse.move(0, 0);
+    const before = await colorsAt(target, 4);
+    await target.hover();
+    const after = await colorsAt(target, 4);
+    assert.notDeepEqual(after, before, await target.innerText());
+  }
+});

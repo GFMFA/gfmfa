@@ -31,7 +31,16 @@ export default function Directory({ orgAdmin }: { orgAdmin: boolean }) {
       />
       {!list.data && !list.error && <Loading layout="people" />}
       <ErrorText message={list.error} retry={list.reload} />
-      {found?.length === 0 && <p className="empty">没有找到成员，请换个名字或清空搜索。</p>}
+      {found?.length === 0 && (
+        <p className="empty">
+          没有找到成员。
+          {query && (
+            <button type="button" className="link" onClick={() => setQuery("")}>
+              清空搜索
+            </button>
+          )}
+        </p>
+      )}
       <div>
         {found?.map((person) => (
           <div key={person.id} className="list-row">

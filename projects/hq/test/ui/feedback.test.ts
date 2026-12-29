@@ -165,25 +165,28 @@ test("applying bold adds a visible mark below the icon", async (t) => {
   assert.equal(await marked(), true);
 });
 
-// #107. A mark in the margin identifies the current writing option without hue.
-test("switching writing modes moves the visible selection mark", async (t) => {
-  const { page, button } = await draft(t);
-  const regular = button("常规撰写");
-  const photos = button("传图附来源");
+// #107. A mark in the margin identifies the active option without relying on hue alone.
+test("switching sort order moves the visible selection mark", async (t) => {
+  const { env, page, messages } = await visit(t);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  await page.goto(env.ORIGIN);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const activity = button("最近活跃");
+  const created = button("最新发布");
   const marked = async (option: Locator) => {
     const box = await option.boundingBox();
     assert.ok(box);
     const [edge, ...band] = await colorsAt(option, box.width - 28, 24);
     return band.some((pixel) => contrast(edge, pixel) >= 3);
   };
-  await button("撰写方式").click();
-  await regular.waitFor();
-  await capture(page, "writing-regular");
-  assert.ok(await marked(regular));
-  await photos.click();
-  await button("撰写方式").click();
-  await photos.waitFor();
-  await capture(page, "writing-photos");
-  assert.ok(await marked(photos));
-  assert.equal(await marked(regular), false);
+  await button("帖子排列").click();
+  await activity.waitFor();
+  assert.ok(await marked(activity));
+  assert.equal(await marked(created), false);
+  await created.click();
+  await button("帖子排列").click();
+  await created.waitFor();
+  assert.ok(await marked(created));
+  assert.equal(await marked(activity), false);
 });

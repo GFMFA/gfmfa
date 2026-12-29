@@ -146,22 +146,22 @@ test("an author can add a source to one selected photo without leaving the reply
   assert.match(await pictures.last().innerText(), /返程/);
 });
 
-test("a gallery reply keeps full writing tools and its text when choosing attachments", async (t) => {
+test("a gallery reply keeps full writing tools and expands photo source without mode switches", async (t) => {
   const { page, button, env, post, body } = await writing(t, true);
+  google(t);
   await button("取消").tap();
   await page.goto(`${env.ORIGIN}/?post=${post}&view=gallery`);
   await button("写回复").tap();
-  await button("添加图片").waitFor();
+  await button("添加附件").waitFor();
+  assert.equal(await button("撰写方式").count(), 0);
   await body.fill("听潮");
   await page.keyboard.press("Control+a");
   await button("加粗").waitFor({ timeout: 2000 });
   await button("加粗").tap();
-  await button("撰写方式").tap();
-  assert.equal(await button("传图附来源").getAttribute("aria-pressed"), "true");
-  await button("常规撰写").tap();
-  await button("添加附件").waitFor();
   assert.ok((await weightOf(body, "听潮")) >= 600);
   await button("# 帖内引用").waitFor();
+  await page.getByLabel("添加附件", { exact: true }).setInputFiles(photo);
+  await page.getByLabel("来源网址", { exact: true }).waitFor();
 });
 
 test("inserting a photo at the caret keeps both sides and continues after the picture", async (t) => {

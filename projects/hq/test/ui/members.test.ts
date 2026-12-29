@@ -185,14 +185,14 @@ test("top navigation identifies the current destination as the Member moves", as
   const members = bar.getByRole("link", { name: "成员", exact: true });
   assert.equal(await feed.getAttribute("aria-current"), "page");
   await members.click();
-  assert.equal(await members.getAttribute("aria-current"), "page");
+  await members.and(page.locator('[aria-current="page"]')).waitFor();
   assert.equal(await feed.getAttribute("aria-current"), null);
   await page.getByRole("link", { name: "组织管理", exact: true }).click();
-  assert.equal(await members.getAttribute("aria-current"), "location");
+  await members.and(page.locator('[aria-current="location"]')).waitFor();
   const personal = bar.getByRole("link", { name: /个人，/ });
   await personal.click();
   await page.getByRole("link", { name: "我的帖子" }).click();
-  assert.equal(await personal.getAttribute("aria-current"), "location");
+  await personal.and(page.locator('[aria-current="location"]')).waitFor();
   assert.equal(await members.getAttribute("aria-current"), null);
 });
 

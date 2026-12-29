@@ -3,7 +3,10 @@ import type { Start } from "../index.ts";
 import { useLoad } from "./api.ts";
 import { FirstLoad, Popover, Unavailable } from "./Controls.tsx";
 import { Mark } from "./Mark.tsx";
+import { glideHandlers } from "./motion.ts";
 import { onDemand, Page } from "./Page.tsx";
+import { Avatar } from "./Profiles.tsx";
+import { useLocation } from "./router.ts";
 import { SpaceIcon, SpacePage, Spaces } from "./Spaces.tsx";
 import { type Summary, spacePath, VisibleSpaces } from "./scope.ts";
 import { deviceStorage, useSession } from "./session.ts";
@@ -18,10 +21,8 @@ const navigation = performance.getEntriesByType("navigation")[0] as
   | undefined;
 const activity = onDemand(() => import("./Activity.tsx"), "activity");
 const directory = onDemand(() => import("./Directory.tsx"), "people");
-const personal = onDemand(
-  () => import("./Personal.tsx"),
-  location.pathname === "/me" ? "settings" : "rows",
-);
+const personal = onDemand(() => import("./Personal.tsx"), "settings");
+const myPosts = onDemand(() => import("./Personal.tsx"), "rows");
 const administration = onDemand(() => import("./Administration.tsx"), "settings");
 
 function Links({
@@ -33,28 +34,9 @@ function Links({
   spaces: Summary[];
   fold?: boolean;
 }) {
-  function tint(rail: HTMLElement, target: EventTarget | null) {
-    const link = target instanceof Element ? target.closest("a") : null;
-    if (!link || link.hasAttribute("aria-current")) {
-      rail.style.removeProperty("--tint-visible");
-      return;
-    }
-    rail.style.setProperty("--tint-top", `${link.offsetTop}px`);
-    rail.style.setProperty("--tint-height", `${link.offsetHeight}px`);
-    rail.style.setProperty("--tint-visible", "1");
-  }
+  const glide = glideHandlers("a", { skip: "[aria-current]" });
   return (
-    <nav
-      aria-label="常用空间"
-      onPointerOver={(e) => {
-        if (e.pointerType !== "touch") tint(e.currentTarget, e.target);
-      }}
-      onPointerLeave={(e) => tint(e.currentTarget, null)}
-      onFocus={(e) => {
-        if (e.target.matches(":focus-visible")) tint(e.currentTarget, e.target);
-      }}
-      onBlur={(e) => tint(e.currentTarget, null)}
-    >
+    <nav aria-label="常用空间" className="glide-y" {...glide}>
       {spaces
         .filter((s) => s.following && !s.archived)
         .map((s) => (
@@ -112,7 +94,7 @@ function Rail({ path, spaces }: { path: string; spaces: Summary[] }) {
   );
 }
 
-function Attention() {
+function Attention({ path }: { path: string }) {
   const { data: count, reload } = useLoad("unread", {});
   useEffect(() => {
     window.addEventListener("hq-refresh", reload);
@@ -126,7 +108,7 @@ function Attention() {
     <a
       className="end attention"
       href="/activity"
-      aria-current={location.pathname === "/activity" ? "page" : undefined}
+      aria-current={path === "/activity" ? "page" : undefined}
       aria-label={count ? `动态，${count} 条未读` : "动态"}
     >
       动态{count ? <span className="unread">{count > 99 ? "99+" : count}</span> : null}
@@ -145,29 +127,34 @@ export default function Shell({
   home: Home;
   reading?: typeof import("./Reader.tsx").default;
 }) {
-  const path = location.pathname;
+  const loc = useLocation();
+  const path = loc.pathname;
   const [spaces, setSpaces] = useState(home.spaces);
   const update = (changed: Summary) =>
     setSpaces((previous) => previous.map((s) => (s.id === changed.id ? changed : s)));
   const [me, setMe] = useState(home.me);
-  useSession(home, setSpaces, setMe);
+  const refresh = useSession(home, setSpaces, setMe);
   const space = spaces.find((s) => path === spacePath(s.id));
   const display = me.displayName || me.realName;
+  const topGlide = glideHandlers("a[href]:not(.brand, .personal)");
   function content() {
     if (path === "/activity") return <Page source={activity} params={{ spaces }} />;
     if (path === "/members") return <Page source={directory} params={{ orgAdmin: me.orgAdmin }} />;
     if (path === "/me" || path === "/me/posts")
-      return <Page source={personal} params={{ me, spaces, update: setMe }} />;
+      return (
+        <Page source={path === "/me" ? personal : myPosts} params={{ me, spaces, update: setMe }} />
+      );
     if (path === "/admin" && me.orgAdmin)
       return <Page source={administration} params={{ self: me.id }} />;
-    if (path === "/spaces") return <Spaces spaces={spaces} update={update} />;
-    if (space) return <SpacePage me={me.id} space={space} update={update} reader={reading} />;
+    if (path === "/spaces") return <Spaces spaces={spaces} update={update} refresh={refresh} />;
+    if (space)
+      return <SpacePage key={space.id} me={me.id} space={space} update={update} reader={reading} />;
     return <Unavailable />;
   }
   return (
     <div className="shell">
       <header className="top">
-        <div className="frame row destinations">
+        <div className="frame row destinations glide-x" {...topGlide}>
           <a className="brand" href="/">
             <Mark path={mark} />
             <strong>{name}</strong>
@@ -180,7 +167,7 @@ export default function Shell({
           >
             <Links spaces={spaces} path={path} />
           </Popover>
-          <Attention />
+          <Attention path={path} />
           <a
             className="members"
             href="/members"
@@ -200,7 +187,12 @@ export default function Shell({
             className="personal"
             aria-label={`个人，${display}`}
           >
-            <span className="cap">{display}</span>
+            <span className="cap row personal-chip">
+              <span className="personal-avatar" aria-hidden="true">
+                <Avatar id={me.avatar} name={display} />
+              </span>
+              <span>{display}</span>
+            </span>
           </a>
         </div>
       </header>

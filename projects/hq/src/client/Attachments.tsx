@@ -150,7 +150,7 @@ interface Props {
   assets: Record<string, Asset>;
   space: string;
   post?: string;
-  photos: boolean;
+  expandSource: boolean;
   frozen: boolean;
   rows: DraftFile[];
   removed?: string;
@@ -162,7 +162,7 @@ export function useAttachments({
   assets,
   space,
   post,
-  photos,
+  expandSource,
   frozen,
   rows,
   change,
@@ -257,8 +257,7 @@ export function useAttachments({
         type="file"
         multiple
         ref={input}
-        accept={photos ? "image/jpeg,image/png,image/webp,image/gif,image/avif" : undefined}
-        aria-label={photos ? "添加图片" : "添加附件"}
+        aria-label="添加附件"
         onChange={(e) => {
           const files = Array.from(e.currentTarget.files ?? []);
           e.currentTarget.value = "";
@@ -279,7 +278,7 @@ export function useAttachments({
         >
           <path d="M15.5 8l-7 7a4.2 4.2 0 0 1-6-6L9 2.5a3 3 0 0 1 4.2 4.2L7 13a1.65 1.65 0 0 1-2.3-2.3l5.5-5.5" />
         </svg>
-        {photos ? "添加图片" : "添加附件"}
+        添加附件
       </button>
     </div>
   );
@@ -351,20 +350,20 @@ export function useAttachments({
           <input
             maxLength={1000}
             aria-label={row.image ? "图片说明" : "附件说明"}
-            placeholder={row.image ? "图片说明（选填）" : "附件说明（选填）"}
+            placeholder={row.image ? "图片说明" : "附件说明"}
             readOnly={frozen}
             value={row.caption}
             onChange={(e) => patch(row.id, { caption: e.target.value })}
           />
           {row.image &&
             !row.inline &&
-            (photos || row.group || row.source || withSource.includes(row.id) ? (
+            (expandSource || row.group || row.source || withSource.includes(row.id) ? (
               <input
                 aria-label="来源网址"
                 type="url"
                 inputMode="url"
                 maxLength={4096}
-                placeholder="来源网址（选填）"
+                placeholder="来源网址"
                 readOnly={frozen}
                 value={row.source}
                 onChange={(e) => patch(row.id, { source: e.target.value })}

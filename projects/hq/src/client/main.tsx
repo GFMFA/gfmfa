@@ -1,7 +1,8 @@
 import { createRoot } from "react-dom/client";
 import type { Start } from "../index.ts";
 import { Admission } from "./Admission.tsx";
-import { cleanDrafts, deviceStorage, saveScroll } from "./session.ts";
+import { installRouter } from "./router.ts";
+import { cleanDrafts, deviceStorage } from "./session.ts";
 import "./theme.css";
 
 document.documentElement.dataset.theme =
@@ -12,16 +13,7 @@ window.addEventListener("pageshow", (event) => {
 window.addEventListener("pagehide", () => {
   document.documentElement.hidden = true;
 });
-document.addEventListener(
-  "click",
-  (event) => {
-    const link = event.target instanceof Element ? event.target.closest("a") : null;
-    if (!link || link.origin !== location.origin || link.target || event.metaKey || event.ctrlKey)
-      return;
-    saveScroll(event.detail === 0 ? link : undefined);
-  },
-  true,
-);
+installRouter();
 const root = document.getElementById("root");
 const meta = document.querySelector<HTMLMetaElement>('meta[name="hq"]');
 if (!root || !meta) throw new Error("Missing HQ configuration");

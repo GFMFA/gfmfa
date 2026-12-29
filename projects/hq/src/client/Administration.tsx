@@ -6,6 +6,7 @@ import { Confirm, Dialog, ErrorText, Loading } from "./Controls.tsx";
 import { fileSize } from "./file-size.ts";
 import { Invitations } from "./Invitations.tsx";
 import { Identity } from "./Profiles.tsx";
+import { useLocation } from "./router.ts";
 import { useReturnScroll } from "./session.ts";
 import "./governance.css";
 import { memberLabel, type Person as Profile } from "./Picker.tsx";
@@ -216,7 +217,8 @@ function Manage({ person, reload }: { person: Person; reload: () => void }) {
 }
 
 export default function Administration({ self }: { self: string }) {
-  const section = new URLSearchParams(location.search).get("section");
+  const loc = useLocation();
+  const section = new URLSearchParams(loc.search).get("section");
   const members = section === "members";
   const orphans = section === "orphans";
   return (
@@ -282,7 +284,16 @@ function Members({ self }: { self: string }) {
       {(!list.data || !directory.data) && !list.error && !directory.error && (
         <Loading layout="people" />
       )}
-      {results?.length === 0 && <p className="empty">没有找到成员，请换个姓名或清空搜索。</p>}
+      {results?.length === 0 && (
+        <p className="empty">
+          没有找到成员。
+          {query && (
+            <button type="button" className="link" onClick={() => search("")}>
+              清空搜索
+            </button>
+          )}
+        </p>
+      )}
       {results &&
         (directory.data || directory.error) &&
         [true, false].map((active) => {
