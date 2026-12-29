@@ -133,6 +133,7 @@ test("a draft remains copyable while a lock prevents submission", async (t) => {
   await copy.waitFor();
   assert.equal(await page.getByRole("button", { name: "发送回复" }).count(), 0);
   await copy.click();
+  await page.getByRole("button", { name: "已复制" }).waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "上午十点到北门。");
   await capture(page, "mobile-frozen");
 });
