@@ -269,11 +269,11 @@ export function Preview({
   sequence,
   close,
 }: {
-  current: Picture;
+  current: Picture | undefined;
   sequence?: Sequence;
   close: () => void;
 }) {
-  const { origin, failed, repeat } = useMedia();
+  const { origin, failed, repeat } = useMedia(!!current);
   const dismiss = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     // Resolving a Reference replaces the temporary close button inside the open dialog.
@@ -290,32 +290,38 @@ export function Preview({
     window.addEventListener("keydown", step);
     return () => window.removeEventListener("keydown", step);
   }, [files, index, last, move]);
-  const url = `${origin}/m/${current.id}`;
-  const image = current.mime.startsWith("image/");
-  const downloadOnly = !image && current.mime !== "application/pdf";
+  const url = origin && current ? `${origin}/m/${current.id}` : undefined;
+  const image = !current || current.mime.startsWith("image/");
+  const downloadOnly = !image && current?.mime !== "application/pdf";
   return (
     <div
       className={image ? "viewer lightbox" : downloadOnly ? "viewer download-only" : "viewer pdf"}
     >
-      {!failed && <Full asset={current} url={origin ? url : undefined} key={current.id} />}
+      {!current && (
+        <span className="image-loading" role="status">
+          正在读取网盘…
+        </span>
+      )}
+      {current && !failed && <Full asset={current} url={url} key={current.id} />}
       <ErrorText message={failed ? "无法连接媒体服务，请重试。" : ""} retry={repeat} />
       <div className="viewer-tools row wrap">
         <div className="viewer-info">
-          {downloadOnly ? (
-            <small>{fileSize(current.bytes)}</small>
-          ) : (
-            <div className="viewer-label" key={current.key ?? current.id}>
-              {current.caption ? (
-                <>
-                  {current.caption}
-                  <small>{current.name}</small>
-                </>
-              ) : (
-                current.name
-              )}
-            </div>
-          )}
-          {current.drive && <DriveLink item={current.drive} />}
+          {current &&
+            (downloadOnly ? (
+              <small>{fileSize(current.bytes)}</small>
+            ) : (
+              <div className="viewer-label" key={current.key ?? current.id}>
+                {current.caption ? (
+                  <>
+                    {current.caption}
+                    <small>{current.name}</small>
+                  </>
+                ) : (
+                  current.name
+                )}
+              </div>
+            ))}
+          {current?.drive && <DriveLink item={current.drive} />}
           {files.length > 1 && (
             <span className="time">
               {index + 1} / {files.length}
@@ -364,12 +370,12 @@ export function Preview({
             </button>
           </div>
         )}
-        {origin && (
+        {url && current && (
           <a href={`${url}?download=1`} download={current.name}>
             下载原件
           </a>
         )}
-        {current.jump && (
+        {current?.jump && (
           <button
             type="button"
             className="link"

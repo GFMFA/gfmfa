@@ -1,93 +1,13 @@
-import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
+import { type ReactNode, useLayoutEffect, useState } from "react";
 import type { Calls } from "../http.ts";
 import { type Photo, pictures, reference, sources } from "../projections.ts";
 import type { DriveItem, Entry } from "../records.ts";
-import { useLoad } from "./api.ts";
-import { Dialog, ErrorText, Loading } from "./Controls.tsx";
 import { Glyph } from "./Folders.tsx";
+import { Inspect } from "./Inspect.tsx";
 import { Byline } from "./Profiles.tsx";
 import { stamp } from "./stamp.ts";
-import {
-  DriveLink,
-  driveFile,
-  driveHref,
-  Preview,
-  type Sequence,
-  Thumb,
-  Viewer,
-} from "./Viewer.tsx";
+import { DriveLink, type Sequence, Thumb, Viewer } from "./Viewer.tsx";
 import "./views.css";
-
-function FolderContents({ item }: { item: DriveItem }) {
-  const { data, error, reload } = useLoad("drive", { space: item.space, parent: item.id });
-  return (
-    <>
-      {!data && !error && <Loading />}
-      <ErrorText message={error} retry={reload} />
-      {data &&
-        (data.items.length ? (
-          <ul className="folder-contents">
-            {data.items.map((child) => (
-              <li key={child.id} className="row">
-                <Glyph folder={child.kind === "folder"} />
-                {child.name}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p>文件夹为空。</p>
-        ))}
-    </>
-  );
-}
-
-function Inspect({
-  sequence,
-  item,
-  close,
-  unavailable,
-}: {
-  item: DriveItem;
-  close: () => void;
-  unavailable: () => void;
-  sequence?: Sequence;
-}) {
-  const { data, error, reload } = useLoad("links", { ids: [item.id] });
-  const current = data?.[item.id];
-  // A preview can see a rename or revocation before the Post's next foreground check.
-  const changed = !!data && current?.version !== item.version;
-  useEffect(() => {
-    if (changed) window.dispatchEvent(new Event("hq-refresh"));
-  }, [changed]);
-  useEffect(() => {
-    if (data && !current) unavailable();
-  }, [current, data, unavailable]);
-  if (data && !current) return null;
-  const file = current && driveFile(current);
-  return (
-    <Dialog dismissOnOutside title={current?.name ?? "网盘预览"} close={close}>
-      {file ? (
-        <Preview
-          current={{ ...sequence?.files[sequence.index], ...file, drive: current }}
-          sequence={sequence}
-          close={close}
-        />
-      ) : (
-        <div className="stack">
-          {!data && !error && <Loading label="正在读取网盘" />}
-          <ErrorText message={error} retry={reload} />
-          {current && <FolderContents item={current} />}
-          <div className="row">
-            {current && <a href={driveHref(current)}>在网盘中打开</a>}
-            <button type="button" className="end" onClick={close}>
-              关闭
-            </button>
-          </div>
-        </div>
-      )}
-    </Dialog>
-  );
-}
 
 export function Chip({ item }: { item?: DriveItem }) {
   if (!item) return <span className="muted">此内容不可用</span>;
@@ -95,8 +15,9 @@ export function Chip({ item }: { item?: DriveItem }) {
 }
 
 function DriveReference({ item }: { item: DriveItem }) {
-  const [preview, setPreview] = useState<"open" | "missing">();
-  if (preview === "missing") return <span className="muted">此内容不可用</span>;
+  const [preview, setPreview] = useState<"open" | { missingVersion: number }>();
+  if (preview && preview !== "open" && preview.missingVersion === item.version)
+    return <span className="muted">此内容不可用</span>;
   const folder = item.kind === "folder";
   return (
     <span className="drive-reference">
@@ -114,7 +35,7 @@ function DriveReference({ item }: { item: DriveItem }) {
         <Inspect
           item={item}
           close={() => setPreview(undefined)}
-          unavailable={() => setPreview("missing")}
+          unavailable={() => setPreview({ missingVersion: item.version })}
         />
       )}
     </span>

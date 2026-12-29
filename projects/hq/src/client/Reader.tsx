@@ -163,7 +163,18 @@ function useJumps(
   }, [loaded, cursor]);
   const last = useRef<string | undefined>(undefined);
   const destination = target ? `${view}:${target}` : undefined;
-  const [fold, collapse] = useState(false);
+  // The opening must have the right height before restoring the reply's position,
+  // both on a full page return and on Back between views in this document.
+  const [fold, collapse] = useState(() => history.state?.openingFolded === true);
+  useEffect(() => {
+    const back = (event: PopStateEvent) => collapse(event.state?.openingFolded === true);
+    window.addEventListener("popstate", back);
+    return () => window.removeEventListener("popstate", back);
+  }, []);
+  useLayoutEffect(() => {
+    if (loaded && fold !== (history.state?.openingFolded === true))
+      history.replaceState({ ...history.state, openingFolded: fold }, "");
+  }, [fold, loaded]);
   useLayoutEffect(() => {
     if (loaded && restoreScroll()) last.current = destination;
   }, [loaded, destination]);

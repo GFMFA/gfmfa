@@ -7,10 +7,11 @@ import { Copy } from "./Copy.tsx";
 import { DriveUploads } from "./DriveUploads.tsx";
 import { Folders, Glyph } from "./Folders.tsx";
 import { fileSize } from "./file-size.ts";
+import { Inspect } from "./Inspect.tsx";
 import { NewPostDialog } from "./PostList.tsx";
 import type { Summary } from "./scope.ts";
 import { restoreScroll } from "./session.ts";
-import { driveFile, Thumb, Viewer } from "./Viewer.tsx";
+import { driveFile, Thumb } from "./Viewer.tsx";
 import "./drive.css";
 
 const layouts = { list: "列表", grid: "网格" };
@@ -264,9 +265,15 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
   const [add, create] = useState(false);
   const [shared, share] = useState<DriveItem>();
   const [selected, view] = useState("");
-  const files = (list.data?.items ?? []).flatMap((item) => driveFile(item) ?? []);
+  const files = (list.data?.items ?? []).flatMap((item) => {
+    const file = driveFile(item);
+    return file ? [{ ...file, item }] : [];
+  });
   const byHandle = new Map(files.map((file) => [file.id, file]));
   const chosen = byHandle.get(selected);
+  const sequence = files.filter((file) =>
+    chosen?.mime.startsWith("image/") ? file.mime.startsWith("image/") : file.id === selected,
+  );
   useLayoutEffect(() => {
     if (selected && !chosen) view("");
   }, [selected, chosen]);
@@ -366,13 +373,16 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
           <NewPostDialog space={space} me={me} item={shared} close={() => share(undefined)} />
         )}
         {chosen && (
-          <Viewer
-            files={files.filter((f) =>
-              chosen.mime.startsWith("image/") ? f.mime.startsWith("image/") : f.id === selected,
-            )}
-            selected={selected}
-            move={(file) => view(file.id)}
+          <Inspect
+            inDrive
+            item={chosen.item}
+            sequence={{
+              files: sequence,
+              index: sequence.indexOf(chosen),
+              move: (file) => view(file.id),
+            }}
             close={() => view("")}
+            unavailable={() => view("")}
           />
         )}
         {!list.data?.items.length && list.data && (

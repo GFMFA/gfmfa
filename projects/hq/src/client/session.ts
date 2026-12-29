@@ -147,7 +147,11 @@ export function useSession(
 }
 
 export function saveScroll(link?: HTMLAnchorElement) {
-  const readingLink = link && { href: link.href, top: link.getBoundingClientRect().top };
+  const readingLink = link && {
+    href: link.href,
+    top: link.getBoundingClientRect().top,
+    entry: link.closest('[id^="entry-"]')?.id,
+  };
   history.replaceState({ ...history.state, readingY: scrollY, readingLink }, "");
 }
 
@@ -162,16 +166,26 @@ export function restoreScroll() {
     // destination when an entry disappears or its position in the list changes.
     let target: HTMLElement | undefined;
     let distance = Infinity;
-    for (const link of document.links) {
+    const links = readingLink.entry
+      ? (document
+          .getElementById(readingLink.entry)
+          ?.querySelectorAll<HTMLAnchorElement>("a[href]") ?? [])
+      : document.links;
+    for (const link of links) {
       if (link.href !== readingLink.href) continue;
       const { top, bottom } = link.getBoundingClientRect();
-      if (bottom <= 0 || top >= innerHeight) continue;
+      if (bottom <= top || (!readingLink.entry && (bottom <= 0 || top >= innerHeight))) continue;
       const delta = Math.abs(top - readingLink.top);
       if (delta < distance) {
         distance = delta;
         target = link;
       }
     }
+    if (target && readingLink.entry)
+      window.scrollBy({
+        top: target.getBoundingClientRect().top - readingLink.top,
+        behavior: "instant",
+      });
     target?.focus({ preventScroll: true });
   }
   history.replaceState(state, "");

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
+import { folder } from "../../src/drive.ts";
 import { lock, publish } from "../../src/posts.ts";
 import { trash } from "../../src/trash.ts";
 import { opening } from "../post-data.ts";
@@ -149,7 +150,16 @@ test("a long opening with a short first line folds independently of the view", a
   assert.equal(await page.getByRole("heading", { name: "序言" }).count(), 0);
   await page.getByText("就按这个顺序来。").waitFor();
   await page.getByRole("button", { name: "表格", exact: true }).tap();
-  await page.getByRole("button", { name: "展开主帖" }).tap();
+  const expand = page.getByRole("button", { name: "展开主帖" });
+  const table = page.getByRole("table", { name: "本帖回复" });
+  await table.waitFor();
+  await expand.tap();
+  await end.waitFor();
+  await page.goBack();
+  await table.waitFor({ state: "hidden" });
+  assert.ok(await expand.isVisible());
+  await page.goForward();
+  await table.waitFor();
   await end.waitFor();
 });
 
@@ -340,4 +350,102 @@ test("a filtered result returns to the visible reply after its neighbors arrive"
   await reply.and(page.locator(":focus")).waitFor();
   const box = await reply.boundingBox();
   assert.ok(box && box.y >= 0 && box.y + box.height <= 560, JSON.stringify(box));
+});
+
+function folderReply(post: string, target: string) {
+  return {
+    ...opening(""),
+    post,
+    blocks: [
+      {
+        type: "reference",
+        id: crypto.randomUUID(),
+        schemaVersion: 1,
+        data: { kind: "folder", target },
+      },
+    ],
+  };
+}
+
+// #107. A visit to Drive must leave a reader's place in a collapsed discussion intact.
+test("Back to a collapsed opening resumes the exact Drive link in its reply", async (t) => {
+  const { env, page, messages } = await visit(t, true);
+  const me = await bootstrap(env, messages);
+  const title = "周末采集手册";
+  const dir = await folder(env, me, { space: "commons", name: "录音底稿" });
+  const { post } = await publish(env, me, {
+    ...opening("这部分是很长的准备说明。".repeat(180)),
+    title,
+  });
+  await publish(env, me, { ...opening("东岸那一排请大家现场核对后再补上。".repeat(64)), post });
+  await publish(env, me, folderReply(post, dir.id));
+  await publish(env, me, { ...opening("西岸要等下周。".repeat(80)), post });
+  await session(page, env.ORIGIN, me);
+  await page.goto(env.ORIGIN);
+  const subject = page.getByRole("link", { name: title });
+  await subject.press("Enter");
+  await page.getByRole("button", { name: "收起主帖" }).tap();
+  const link = page.getByRole("link", { name: "在网盘中打开录音底稿" });
+  await link.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  const top = await link.evaluate((el) => el.getBoundingClientRect().top);
+  await link.press("Enter");
+  await page.getByRole("navigation", { name: "当前位置" }).getByText("录音底稿").waitFor();
+  await page.goBack();
+  await link.waitFor();
+  const after = await link.evaluate((el) => ({
+    top: el.getBoundingClientRect().top,
+    focused: document.activeElement === el,
+  }));
+  const folded = await page.getByRole("button", { name: "展开主帖" }).isVisible();
+  assert.ok(
+    folded && after.focused && Math.abs(top - after.top) < 2,
+    JSON.stringify({ folded, top, after }),
+  );
+  await page.goBack();
+  await subject.waitFor();
+  assert.ok(await subject.evaluate((el) => document.activeElement === el));
+});
+
+// #107. A matching address in a different reply is not a replacement for a removed origin.
+test("Back never focuses another reply linking to the same Folder", async (t) => {
+  const { page, env, messages } = await visit(t);
+  const me = await bootstrap(env, messages);
+  const dir = await folder(env, me, { space: "commons", name: "备用录音" });
+  const { post } = await publish(env, me, opening("核对来源"));
+  await publish(env, me, folderReply(post, dir.id));
+  const original = await publish(env, me, folderReply(post, dir.id));
+  await session(page, env.ORIGIN, me);
+  await page.goto(`${env.ORIGIN}/?post=${post}`);
+  const links = page.getByRole("link", { name: "在网盘中打开备用录音" });
+  await links.nth(1).press("Enter");
+  await page.getByRole("navigation", { name: "当前位置" }).getByText("备用录音").waitFor();
+  await trash(env, me, { kind: "entry", id: original.entry });
+  await page.goBack();
+  await links.waitFor();
+  assert.equal(await links.count(), 1);
+  assert.ok(await links.evaluate((el) => document.activeElement !== el));
+});
+
+// The source can move below the viewport while a Member is looking at Drive.
+test("Back restores a reply's position even when new replies move it", async (t) => {
+  const { page, env, messages } = await visit(t, true);
+  const me = await bootstrap(env, messages);
+  const dir = await folder(env, me, { space: "commons", name: "南岸样片" });
+  const { post } = await publish(env, me, opening("两种构图"));
+  await publish(env, me, { ...opening("先说下我在船上看到的景色。".repeat(65)), post });
+  await publish(env, me, folderReply(post, dir.id));
+  await session(page, env.ORIGIN, me);
+  await page.goto(`${env.ORIGIN}/?post=${post}&order=newest`);
+  const link = page.getByRole("link", { name: "在网盘中打开南岸样片" });
+  const top = await link.evaluate((el) => el.getBoundingClientRect().top);
+  await link.press("Enter");
+  await page.getByRole("navigation", { name: "当前位置" }).getByText("南岸样片").waitFor();
+  await publish(env, me, { ...opening("下午的第一趟还有船，回来我会再带一份。".repeat(78)), post });
+  await page.goBack();
+  await link.waitFor();
+  const after = await link.evaluate((el) => ({
+    top: el.getBoundingClientRect().top,
+    focused: document.activeElement === el,
+  }));
+  assert.ok(after.focused && Math.abs(top - after.top) < 2, JSON.stringify({ top, after }));
 });

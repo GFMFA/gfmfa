@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
+import type { Request } from "playwright";
 import { folder } from "../../src/drive.ts";
 import { publish } from "../../src/posts.ts";
 import { eraseItem, restore, trashItem } from "../../src/trash.ts";
@@ -230,7 +231,9 @@ test("a slow photo shows a waiting state without blocking the next photo", async
   await session(page, env.ORIGIN, owner);
   const release = Promise.withResolvers<void>();
   t.after(() => release.resolve());
+  const held = Promise.withResolvers<Request>();
   await page.route(`**/m/${first.handle}`, async (route) => {
+    held.resolve(route.request());
     await release.promise;
     await route.continue();
   });
@@ -239,11 +242,13 @@ test("a slow photo shows a waiting state without blocking the next photo", async
   const dialog = page.getByRole("dialog");
   const waiting = dialog.getByRole("status", { name: "正在加载图片" });
   await waiting.waitFor();
+  const request = await held.promise;
   await capture(page, "loading-inspection");
   await dialog.getByRole("button", { name: "下一张" }).click();
   const current = dialog.getByRole("img", { name: "02.png" });
   await current.waitFor();
   release.resolve();
+  await (await request.response())?.finished();
   await current.evaluate((el) => (el as HTMLImageElement).decode());
   assert.equal(await waiting.count(), 0);
   assert.ok(await current.isVisible());
@@ -299,4 +304,88 @@ test("a download-only file shows its name and size before download", async (t) =
   await dialog.getByRole("link", { name: "下载原件" }).waitFor();
   await dialog.getByRole("heading", { name: "清单.txt" }).waitFor();
   assert.match(await dialog.innerText(), /3 字节/);
+});
+
+test("withdrawal from an already open Drive listing leaves no stale download preview", async (t) => {
+  const { env, page, messages } = await visit(t);
+  const owner = await bootstrap(env, messages);
+  google(t);
+  const first = await stored(env, owner, "清单.txt", new TextEncoder().encode("abc"));
+  await session(page, env.ORIGIN, owner);
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  const preview = page.getByRole("button", { name: "预览清单.txt" });
+  await preview.waitFor();
+  await eraseItem(env, owner, { id: first.file, version: 1, confirm: true, fromTrash: false });
+  await preview.click();
+  await preview.waitFor({ state: "detached", timeout: 3000 });
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.equal(await page.getByRole("link", { name: "下载原件" }).count(), 0);
+  assert.doesNotMatch(await page.locator("body").innerText(), /清单\.txt/);
+});
+
+test("readers can step past a photo while its current Drive access is still loading", async (t) => {
+  const { env, page, messages } = await visit(t);
+  const owner = await bootstrap(env, messages);
+  google(t);
+  for (const name of ["01.png", "02.png", "03.png"]) await stored(env, owner, name, png);
+  await session(page, env.ORIGIN, owner);
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  await page.getByRole("button", { name: "预览01.png" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("img", { name: "01.png" }).waitFor();
+  const held = Promise.withResolvers<Request>();
+  const release = Promise.withResolvers<void>();
+  await page.route(
+    "**/api/links",
+    async (route) => {
+      const response = await route.fetch();
+      held.resolve(route.request());
+      await release.promise;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  try {
+    await page.keyboard.press("ArrowRight");
+    await held.promise;
+    assert.doesNotMatch(await dialog.innerText(), /02\.png/);
+    assert.equal(await dialog.getByRole("link", { name: "下载原件" }).count(), 0);
+    await page.keyboard.press("ArrowRight");
+    await dialog.getByRole("img", { name: "03.png" }).waitFor({ timeout: 3000 });
+  } finally {
+    release.resolve();
+  }
+  const request = await held.promise;
+  await (await request.response())?.finished();
+  await dialog.getByRole("img", { name: "03.png" }).evaluate((el: HTMLImageElement) => el.decode());
+  assert.doesNotMatch(await dialog.innerText(), /02\.png/);
+});
+
+test("restoration before the next Post read brings back an unavailable reference without reopening it", async (t) => {
+  const { page, env, owner, file, url } = await filePost(t, "换乘图.png");
+  await page.goto(url);
+  const inspect = page.getByRole("button", { name: "预览换乘图.png" });
+  await inspect.waitFor();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route(
+    "**/api/changes",
+    async (route) => {
+      entered.resolve();
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    const trash = await trashItem(env, owner, { id: file, version: 1 });
+    await inspect.click();
+    await entered.promise;
+    await page.getByText("此内容不可用", { exact: true }).waitFor();
+    await restore(env, owner, { ...trash, id: file });
+  } finally {
+    release.resolve();
+  }
+  await inspect.waitFor({ timeout: 4000 });
+  assert.equal(await page.getByRole("dialog").count(), 0);
 });
