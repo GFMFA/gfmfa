@@ -1,5 +1,24 @@
 import type { Env } from "../cloudflare.config.ts";
 import { Refusal, requireThat } from "./database.ts";
+import { mediaType } from "./media-type.ts";
+
+export async function bounded(source: Response | Request, limit: number) {
+  const reader = source.body?.getReader();
+  if (!reader) return new ArrayBuffer(0);
+  const bytes = new Uint8Array(limit);
+  let offset = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (value.byteLength + offset > limit) {
+      await reader.cancel();
+      throw new Refusal("数据超出长度限制，请重新选择。", 413);
+    }
+    bytes.set(value, offset);
+    offset += value.length;
+  }
+  return limit === offset ? bytes.buffer : bytes.buffer.slice(0, offset);
+}
 
 const base = "https://www.googleapis.com/drive/v3/";
 const grants = new WeakMap<Env, { value: string; expires: number }>();
@@ -143,4 +162,25 @@ export async function thumbnail(env: Env, id: string) {
     redirect: "manual",
   });
   if (image.ok) return image;
+}
+
+export async function inspectType(env: Env, id: string) {
+  const response = await request(env, `files/${encodeURIComponent(id)}?alt=media`, {
+    headers: { Range: "bytes=0-63" },
+  });
+  requireThat(response.ok && response.body, "无法检查文件类型，请重试上传。", 503);
+  const reader = response.body.getReader();
+  const bytes = new Uint8Array(64);
+  let at = 0;
+  try {
+    while (at < 64) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes.set(value.subarray(0, 64 - at), at);
+      at += value.length;
+    }
+  } finally {
+    await reader.cancel();
+  }
+  return mediaType(bytes.subarray(0, at));
 }

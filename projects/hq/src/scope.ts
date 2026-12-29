@@ -1,6 +1,43 @@
-import { type Change, requireThat } from "./database.ts";
+import type { Env } from "../cloudflare.config.ts";
+import { ACTOR_SQL, type Change, requireThat, transact } from "./database.ts";
 import type { Member, Space } from "./records.ts";
 import { opaque } from "./secrets.ts";
+
+export async function actor(tx: Change, token: string): Promise<Member> {
+  const row = await tx.sql(ACTOR_SQL, token, tx.now).first<{ data: string }>();
+  const member: Member | undefined = row ? JSON.parse(row.data) : undefined;
+  requireThat(member?.active, "请重新登录。", 401);
+  return member;
+}
+
+// Parse-Don't-Validate transaction seams: validate session, role, Space access,
+// and archival state once before entering domain mutations.
+export function memberTx<T>(env: Env, token: string, plan: (tx: Change, me: Member) => Promise<T>) {
+  return transact(env, async (tx) => plan(tx, await actor(tx, token)));
+}
+
+export function adminTx<T>(env: Env, token: string, plan: (tx: Change, me: Member) => Promise<T>) {
+  return transact(env, async (tx) => {
+    const me = await actor(tx, token);
+    requireThat(me.orgAdmin);
+    return plan(tx, me);
+  });
+}
+
+export function spaceTx<T>(
+  env: Env,
+  token: string,
+  id: string,
+  options: { manage?: boolean; write?: boolean },
+  plan: (tx: Change, me: Member, space: Space) => Promise<T>,
+) {
+  return transact(env, async (tx) => {
+    const me = await actor(tx, token);
+    const space = await access(tx, me, id, !!options.manage);
+    if (options.write) writable(space);
+    return plan(tx, me, space);
+  });
+}
 
 export function newSpace(
   tx: Change,
@@ -70,10 +107,10 @@ export function scrubSpace(tx: Change, id: string) {
     tx.sql(
       `INSERT INTO records(kind,id,since,data)
     SELECT 'redacted',id,?,json_object('id',id,'state','REDACTED') FROM current
-    WHERE kind='handle' AND json_extract(data,'$.space')=?`,
+    WHERE kind='handle' AND space=?`,
       tx.revision + 1,
       id,
     ),
-    tx.sql("DELETE FROM records WHERE json_extract(data,'$.space')=?", id),
+    tx.sql("DELETE FROM records WHERE space=?", id),
   );
 }

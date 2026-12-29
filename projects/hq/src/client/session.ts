@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { Start } from "../index.ts";
-import { call } from "./api.ts";
+import { scopeDigest } from "../recognition.ts";
+import { acceptUnread, call, clearInitial, setScopeDigest } from "./api.ts";
 
 type Home = NonNullable<Start["home"]>;
 
@@ -102,6 +103,16 @@ function nextMode(
   return pending ?? (outdated ? "background" : undefined);
 }
 
+// Routes whose own mount query carries X-HQ-Scope for live revocation & unread verification.
+function selfVerifyingRoute(pathname: string, search: string, spaces: Home["spaces"]) {
+  if (pathname === "/members" || pathname === "/activity" || pathname === "/me/posts") return true;
+  const q = new URLSearchParams(search);
+  const spaceId =
+    pathname === "/" ? "commons" : pathname.startsWith("/s/") ? pathname.slice(3) : "";
+  if (!spaceId || !spaces.some((s) => s.id === spaceId)) return false;
+  return q.get("tab") !== "manage";
+}
+
 export function useSession(
   initial: Home,
   spaces: (s: Home["spaces"]) => void,
@@ -114,6 +125,7 @@ export function useSession(
     let previous = initial;
     let outdated = false;
     let pending: "background" | "navigate" | undefined;
+    setScopeDigest(scopeDigest(initial.me, initial.spaces));
     const changed = () => {
       outdated = true;
     };
@@ -122,7 +134,9 @@ export function useSession(
       if (!live || !current || handleRevocation(previous, current)) return undefined;
       // A committed local change can race an older reconnect response.
       if (outdated && mode !== "force") return undefined;
-      window.dispatchEvent(new Event(mode === "background" ? "hq-refresh" : "hq-attention"));
+      setScopeDigest(scopeDigest(current.me, current.spaces));
+      acceptUnread(current.unread, current.revision);
+      if (mode === "background") window.dispatchEvent(new Event("hq-refresh"));
       previous = current;
       spaces(current.spaces);
       identity(current.me);
@@ -151,7 +165,12 @@ export function useSession(
     }
     trigger.current = () => refresh("force");
     const onBackground = () => void refresh("background");
-    const onNavigate = () => void refresh("navigate");
+    const onNavigate = () => {
+      clearInitial();
+      if (selfVerifyingRoute(location.pathname, location.search, previous.spaces)) return;
+      void refresh("navigate");
+    };
+    const onScopeChanged = () => void refresh("navigate");
     function signedOut() {
       for (const space of previous.spaces) revoked.add(space.id);
       document.documentElement.hidden = true;
@@ -165,6 +184,7 @@ export function useSession(
     const timer = window.setInterval(onBackground, 20000);
     window.addEventListener("hq-space-change", changed);
     window.addEventListener("hq-navigate", onNavigate);
+    window.addEventListener("hq-scope-changed", onScopeChanged);
     window.addEventListener("focus", onBackground);
     window.addEventListener("online", onBackground);
     document.addEventListener("visibilitychange", onBackground);
@@ -175,6 +195,7 @@ export function useSession(
       window.clearInterval(timer);
       window.removeEventListener("hq-space-change", changed);
       window.removeEventListener("hq-navigate", onNavigate);
+      window.removeEventListener("hq-scope-changed", onScopeChanged);
       window.removeEventListener("focus", onBackground);
       window.removeEventListener("online", onBackground);
       document.removeEventListener("visibilitychange", onBackground);

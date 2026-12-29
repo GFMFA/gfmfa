@@ -1,6 +1,6 @@
 import type { Env } from "../cloudflare.config.ts";
 import { type Effect, erasesContent, prepare, resolveIntent } from "./ledger.ts";
-import type { Records } from "./records.ts";
+import type { Member, Records } from "./records.ts";
 import { opaque } from "./secrets.ts";
 
 export class Refusal extends Error {
@@ -21,9 +21,161 @@ export function requireThat(
   if (!condition) throw new Refusal(message, status);
 }
 
-type Kind = keyof Records;
-type Value = string | number | null;
+export type Kind = keyof Records;
+export type Value = string | number | null;
 type DB = Env["DB"];
+
+export interface GateRow {
+  epoch: number;
+  closed: number;
+  seq: number;
+}
+
+export const GATE_SQL =
+  "SELECT epoch,closed,(SELECT max(seq) FROM revisions) AS seq FROM gate WHERE id=1";
+
+export const ACTOR_SQL =
+  "SELECT m.data FROM current s JOIN current m ON m.kind='member' AND m.id=s.member_ref WHERE s.kind='session' AND s.id=? AND s.expires>? AND m.active=1";
+
+export function parseRow<T>(result: D1Result<{ data: string }>): T | undefined {
+  const raw = result.results[0]?.data;
+  return raw ? (JSON.parse(raw) as T) : undefined;
+}
+
+export function parseRows<T>(result: D1Result<{ data: string }>): T[] {
+  return result.results.map((row) => JSON.parse(row.data) as T);
+}
+
+export function checkGate(row: GateRow | undefined, offline = false): GateRow {
+  requireThat(row && !!row.closed === offline, "服务暂停，请稍后再试。", 503);
+  return row;
+}
+
+export function requireActor(result: D1Result<{ data: string }>): Member {
+  const member = parseRow<Member>(result);
+  requireThat(member?.active, "请重新登录。", 401);
+  return member;
+}
+
+export function actorStmt(db: DB, token: string, now: number) {
+  return db.prepare(ACTOR_SQL).bind(token, now);
+}
+
+// Single-RTT atomic snapshot read. SQLite executes D1 batch statements in one
+// transaction, guaranteeing consistent gate, authority, and data visibility
+// without pre/post version round-trips or read retries.
+export async function readBatch(
+  env: Env,
+  statements: (db: DB, now: number) => D1PreparedStatement[],
+  offline = false,
+) {
+  const now = Date.now();
+  const stmts = statements(env.DB, now);
+  const all = await env.DB.batch([env.DB.prepare(GATE_SQL), ...stmts]);
+  const state = checkGate(all[0].results[0] as GateRow | undefined, offline);
+  return {
+    epoch: state.epoch,
+    revision: state.seq,
+    now,
+    results: all.slice(1),
+  };
+}
+
+export class ReadSession {
+  db: DB;
+  now: number;
+  epoch = 0;
+  revision = 0;
+  waves = 0;
+  verified = false;
+  offline: boolean;
+
+  constructor(db: DB, now: number, offline: boolean) {
+    this.db = db;
+    this.now = now;
+    this.offline = offline;
+  }
+
+  sql(text: string, ...args: Value[]) {
+    return this.db.prepare(text).bind(...args);
+  }
+
+  actor(token: string) {
+    return actorStmt(this.db, token, this.now);
+  }
+
+  getStmt(kind: Kind, id: string) {
+    return this.sql("SELECT data FROM current WHERE kind=? AND id=?", kind, id);
+  }
+
+  listStmt(kind: Kind, where = "1", ...params: Value[]) {
+    return this.sql(`SELECT data FROM current WHERE kind=? AND ${where}`, kind, ...params);
+  }
+
+  // First wave prepends gate snapshot; subsequent final wave can pass verify=true
+  // to append the consistency check into the same D1 batch (saving a full RTT).
+  async batch(stmts: D1PreparedStatement[], options: { verify?: boolean } = {}) {
+    const first = this.waves === 0;
+    const verify = !first && !!options.verify;
+    const all: D1PreparedStatement[] = [];
+    if (first) all.push(this.db.prepare(GATE_SQL));
+    all.push(...stmts);
+    if (verify) all.push(this.db.prepare(GATE_SQL));
+    const res = await this.db.batch(all);
+    this.waves++;
+    let start = 0;
+    let end = res.length;
+    if (first) {
+      const state = checkGate(res[0].results[0] as GateRow | undefined, this.offline);
+      this.epoch = state.epoch;
+      this.revision = state.seq;
+      start = 1;
+    }
+    if (verify) {
+      const endState = checkGate(
+        res[res.length - 1].results[0] as GateRow | undefined,
+        this.offline,
+      );
+      end = res.length - 1;
+      if (endState.epoch !== this.epoch || endState.seq !== this.revision) {
+        throw new StaleRead();
+      }
+      this.verified = true;
+    } else if (!first) {
+      this.verified = false;
+    }
+    return res.slice(start, end);
+  }
+}
+
+class StaleRead extends Error {}
+
+// Multi-wave atomic read seam: 1 wave = 1 D1 RTT with zero post-check;
+// 2 waves = 2 D1 RTTs when the second wave passes { verify: true }.
+export async function readConsistent<T>(
+  env: Env,
+  run: (r: ReadSession) => Promise<T>,
+  offline = false,
+): Promise<T> {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const session = new ReadSession(env.DB, Date.now(), offline);
+    try {
+      const result = await run(session);
+      if (session.waves > 1 && !session.verified) {
+        const end = checkGate(
+          (await env.DB.prepare(GATE_SQL).first<GateRow>()) ?? undefined,
+          offline,
+        );
+        if (end.epoch !== session.epoch || end.seq !== session.revision) continue;
+      }
+      return result;
+    } catch (error) {
+      if (error instanceof StaleRead) continue;
+      throw error;
+    }
+  }
+  throw new Refusal("多人正在修改，请重试。", 409);
+}
 
 export class Change {
   db: DB;
@@ -41,6 +193,10 @@ export class Change {
     return this.db.prepare(text).bind(...args);
   }
 
+  async batch(stmts: D1PreparedStatement[]) {
+    return this.db.batch(stmts);
+  }
+
   async list<K extends Kind>(kind: K, where = "1", ...params: Value[]): Promise<Records[K][]> {
     const { results } = await this.sql(
       `SELECT data FROM current WHERE kind=? AND ${where}`,
@@ -51,7 +207,16 @@ export class Change {
   }
 
   async get<K extends Kind>(kind: K, id: string): Promise<Records[K] | undefined> {
-    return (await this.list(kind, "id=?", id))[0];
+    const row = await this.sql("SELECT data FROM current WHERE kind=? AND id=?", kind, id).first<{
+      data: string;
+    }>();
+    return row ? JSON.parse(row.data) : undefined;
+  }
+
+  async getMany<K extends Kind>(kind: K, ids: string[]): Promise<Records[K][]> {
+    if (!ids.length) return [];
+    const unique = [...new Set(ids)];
+    return this.list(kind, "id IN (SELECT value FROM json_each(?))", JSON.stringify(unique));
   }
 
   put<K extends Kind>(kind: K, row: Records[K]) {
@@ -102,11 +267,8 @@ export class Change {
 }
 
 async function latest(db: DB, offline: boolean) {
-  const state = await db
-    .prepare("SELECT epoch,closed,(SELECT max(seq) FROM revisions) AS seq FROM gate WHERE id=1")
-    .first<{ epoch: number; closed: number; seq: number }>();
-  requireThat(state && !!state.closed === offline, "服务暂停，请稍后再试。", 503);
-  return state;
+  const state = await db.prepare(GATE_SQL).first<GateRow>();
+  return checkGate(state ?? undefined, offline);
 }
 
 // A concurrent writer can invalidate a finished or in-flight export before
@@ -122,8 +284,8 @@ function invalidate(tx: Change) {
       tx.sql(
         `UPDATE snapshots SET state='retired' WHERE state='prior' OR (state!='retired'
     AND EXISTS (SELECT 1 FROM records r WHERE r.since<=snapshots.cutoff AND (r.until IS NULL OR r.until>snapshots.cutoff)
-      AND (r.id IN (SELECT value FROM json_each(?)) OR json_extract(r.data,'$.target') IN (SELECT value FROM json_each(?))
-        OR json_extract(r.data,'$.space')=?)))`,
+      AND (r.id IN (SELECT value FROM json_each(?)) OR r.target_ref IN (SELECT value FROM json_each(?))
+        OR r.space=?)))`,
         targets,
         targets,
         effect.kind === "dispose" ? effect.subject : null,

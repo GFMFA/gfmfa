@@ -139,7 +139,7 @@ async function writePart(env: Env, info: Manifest, group: Group, batch: Stored[]
 async function exportGroup(env: Env, info: Manifest, group: Group) {
   const cutoff = Number(info.cutoff);
   const filter = `kind IN (SELECT value FROM json_each(?)) AND since<=? AND (until IS NULL OR until>?)
-   AND NOT (kind='handle' AND json_extract(data,'$.kind')='draft')`;
+   AND NOT (kind='handle' AND sub_kind='draft')`;
   const kinds = JSON.stringify(groups[group]);
   let start = 0;
   while (true) {
@@ -199,9 +199,7 @@ export async function snapshot(env: Env, time = Date.now(), daily = false) {
       ),
     );
     const row = await tx
-      .sql(
-        "SELECT min(json_extract(data,'$.expires')) AS expiry FROM current WHERE kind IN ('trash','recycled')",
-      )
+      .sql("SELECT min(expires) AS expiry FROM current WHERE kind IN ('trash','recycled')")
       .first<{ expiry: number | null }>();
     const expiry = row?.expiry ?? null;
     if (expiry !== null && expiry <= time)
@@ -219,13 +217,13 @@ export async function snapshot(env: Env, time = Date.now(), daily = false) {
     tx.writes.push(
       tx.sql(
         `INSERT INTO pins(physical,snapshot)
-    SELECT DISTINCT json_extract(data,'$.physical'),? FROM current WHERE kind='handle' AND json_extract(data,'$.kind')!='draft'`,
+    SELECT DISTINCT physical,? FROM current WHERE kind='handle' AND sub_kind!='draft'`,
         id,
       ),
     );
     const totals = await tx
       .sql(`SELECT kind,count(*) AS n FROM current
-     WHERE NOT (kind='handle' AND json_extract(data,'$.kind')='draft') GROUP BY kind`)
+     WHERE NOT (kind='handle' AND sub_kind='draft') GROUP BY kind`)
       .all<{ kind: keyof Records; n: number }>();
     const counts: Record<Group, number> = { identity: 0, binary: 0, content: 0, audit: 0 };
     for (const { kind, n } of totals.results) {

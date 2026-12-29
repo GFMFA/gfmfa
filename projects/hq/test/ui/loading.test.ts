@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Page } from "playwright";
 import { publish } from "../../src/posts.ts";
+import { createSpace } from "../../src/spaces.ts";
 import { opening } from "../post-data.ts";
 import { bootstrap } from "../site.ts";
 import { capture, session, visit } from "./browser.ts";
@@ -39,13 +40,34 @@ test("an offline cold composer keeps its escape path and the last saved draft", 
   assert.equal(await editor.innerText(), "还缺片尾署名。");
 });
 
+// Cold document navigation hydrates the initial Space/Post from HTML without a CSR POST waterfall.
+test("a cold document hydrates the initial Post without redundant API POSTs", async (t) => {
+  const { page, env, messages } = await visit(t);
+  const owner = await bootstrap(env, messages);
+  const heading = await publish(env, owner, { ...opening("先看这段"), title: "首屏直出" });
+  await session(page, env.ORIGIN, owner);
+  const apis: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().includes("/api/")) apis.push(new URL(req.url()).pathname);
+  });
+  await page.goto(`${env.ORIGIN}/?post=${heading.post}`);
+  await page.getByRole("heading", { name: "首屏直出" }).waitFor();
+  assert.deepEqual(
+    apis.filter((p) => p === "/api/home" || p === "/api/unread" || p === "/api/readPost"),
+    [],
+  );
+});
+
 // #107. Delay only delivery of a genuine cold read, without fabricating its result.
 // https://playwright.dev/docs/clock
 test("a cold Post waits 180 ms for a skeleton and replaces it with the authorized reading", async (t) => {
   const { page, env, messages } = await visit(t);
   const owner = await bootstrap(env, messages);
-  const heading = await publish(env, owner, { ...opening("先看这段"), title: "照片安排" });
+  await publish(env, owner, { ...opening("先看这段"), title: "照片安排" });
   await session(page, env.ORIGIN, owner);
+  await page.goto(env.ORIGIN);
+  const link = page.getByRole("link", { name: /照片安排/ });
+  await link.waitFor();
   const now = Date.now();
   await page.clock.install({ time: now });
   await page.clock.pauseAt(now + 10000);
@@ -56,7 +78,7 @@ test("a cold Post waits 180 ms for a skeleton and replaces it with the authorize
     await deliver.promise;
     await route.continue();
   });
-  await page.goto(`${env.ORIGIN}/?post=${heading.post}`);
+  await link.click();
   // Keep time frozen while the request crosses the browser process boundary.
   await held.promise;
   const placeholder = page.getByRole("status", { name: "正在加载帖子" });
@@ -81,9 +103,13 @@ test("a cold Post waits 180 ms for a skeleton and replaces it with the authorize
 test("the slow list indicates a cold load and retains its rows on reordering", async (t) => {
   const { page, env, messages } = await visit(t);
   const orgAdmin = await bootstrap(env, messages);
-  const { post } = await publish(env, orgAdmin, opening("集合地点"));
-  await publish(env, orgAdmin, { ...opening("桥头见"), post });
+  const room = await createSpace(env, orgAdmin, { name: "外景组", private: true });
+  const { post } = await publish(env, orgAdmin, { ...opening("集合地点"), space: room.id });
+  await publish(env, orgAdmin, { ...opening("桥头见"), space: room.id, post });
   await session(page, env.ORIGIN, orgAdmin);
+  await page.goto(env.ORIGIN);
+  const spaceLink = page.getByRole("link", { name: "外景组" });
+  await spaceLink.waitFor();
   await page.clock.install();
   let unblock = Promise.withResolvers<void>();
   let started = Promise.withResolvers<void>();
@@ -94,8 +120,9 @@ test("the slow list indicates a cold load and retains its rows on reordering", a
   });
   const loader = page.getByRole("status", { name: "正在加载列表" });
   const row = page.getByRole("link", { name: /集合地点/ });
-  await page.goto(env.ORIGIN);
+  await spaceLink.click();
   try {
+    await started.promise;
     await loader.waitFor();
   } finally {
     unblock.resolve();
@@ -269,24 +296,29 @@ test("the Drive placeholder stays visible until the first listing arrives", asyn
   assert.equal(await pending.count(), 0);
 });
 
-// #107. Once startup is visible, the first read must not return to a blank page.
+// #107. Once startup is visible, a slow chunk or hydrated read must not return to a blank page.
 test("a slow startup hands off to the pending Post without a second blank interval", async (t) => {
   const { page, env, messages } = await visit(t);
   const author = await bootstrap(env, messages);
   const { post } = await publish(env, author, opening("渡口拍摄清单"));
   await session(page, env.ORIGIN, author);
+  const releaseReader = Promise.withResolvers<void>();
+  const readerRequested = Promise.withResolvers<void>();
+  await page.route("**/assets/Reader-*.js", async (route) => {
+    readerRequested.resolve();
+    await releaseReader.promise;
+    await route.continue();
+  });
   const releaseScripts = await hold(page, "scripts");
-  const releasePost = await hold(page, "readPost");
   try {
     await page.goto(`${env.ORIGIN}/?post=${post}`, { waitUntil: "commit" });
     await page.getByRole("status", { name: "正在打开页面" }).waitFor({ timeout: 1800 });
-    const reading = page.waitForRequest("**/api/readPost");
     releaseScripts();
-    await reading;
-    assert.equal(await page.getByRole("status", { name: "正在加载帖子" }).count(), 1);
+    await readerRequested.promise;
+    assert.equal(await page.getByRole("status", { name: "正在打开页面" }).count(), 1);
   } finally {
     releaseScripts();
-    releasePost();
+    releaseReader.resolve();
   }
   await page.getByRole("article").getByText("渡口拍摄清单").waitFor();
 });

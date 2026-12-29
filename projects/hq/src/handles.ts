@@ -30,7 +30,7 @@ export function redact(tx: Change, owners: string[]) {
     tx.sql(
       `INSERT INTO records(kind,id,since,data)
     SELECT 'redacted',id,?,json_object('id',id,'state','REDACTED') FROM current h WHERE kind='handle'
-    AND json_extract(data,'$.owner') IN (SELECT value FROM json_each(?))
+    AND owner IN (SELECT value FROM json_each(?))
     AND NOT EXISTS (SELECT 1 FROM current r WHERE r.kind='redacted' AND r.id=h.id)`,
       tx.revision + 1,
       targets,
@@ -60,13 +60,12 @@ export async function usage(tx: Change, space: string) {
     (await tx
       .sql(
         `SELECT coalesce(sum(json_extract(h.data,'$.bytes')),0) AS bytes FROM current h
-   LEFT JOIN current i ON i.kind='item' AND i.id=json_extract(h.data,'$.owner')
-   LEFT JOIN current r ON r.kind='recycled' AND r.id=json_extract(i.data,'$.removed')
-   WHERE h.kind='handle' AND json_extract(h.data,'$.kind') IN ('attachment','file') AND json_extract(h.data,'$.space')=?
-    AND (r.id IS NULL OR json_extract(r.data,'$.expires')>?)
+   LEFT JOIN current i ON i.kind='item' AND i.id=h.owner
+   LEFT JOIN current r ON r.kind='recycled' AND r.id=i.removed
+   WHERE h.kind='handle' AND h.sub_kind IN ('attachment','file') AND h.space=?
+    AND (r.id IS NULL OR r.expires>?)
     AND NOT EXISTS (SELECT 1 FROM current t WHERE t.kind='trash'
-     AND t.id IN (json_extract(h.data,'$.owner'),json_extract(h.data,'$.post'))
-     AND json_extract(t.data,'$.expires')<=?)`,
+     AND t.id IN (h.owner,h.post) AND t.expires<=?)`,
         space,
         tx.now,
         tx.now,

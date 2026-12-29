@@ -3,12 +3,13 @@ import type { Member } from "../records.ts";
 import { Resend } from "./Admission.tsx";
 import { call, useLoad, useTask } from "./api.ts";
 import { ErrorText, Loading } from "./Controls.tsx";
-import { glideHandlers } from "./motion.ts";
 import { PostLink } from "./PostList.tsx";
 import { ProfilePhoto } from "./Profiles.tsx";
 import { useLocation } from "./router.ts";
-import type { Summary } from "./scope.ts";
 import { deviceStorage, useReturnScroll } from "./session.ts";
+import type { Summary } from "./ui.tsx";
+import { glideHandlers } from "./ui.tsx";
+import "./identity.css";
 
 type Settings = { me: Member; update: React.Dispatch<React.SetStateAction<Member>> };
 

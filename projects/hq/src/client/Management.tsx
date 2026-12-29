@@ -3,14 +3,15 @@ import type { Calls } from "../http.ts";
 import { call, useLoad, useTask } from "./api.ts";
 import { Confirm, Dialog, ErrorText, Loading } from "./Controls.tsx";
 import Conversion from "./Conversion.tsx";
-import { fileSize } from "./file-size.ts";
 import { memberLabel, type Person, Picker } from "./Picker.tsx";
 import { Identity } from "./Profiles.tsx";
 import { useLocation } from "./router.ts";
-import type { Summary } from "./scope.ts";
 import { useReturnScroll } from "./session.ts";
 import Trash from "./Trash.tsx";
+import type { Summary } from "./ui.tsx";
+import { fileSize } from "./ui.tsx";
 import "./governance.css";
+import "./identity.css";
 
 type Overview = Calls["overview"]["output"];
 type Props = { space: Summary; me: string; update: (space: Summary) => void };

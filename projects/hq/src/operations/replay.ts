@@ -22,8 +22,8 @@ async function replayFolder(tx: Change, space: string, targets: string[]) {
   const ids = JSON.stringify(targets);
   const spared = await tx.list(
     "item",
-    `(json_extract(data,'$.parent') IN (SELECT value FROM json_each(?))
-    OR json_extract(data,'$.removed') IN (SELECT value FROM json_each(?)))
+    `(parent IN (SELECT value FROM json_each(?))
+    OR removed IN (SELECT value FROM json_each(?)))
   AND id NOT IN (SELECT value FROM json_each(?))`,
     ids,
     ids,
@@ -31,11 +31,7 @@ async function replayFolder(tx: Change, space: string, targets: string[]) {
   );
   scrubItems(tx, targets);
   if (!spared.length) return;
-  const root = await tx.list(
-    "item",
-    "json_extract(data,'$.space')=? AND json_extract(data,'$.parent') IS NULL",
-    space,
-  );
+  const root = await tx.list("item", "space=? AND parent IS NULL", space);
   const names = new Set(root.map((item) => item.name));
   for (const item of spared) {
     if (item.space !== space)
@@ -87,7 +83,7 @@ async function replayPrivate(
   if (!space) return;
   const known = await tx.list(
     "member",
-    "json_extract(data,'$.active') AND id IN (SELECT value FROM json_each(?))",
+    "active=1 AND id IN (SELECT value FROM json_each(?))",
     JSON.stringify(effect.members),
   );
   if (

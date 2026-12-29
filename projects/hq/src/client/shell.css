@@ -571,9 +571,6 @@ legend {
   height: 22px;
   font-size: 12px;
 }
-.insert-drive {
-  align-self: start;
-}
 .picker .compact {
   width: auto;
 }

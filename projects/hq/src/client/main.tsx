@@ -1,9 +1,10 @@
+import "./theme.css";
 import { createRoot } from "react-dom/client";
 import type { Start } from "../index.ts";
-import { Admission } from "./Admission.tsx";
+import { seedInitial } from "./api.ts";
 import { installRouter } from "./router.ts";
+import Shell from "./Shell.tsx";
 import { cleanDrafts, deviceStorage } from "./session.ts";
-import "./theme.css";
 
 document.documentElement.dataset.theme =
   deviceStorage(() => localStorage.getItem("theme")) ?? "light dark";
@@ -15,23 +16,24 @@ window.addEventListener("pagehide", () => {
 });
 installRouter();
 const root = document.getElementById("root");
-const meta = document.querySelector<HTMLMetaElement>('meta[name="hq"]');
-if (!root || !meta) throw new Error("Missing HQ configuration");
-const start: Start = JSON.parse(decodeURIComponent(meta.content));
-meta.remove();
+const seed = document.getElementById("hq-start");
+if (!root || !seed?.textContent) throw new Error("Missing HQ configuration");
+const start: Start = JSON.parse(seed.textContent);
+seed.remove();
 cleanDrafts(start.home);
+seedInitial(start.initial, start.home?.revision ?? 0);
 const app = createRoot(root);
 async function render(start: Start) {
   if (start.home) {
     const post = new URLSearchParams(location.search).get("post");
-    const [{ default: Shell }, reading] = await Promise.all([
-      import("./Shell.tsx"),
-      post ? import("./Reader.tsx") : undefined,
-    ]);
+    const reading = post ? await import("./Reader.tsx") : undefined;
     app.render(
       <Shell name={start.name} mark={start.mark} home={start.home} reading={reading?.default} />,
     );
-  } else app.render(<Admission start={start} />);
+  } else {
+    const { Admission } = await import("./Admission.tsx");
+    app.render(<Admission start={start} />);
+  }
 }
 void render(start);
 

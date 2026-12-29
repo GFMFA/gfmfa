@@ -1,11 +1,12 @@
 import type { Env } from "../cloudflare.config.ts";
-import { actor, deliver, pinFor } from "./admission.ts";
-import { type Change, requireThat, transact } from "./database.ts";
+import { deliver, pinFor } from "./admission.ts";
+import { type Change, requireThat } from "./database.ts";
 import type { Records } from "./records.ts";
+import { adminTx, memberTx } from "./scope.ts";
 import { opaque, same } from "./secrets.ts";
 
 async function available(tx: Change, email: string) {
-  const existing = await tx.list("member", "json_extract(data,'$.email')=?", email);
+  const existing = await tx.list("member", "email=?", email);
   requireThat(!existing.length, "此邮箱不可用，请换一个邮箱。", 409);
 }
 
@@ -30,8 +31,7 @@ function challenge(
 }
 
 export async function startChange(env: Env, token: string, { email }: { email: string }) {
-  const jobs = await transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  const jobs = await memberTx(env, token, async (tx, me) => {
     await available(tx, email);
     const old = challenge(tx, me.id, me.email, "原邮箱");
     const next = challenge(tx, me.id, email, "新邮箱");
@@ -51,9 +51,7 @@ function cancel(tx: Change, id: string, email: string, next: string) {
   tx.forget("challenge", `新邮箱:${id}`);
   for (const address of [email, next]) {
     tx.forget("challenge", address);
-    tx.writes.push(
-      tx.sql("DELETE FROM records WHERE kind='proof' AND json_extract(data,'$.email')=?", address),
-    );
+    tx.writes.push(tx.sql("DELETE FROM records WHERE kind='proof' AND email=?", address));
   }
 }
 
@@ -62,8 +60,7 @@ export async function changeEmail(
   token: string,
   { oldCode, newCode }: { oldCode: string; newCode: string },
 ) {
-  const success = await transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  const success = await memberTx(env, token, async (tx, me) => {
     const old = await tx.get("challenge", `原邮箱:${me.id}`);
     const next = await tx.get("challenge", `新邮箱:${me.id}`);
     if (
@@ -95,10 +92,9 @@ export async function startRecovery(
   token: string,
   { id, email, confirmed }: { id: string; email: string; confirmed: boolean },
 ) {
-  const job = await transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  const job = await adminTx(env, token, async (tx, me) => {
     const member = await tx.get("member", id);
-    requireThat(me.orgAdmin && confirmed && member && !member.active);
+    requireThat(confirmed && member && !member.active);
     await available(tx, email);
     const item = challenge(tx, id, email, "重新启用");
     const previous = await tx.get("challenge", item.id);
@@ -114,10 +110,9 @@ export async function finishRecovery(
   token: string,
   { id, code }: { id: string; code: string },
 ) {
-  const success = await transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  const success = await adminTx(env, token, async (tx, me) => {
     const member = await tx.get("member", id);
-    requireThat(me.orgAdmin && member && !member.active);
+    requireThat(member && !member.active);
     const item = await tx.get("challenge", `重新启用:${id}`);
     if (!item?.target || item.issuer !== me.id || item.expires <= tx.now || !item.attempts)
       return false;

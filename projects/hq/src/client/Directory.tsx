@@ -4,6 +4,7 @@ import { useLoad } from "./api.ts";
 import { ErrorText, Loading } from "./Controls.tsx";
 import { Identity } from "./Profiles.tsx";
 import { useReturnScroll } from "./session.ts";
+import "./identity.css";
 
 export default function Directory({ orgAdmin }: { orgAdmin: boolean }) {
   const list = useLoad("directory", {});

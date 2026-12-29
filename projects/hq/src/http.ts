@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Env } from "../cloudflare.config.ts";
-import { acknowledge, activity, unread } from "./activity.ts";
+import { acknowledge, activity, unread, unreadWithRevision } from "./activity.ts";
 import { home, join, requestCode, verifyCode } from "./admission.ts";
 import { copy, copyPlan } from "./copy.ts";
 import { Refusal, requireThat } from "./database.ts";
@@ -8,7 +8,6 @@ import { directory, editProfile, roster } from "./directory.ts";
 import { drive, folder, links, organize } from "./drive.ts";
 import { changeEmail, finishRecovery, startChange, startRecovery } from "./email.ts";
 import { invitations, invite, revoke } from "./invitations.ts";
-import { mark } from "./mark.ts";
 import { mediaCode } from "./media.ts";
 import {
   correctName,
@@ -31,6 +30,7 @@ import {
   readPost,
   revise,
 } from "./posts.ts";
+import { mark, scopeDigest } from "./recognition.ts";
 import {
   archive,
   createSpace,
@@ -295,6 +295,61 @@ async function json(request: Request) {
   }
 }
 
+const NAV_READS = new Set(["posts", "readPost", "drive", "directory", "activity", "myPosts"]);
+const ATTENTION_WRITES = new Set(["acknowledge", "follow", "trash", "erase", "archive", "leave"]);
+
+async function attachScopeHeaders(
+  env: Env,
+  token: string,
+  name: string,
+  clientScope: string | null,
+  result: unknown,
+  scope: Awaited<ReturnType<typeof home>> | undefined,
+  headers: Headers,
+) {
+  let latest = scope;
+  const resultThrough =
+    result &&
+    typeof result === "object" &&
+    "through" in result &&
+    typeof result.through === "number"
+      ? result.through
+      : 0;
+  if (latest && resultThrough > latest.revision) {
+    latest = (await home(env, token).catch(() => undefined)) ?? latest;
+  }
+  if (latest) {
+    headers.set("X-HQ-Unread", String(latest.unread));
+    headers.set("X-HQ-Rev", String(latest.revision));
+    headers.set(
+      "X-HQ-Scope",
+      scopeDigest(latest.me, latest.spaces) === clientScope ? "match" : "changed",
+    );
+    return;
+  }
+  if (token && ATTENTION_WRITES.has(name)) {
+    const state = await unreadWithRevision(env, token).catch(() => undefined);
+    if (state !== undefined) {
+      headers.set("X-HQ-Unread", String(state.count));
+      headers.set("X-HQ-Rev", String(state.revision));
+    }
+  }
+}
+
+function finalizeResponse(name: string, result: unknown, headers: Headers) {
+  if (result && typeof result === "object" && "credential" in result && result.credential) {
+    headers.append(
+      "Set-Cookie",
+      `__Host-hq=${result.credential}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=2592000`,
+    );
+    return Response.json({ signedIn: true }, { headers });
+  }
+  if (name === "signOut") {
+    headers.set("Set-Cookie", "__Host-hq=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0");
+  }
+  return Response.json(result ?? {}, { headers });
+}
+
 export async function endpoint(
   request: Request,
   env: Env,
@@ -306,6 +361,7 @@ export async function endpoint(
     "Cache-Control": "private, no-store",
     "X-Content-Type-Options": "nosniff",
   });
+  const clientScope = request.headers.get("x-hq-scope");
   try {
     requireThat(
       request.method === (uploadId ? "PUT" : "POST") &&
@@ -322,21 +378,20 @@ export async function endpoint(
     const op = actions[name as keyof Calls];
     const input = op.schema.safeParse(await json(request));
     requireThat(input.success, "请检查填写的内容后重试。", 400);
-    const result = await op.run(env, token, input.data as never);
-    if (result && typeof result === "object" && "credential" in result && result.credential) {
-      headers.append(
-        "Set-Cookie",
-        "__Host-hq=" +
-          result.credential +
-          "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=2592000",
-      );
-      return Response.json({ signedIn: true }, { headers });
-    }
-    if (name === "signOut")
-      headers.set("Set-Cookie", "__Host-hq=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0");
-    return Response.json(result ?? {}, { headers });
+    // Run live scope & unread verification concurrently with navigation reads
+    // so SPA transitions stay revocation-safe in a single HTTP POST.
+    const checkScope = !!clientScope && !!token && NAV_READS.has(name);
+    const [result, scope] = await Promise.all([
+      op.run(env, token, input.data as never),
+      checkScope ? home(env, token).catch(() => undefined) : undefined,
+    ]);
+    await attachScopeHeaders(env, token, name, clientScope, result, scope, headers);
+    return finalizeResponse(name, result, headers);
   } catch (error) {
     const expected = error instanceof Refusal;
+    if (expected && clientScope && (error.status === 403 || error.status === 404)) {
+      headers.set("X-HQ-Scope", "changed");
+    }
     if (!expected)
       console.error(
         JSON.stringify({

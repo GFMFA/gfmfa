@@ -2,8 +2,8 @@ import { useRef, useState } from "react";
 import type { Member } from "../records.ts";
 import { useLoad, useTask } from "./api.ts";
 import { Dialog, ErrorText } from "./Controls.tsx";
+import { useMedia, useVisible } from "./media.tsx";
 import { hash, send } from "./upload.ts";
-import { useMedia, useVisible } from "./Viewer.tsx";
 
 function Photo({ id, name }: { id: string; name: string }) {
   const { origin } = useMedia();

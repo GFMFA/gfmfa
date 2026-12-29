@@ -14,12 +14,12 @@ export default defineConfig({
               groups: [
                 {
                   name: "runtime",
-                  test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]|preload-helper|[\\/](api|session)\.ts$/,
+                  test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]|preload-helper|[\\/](api|session|recognition)\.ts$|[\\/](ui|media)\.tsx$/,
                   priority: 10,
                 },
                 {
                   name: "shared",
-                  test: /[\\/]src[\\/](client[\\/]|projections|recognition)/,
+                  test: /[\\/]src[\\/](client[\\/].*\.tsx?$|projections\.ts$)/,
                   minShareCount: 2,
                 },
               ],

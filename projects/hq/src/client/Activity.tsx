@@ -1,19 +1,19 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { call, useLoad, useTask } from "./api.ts";
 import { ErrorText, Loading } from "./Controls.tsx";
-import { glideHandlers } from "./motion.ts";
 import { Avatar, historicalName } from "./Profiles.tsx";
-import { type Summary, spacePath } from "./scope.ts";
 import { useReturnScroll } from "./session.ts";
-import { stamp } from "./stamp.ts";
+import { glideHandlers, type Summary, spacePath, stamp } from "./ui.tsx";
 
 function MarkRead({
   post,
   through,
+  onDone,
   reload,
 }: {
   post: string;
   through: number;
+  onDone: (post: string, through: number) => void;
   reload: () => void;
 }) {
   const task = useTask();
@@ -22,6 +22,7 @@ function MarkRead({
     attempted.current = revision;
     task.run(async () => {
       await call("acknowledge", { post, through: revision });
+      onDone(post, revision);
       reload();
     });
   }
@@ -37,13 +38,26 @@ function MarkRead({
 
 export default function Activity({ spaces }: { spaces: Summary[] }) {
   const { data, error, reload } = useLoad("activity", {});
+  const [cleared, setCleared] = useState<{
+    source: typeof data;
+    posts: Record<string, number>;
+  }>({ source: undefined, posts: {} });
   const glide = glideHandlers("a.row-hit");
   useReturnScroll(!!data);
   if (!data)
     return error ? <ErrorText message={error} retry={reload} /> : <Loading layout="activity" />;
-  const direct = new Set(data.direct.map((row) => row.entry));
-  const asked = new Set(data.direct.map((row) => row.post));
-  const ambient = data.ambient.filter((row) => !direct.has(row.entry));
+  const activeCleared = cleared.source === data ? cleared.posts : {};
+  const onDone = (post: string, revision: number) =>
+    setCleared((prev) => {
+      const base = prev.source === data ? prev.posts : {};
+      return { source: data, posts: { ...base, [post]: Math.max(base[post] ?? 0, revision) } };
+    });
+  const pending = (row: { post: string }) => (activeCleared[row.post] ?? 0) < data.through;
+  const directRows = data.direct.filter(pending);
+  const ambientRows = data.ambient.filter(pending);
+  const direct = new Set(directRows.map((row) => row.entry));
+  const asked = new Set(directRows.map((row) => row.post));
+  const ambient = ambientRows.filter((row) => !direct.has(row.entry));
   const others = Map.groupBy(
     ambient.filter((row) => asked.has(row.post)),
     (row) => row.post,
@@ -109,7 +123,7 @@ export default function Activity({ spaces }: { spaces: Summary[] }) {
                       </span>
                     </small>
                   </a>
-                  <MarkRead post={post} through={data.through} reload={reload} />
+                  <MarkRead post={post} through={data.through} onDone={onDone} reload={reload} />
                 </div>
                 {signals(items)}
                 {related.some((row) => row.seq > 1) && <small>本帖的其他未读回复</small>}
@@ -124,12 +138,12 @@ export default function Activity({ spaces }: { spaces: Summary[] }) {
     <section className="stack feed">
       <h2>动态</h2>
       <ErrorText message={error} retry={reload} />
-      {group("@ 我和回复", data.direct)}
+      {group("@ 我和回复", directRows)}
       {group(
         "空间未读",
         ambient.filter((row) => !asked.has(row.post)),
       )}
-      {!data.direct.length && !data.ambient.length && (
+      {!directRows.length && !ambientRows.length && (
         <div>
           <span>没有未读内容。</span> <a href="/">回到广场</a>
         </div>

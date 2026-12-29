@@ -1,13 +1,25 @@
 import type { Env } from "../cloudflare.config.ts";
-import { actor } from "./admission.ts";
-import { type Change, requireThat, transact } from "./database.ts";
+import {
+  actorStmt,
+  type Change,
+  parseRow,
+  readBatch,
+  requireActor,
+  requireThat,
+  transact,
+} from "./database.ts";
 import { usage } from "./handles.ts";
+import type { Space } from "./records.ts";
 import {
   access,
+  actor,
+  adminTx,
   canRead,
+  memberTx,
   newSpace,
   orphan,
   scrubSpace,
+  spaceTx,
   steward,
   summary,
   writable,
@@ -19,7 +31,7 @@ async function available(tx: Change, name: string, restricted: boolean, except =
   if (restricted) return;
   const taken = await tx.list(
     "space",
-    "id!=? AND json_extract(data,'$.archived') IS NULL AND NOT json_extract(data,'$.private') AND json_extract(data,'$.name')=?",
+    "id!=? AND json_extract(data,'$.archived') IS NULL AND NOT json_extract(data,'$.private') AND item_name=?",
     except,
     name,
   );
@@ -31,8 +43,7 @@ export async function createSpace(
   token: string,
   input: { name: string; description?: string; private?: boolean },
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  return memberTx(env, token, async (tx, me) => {
     const name = input.name.trim();
     await available(tx, name, !!input.private);
     const space = newSpace(tx, name, me.id, input.private, input.description?.trim());
@@ -44,19 +55,33 @@ export async function createSpace(
 }
 
 export async function overview(env: Env, token: string, { id }: { id: string }) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    const space = await tx.get("space", id);
-    requireThat(space && canRead(space, me));
-    return {
-      ...summary(space, me),
-      bytes: steward(space, me) ? await usage(tx, id) : undefined,
-      description: space.description,
-      version: space.version,
-      managers: space.managers,
-      members: Object.keys(space.joined),
-    };
-  });
+  const { results } = await readBatch(env, (db, now) => [
+    actorStmt(db, token, now),
+    db.prepare("SELECT data FROM current WHERE kind='space' AND id=?").bind(id),
+    db
+      .prepare(
+        `SELECT coalesce(sum(json_extract(h.data,'$.bytes')),0) AS bytes FROM current h
+         LEFT JOIN current i ON i.kind='item' AND i.id=h.owner
+         LEFT JOIN current r ON r.kind='recycled' AND r.id=i.removed
+         WHERE h.kind='handle' AND h.sub_kind IN ('attachment','file') AND h.space=?
+           AND (r.id IS NULL OR r.expires>?)
+           AND NOT EXISTS (SELECT 1 FROM current t WHERE t.kind='trash'
+            AND t.id IN (h.owner,h.post) AND t.expires<=?)`,
+      )
+      .bind(id, now, now),
+  ]);
+  const me = requireActor(results[0] as D1Result<{ data: string }>);
+  const space = parseRow<Space>(results[1] as D1Result<{ data: string }>);
+  requireThat(space && canRead(space, me));
+  const bytes = (results[2].results[0] as { bytes: number } | undefined)?.bytes ?? 0;
+  return {
+    ...summary(space, me),
+    bytes: steward(space, me) ? bytes : undefined,
+    description: space.description,
+    version: space.version,
+    managers: space.managers,
+    members: Object.keys(space.joined),
+  };
 }
 
 export async function follow(
@@ -64,10 +89,7 @@ export async function follow(
   token: string,
   { id, following }: { id: string; following: boolean },
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    const space = await access(tx, me, id);
-    writable(space);
+  return spaceTx(env, token, id, { write: true }, async (tx, me, space) => {
     requireThat(!space.private && !space.commons);
     if (following === !!space.follows[me.id]) return;
     if (following) space.follows[me.id] = tx.revision + 1;
@@ -81,9 +103,7 @@ export async function archive(
   token: string,
   input: { id: string; archive: boolean; name?: string },
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    const space = await access(tx, me, input.id, true);
+  return spaceTx(env, token, input.id, { manage: true }, async (tx, me, space) => {
     requireThat(!space.commons);
     if (input.archive === !!space.archived) return;
     if (!input.archive) {
@@ -104,10 +124,7 @@ export async function editSpace(
   token: string,
   input: { id: string; name: string; description?: string; version: number },
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    const space = await access(tx, me, input.id, true);
-    writable(space);
+  return spaceTx(env, token, input.id, { manage: true, write: true }, async (tx, me, space) => {
     requireThat(input.version === space.version, "空间资料已更新，请先复制改动，再刷新页面。", 409);
     const name = input.name.trim();
     if (space.commons) requireThat(name === space.name);
@@ -127,9 +144,7 @@ export async function membership(
   token: string,
   { id, member, add }: { id: string; member: string; add: boolean },
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    const space = await access(tx, me, id, true);
+  return spaceTx(env, token, id, { manage: true }, async (tx, me, space) => {
     requireThat(space.private && (await tx.get("member", member))?.active);
     if (!!space.joined[member] === add) return;
     if (add) {
@@ -160,9 +175,7 @@ export async function leave(
   token: string,
   { id, confirm }: { id: string; confirm?: boolean },
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    const space = await access(tx, me, id);
+  return spaceTx(env, token, id, {}, async (tx, me, space) => {
     requireThat(space.private);
     delete space.joined[me.id];
     if (space.managers.includes(me.id)) tx.audit(me.id, "step-down", me.id, id);
@@ -182,9 +195,7 @@ export async function manager(
   token: string,
   { id, member, appoint }: { id: string; member: string; appoint: boolean },
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    const space = await access(tx, me, id, true);
+  return spaceTx(env, token, id, { manage: true }, async (tx, me, space) => {
     const target = await tx.get("member", member);
     requireThat(target && canRead(space, target));
     if (appoint === space.managers.includes(member)) return;
@@ -199,8 +210,7 @@ export async function manager(
 }
 
 export async function orphans(env: Env, token: string) {
-  return transact(env, async (tx) => {
-    requireThat((await actor(tx, token)).orgAdmin);
+  return adminTx(env, token, async (tx) => {
     const spaces = await tx.list("space", "json_extract(data,'$.orphaned') IS NOT NULL");
     return Promise.all(
       spaces.map(async (space) => ({
@@ -218,8 +228,7 @@ export async function dispose(
   token: string,
   { id, blind, confirm }: { id: string; blind: boolean; confirm: boolean },
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  return memberTx(env, token, async (tx, me) => {
     const space = await tx.get("space", id);
     requireThat(confirm && space?.archived && !space.commons);
     requireThat(blind ? me.orgAdmin && space.orphaned : steward(space, me));
@@ -234,17 +243,17 @@ async function candidates(tx: Change, token: string, id: string) {
   const space = await access(tx, me, id, true);
   requireThat(!space.private && !space.commons);
   writable(space);
-  const active = (await tx.list("member", "json_extract(data,'$.active')")).map((m) => m.id);
+  const active = (await tx.list("member", "active=1")).map((m) => m.id);
   const { results } = await tx
     .sql(
-      `SELECT DISTINCT json_extract(e.data,'$.author') AS author FROM current e
-   WHERE e.kind='entry' AND json_extract(e.data,'$.space')=?
+      `SELECT DISTINCT e.author AS author FROM current e
+   WHERE e.kind='entry' AND e.space=?
      AND NOT EXISTS (SELECT 1 FROM current t WHERE t.kind='trash' AND
-       t.id IN (e.id,json_extract(e.data,'$.post')) AND json_extract(t.data,'$.expires')<=?)
+       t.id IN (e.id,e.post) AND t.expires<=?)
    UNION SELECT json_extract(i.data,'$.creator') AS author FROM current i
-     LEFT JOIN current r ON r.kind='recycled' AND r.id=json_extract(i.data,'$.removed')
-     WHERE i.kind='item' AND json_extract(i.data,'$.space')=?
-     AND (r.id IS NULL OR json_extract(r.data,'$.expires')>?)`,
+     LEFT JOIN current r ON r.kind='recycled' AND r.id=i.removed
+     WHERE i.kind='item' AND i.space=?
+     AND (r.id IS NULL OR r.expires>?)`,
       id,
       tx.now,
       id,

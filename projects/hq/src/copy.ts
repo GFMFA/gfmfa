@@ -1,12 +1,11 @@
 import type { Env } from "../cloudflare.config.ts";
-import { actor } from "./admission.ts";
-import { type Change, requireThat, transact } from "./database.ts";
+import { type Change, requireThat } from "./database.ts";
 import type { Path } from "./drive.ts";
 import { ancestors, uniqueName } from "./drive.ts";
 import { resolveHandle } from "./handles.ts";
 import { checksum } from "./ledger.ts";
 import type { Member } from "./records.ts";
-import { access, writable } from "./scope.ts";
+import { access, memberTx, writable } from "./scope.ts";
 import { digest, opaque, same } from "./secrets.ts";
 
 interface Selection extends Path {
@@ -30,7 +29,7 @@ async function proposal(tx: Change, key: string, me: Member, input: Selection) {
     ? Object.keys(to.joined)
     : (
         await tx
-          .sql("SELECT id FROM current WHERE kind='member' AND json_extract(data,'$.active')")
+          .sql("SELECT id FROM current WHERE kind='member' AND active=1")
           .all<{ id: string }>()
       ).results.map((row) => row.id);
   const audience = await digest(
@@ -57,15 +56,11 @@ async function proposal(tx: Change, key: string, me: Member, input: Selection) {
 }
 
 export async function copyPlan(env: Env, token: string, input: Selection) {
-  return transact(
-    env,
-    async (tx) => (await proposal(tx, env.KEY, await actor(tx, token), input)).preview,
-  );
+  return memberTx(env, token, async (tx, me) => (await proposal(tx, env.KEY, me, input)).preview);
 }
 
 export async function copy(env: Env, token: string, input: Choice) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  return memberTx(env, token, async (tx, me) => {
     const key = await checksum(JSON.stringify([me.id, input.operation]));
     const { space, parent } = input;
     const { original, preview } = await proposal(tx, env.KEY, me, input);

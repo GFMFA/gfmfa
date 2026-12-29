@@ -16,10 +16,10 @@ import {
   readEditor,
   splitAtCaret,
 } from "./editor.ts";
+import { driveHref } from "./media.tsx";
 import { pointer, type ResolvedLinks, type useDriveLinks } from "./References.tsx";
-import type { Summary } from "./scope.ts";
 import { canSave, deviceStorage, forgetPost } from "./session.ts";
-import { driveHref } from "./Viewer.tsx";
+import type { Summary } from "./ui.tsx";
 
 export interface Destination {
   space: Summary;

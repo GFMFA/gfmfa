@@ -1,22 +1,22 @@
 import type { Env } from "../cloudflare.config.ts";
-import { actor } from "./admission.ts";
-import { requireThat, transact } from "./database.ts";
+import { actorStmt, parseRows, readBatch, requireActor, requireThat } from "./database.ts";
 import { matches } from "./recognition.ts";
 import type { Member } from "./records.ts";
+import { memberTx } from "./scope.ts";
 
 export async function people(members: Member[]) {
-  const { pinyin } = await import("pinyin-pro");
-  return members.map(({ id, realName, displayName, orgAdmin, bio, contacts, avatar }) => {
-    const keys = [realName, displayName].flatMap((name) => {
-      const syllables = pinyin(name, {
-        type: "array",
-        toneType: "none",
-        surname: name === realName ? "head" : "off",
-      });
-      return [name, syllables.join(""), syllables.map((s) => s[0]).join("")];
-    });
-    return { id, realName, displayName, orgAdmin, bio, contacts, avatar, keys };
-  });
+  const needsPinyin = members.some((m) => !m.keys?.length);
+  const nameKeys = needsPinyin ? (await import("./pinyin.ts")).nameKeys : undefined;
+  return members.map(({ id, realName, displayName, orgAdmin, bio, contacts, avatar, keys }) => ({
+    id,
+    realName,
+    displayName,
+    orgAdmin,
+    bio,
+    contacts,
+    avatar,
+    keys: keys?.length ? keys : (nameKeys?.(realName, displayName) ?? []),
+  }));
 }
 
 export async function directory(
@@ -24,34 +24,39 @@ export async function directory(
   token: string,
   { member, query = "" }: { member?: string; query?: string } = {},
 ) {
-  const members = await transact(env, async (tx) => {
-    await actor(tx, token);
-    if (member) {
-      const person = await tx.get("member", member);
-      return person?.active ? [person] : [];
-    }
-    return tx.list("member", "json_extract(data,'$.active')");
-  });
-  return (await people(members)).filter((member) => matches(member, query));
+  const { results } = await readBatch(env, (db, now) => [
+    actorStmt(db, token, now),
+    member
+      ? db
+          .prepare("SELECT data FROM current WHERE kind='member' AND id=? AND active=1")
+          .bind(member)
+      : db.prepare("SELECT data FROM current WHERE kind='member' AND active=1"),
+  ]);
+  requireActor(results[0] as D1Result<{ data: string }>);
+  const members = parseRows<Member>(results[1] as D1Result<{ data: string }>);
+  return (await people(members)).filter((m) => matches(m, query));
 }
+
 export async function editProfile(
   env: Env,
   token: string,
   input: Pick<Member, "displayName" | "bio" | "contacts" | "profileVersion">,
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  return memberTx(env, token, async (tx, me) => {
     requireThat(
       me.profileVersion === input.profileVersion,
       "个人资料已更新，请先复制改动，再刷新页面。",
       409,
     );
+    const displayName = input.displayName.trim();
+    const { nameKeys } = await import("./pinyin.ts");
     const profile = {
       ...me,
       profileVersion: me.profileVersion + 1,
-      displayName: input.displayName.trim(),
+      displayName,
       bio: input.bio.trim(),
       contacts: input.contacts.trim(),
+      keys: nameKeys(me.realName, displayName),
     };
     tx.put("member", profile);
     return profile;
@@ -59,15 +64,17 @@ export async function editProfile(
 }
 
 export async function roster(env: Env, token: string) {
-  return transact(env, async (tx) => {
-    requireThat((await actor(tx, token)).orgAdmin);
-    const members = await tx.list("member");
-    return members.map(({ id, displayName, realName, orgAdmin, active }) => ({
-      id,
-      displayName,
-      realName,
-      orgAdmin,
-      active,
-    }));
-  });
+  const { results } = await readBatch(env, (db, now) => [
+    actorStmt(db, token, now),
+    db.prepare("SELECT data FROM current WHERE kind='member'"),
+  ]);
+  requireThat(requireActor(results[0] as D1Result<{ data: string }>).orgAdmin);
+  const members = parseRows<Member>(results[1] as D1Result<{ data: string }>);
+  return members.map(({ id, displayName, realName, orgAdmin, active }) => ({
+    id,
+    displayName,
+    realName,
+    orgAdmin,
+    active,
+  }));
 }

@@ -114,10 +114,7 @@ async function verifyIdentity(env: Env) {
     env,
     async (tx) => {
       const commons = await tx.get("space", "commons");
-      const orgAdmins = await tx.list(
-        "member",
-        "json_extract(data,'$.orgAdmin') AND json_extract(data,'$.active')",
-      );
+      const orgAdmins = await tx.list("member", "json_extract(data,'$.orgAdmin') AND active=1");
       if (!commons?.commons || !orgAdmins.length)
         throw new OperatorError(
           "Missing bootstrap seal or active Org Admin. Recover the original evidence.",
@@ -273,7 +270,7 @@ export async function restoreBookmark(env: Env, proof: string) {
       )
       .bind(epoch, JSON.stringify(boundary.head), restoreUntil),
     db.prepare(
-      "DELETE FROM records WHERE kind IN ('session','invitation','challenge','proof','media','grant','transfer') OR (kind='handle' AND json_extract(data,'$.kind')='draft')",
+      "DELETE FROM records WHERE kind IN ('session','invitation','challenge','proof','media','grant','transfer') OR (kind='handle' AND sub_kind='draft')",
     ),
     db.prepare("UPDATE snapshots SET state='prior' WHERE state='ready'"),
     db.prepare("UPDATE snapshots SET state='retired' WHERE state='building'"),

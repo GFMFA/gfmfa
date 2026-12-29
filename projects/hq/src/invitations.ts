@@ -1,6 +1,15 @@
 import type { Env } from "../cloudflare.config.ts";
-import { actor, invitationState, retryTime } from "./admission.ts";
-import { requireThat, transact } from "./database.ts";
+import { invitationState, retryTime } from "./admission.ts";
+import {
+  actorStmt,
+  parseRows,
+  readBatch,
+  requireActor,
+  requireThat,
+  transact,
+} from "./database.ts";
+import type { Invitation } from "./records.ts";
+import { adminTx } from "./scope.ts";
 import { opaque } from "./secrets.ts";
 
 export async function invite(
@@ -27,9 +36,7 @@ export async function invite(
     "请设置 1 至 100 个名额和 1 至 24 小时有效期。",
     400,
   );
-  const result = await transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    requireThat(me.orgAdmin);
+  const result = await adminTx(env, token, async (tx, me) => {
     const [prior] = await tx.list(
       "invitation",
       "json_extract(data,'$.issuer')=? AND json_extract(data,'$.operation')=?",
@@ -72,9 +79,7 @@ export async function invite(
 }
 
 export async function revoke(env: Env, token: string, id: string) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    requireThat(me.orgAdmin);
+  return adminTx(env, token, async (tx, me) => {
     const invitation = await tx.get("invitation", id);
     requireThat(invitation);
     if (invitation.revoked) return;
@@ -84,20 +89,20 @@ export async function revoke(env: Env, token: string, id: string) {
 }
 
 export async function invitations(env: Env, token: string) {
-  return transact(env, async (tx) => {
-    requireThat((await actor(tx, token)).orgAdmin);
-    const rows = await tx.list("invitation", "1 ORDER BY since DESC");
-    return rows.map((row) => ({
-      ...row,
-      state: invitationState(row, tx.now),
-    }));
-  });
+  const { now, results } = await readBatch(env, (db, t) => [
+    actorStmt(db, token, t),
+    db.prepare("SELECT data FROM current WHERE kind='invitation' ORDER BY since DESC"),
+  ]);
+  requireThat(requireActor(results[0] as D1Result<{ data: string }>).orgAdmin);
+  const rows = parseRows<Invitation>(results[1] as D1Result<{ data: string }>);
+  return rows.map((row) => ({
+    ...row,
+    state: invitationState(row, now),
+  }));
 }
 
 export async function sendInvitations(env: Env, time: number) {
-  const rows = await transact(env, (tx) =>
-    tx.list("invitation", "json_extract(data,'$.due')<=? LIMIT 20", time),
-  );
+  const rows = await transact(env, (tx) => tx.list("invitation", "due<=? LIMIT 20", time));
   for (const row of rows) await deliverInvitation(env, row.id, time);
 }
 

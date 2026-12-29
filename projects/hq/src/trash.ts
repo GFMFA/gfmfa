@@ -1,11 +1,10 @@
 import type { Env } from "../cloudflare.config.ts";
-import { actor } from "./admission.ts";
 import { type Change, requireThat, transact } from "./database.ts";
 import { ancestors, uniqueName } from "./drive.ts";
 import { redact } from "./handles.ts";
 import type { Effect } from "./ledger.ts";
 import type { DriveItem, Entry, Member, Post, Removal } from "./records.ts";
-import { access, steward, writable } from "./scope.ts";
+import { access, memberTx, spaceTx, steward, writable } from "./scope.ts";
 import { opaque } from "./secrets.ts";
 import { labelReferences, staticSummary } from "./view-index.ts";
 
@@ -14,21 +13,15 @@ export type Target = { kind: "post" | "entry"; id: string };
 const day = 86400000;
 async function contribution(tx: Change, target: Target) {
   if (target.kind === "entry") return tx.get("entry", target.id);
-  return (
-    await tx.list(
-      "entry",
-      "json_extract(data,'$.post')=? AND json_extract(data,'$.seq')=1",
-      target.id,
-    )
-  )[0];
+  return (await tx.list("entry", "post=? AND seq_num=1", target.id))[0];
 }
 
 export async function collaborative(tx: Change, post: Post, opening: Entry) {
   const result = await tx
     .sql(
       `SELECT 1 FROM current e LEFT JOIN current t ON t.kind='trash' AND t.id=e.id
-  WHERE e.kind='entry' AND json_extract(e.data,'$.post')=?
-    AND json_extract(e.data,'$.author')!=? AND (t.id IS NULL OR json_extract(t.data,'$.expires')>?) LIMIT 1`,
+  WHERE e.kind='entry' AND e.post=?
+    AND e.author!=? AND (t.id IS NULL OR t.expires>?) LIMIT 1`,
       post.id,
       opening.author,
       tx.now,
@@ -101,8 +94,8 @@ async function affectedAuthors(
   if (!whole && entry) return [entry.author];
   const rows = await tx
     .sql(
-      `SELECT DISTINCT json_extract(data,'$.author') AS author FROM current
-  WHERE kind='entry' AND json_extract(data,'$.post')=? AND (? OR NOT coalesce(json_extract(data,'$.trashed'),0))`,
+      `SELECT DISTINCT author FROM current
+  WHERE kind='entry' AND post=? AND (? OR trashed=0)`,
       post.id,
       Number(includeTrash),
     )
@@ -111,8 +104,7 @@ async function affectedAuthors(
 }
 
 export async function trash(env: Env, token: string, target: Target & { reason?: string }) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  return memberTx(env, token, async (tx, me) => {
     const { entry, post, moderation, manages } = await authorize(tx, me, target);
     requireThat(!post.locked || manages, "帖子已锁定，暂时不能移入回收站。", 409);
     const whole = target.kind === "post";
@@ -149,12 +141,7 @@ export async function trash(env: Env, token: string, target: Target & { reason?:
     requireThat(entry);
     tx.put("entry", { ...entry, quietThrough: tx.revision + 1, trashed: true });
     if (entry.seq === 1)
-      tx.writes.push(
-        tx.sql(
-          "DELETE FROM records WHERE kind='reaction' AND json_extract(data,'$.entry')=?",
-          entry.id,
-        ),
-      );
+      tx.writes.push(tx.sql("DELETE FROM records WHERE kind='reaction' AND entry_ref=?", entry.id));
     return { removal };
   });
 }
@@ -164,8 +151,7 @@ export async function restore(
   token: string,
   { id, removal }: Pick<Removal, "id" | "removal">,
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  return memberTx(env, token, async (tx, me) => {
     const row = await tx.get("trash", id);
     if (!row) return restoreDrive(tx, me, id, removal);
     requireThat(row.expires > tx.now);
@@ -190,15 +176,8 @@ export async function restore(
 }
 
 export async function bin(env: Env, token: string, { space }: { space: string }) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    const scope = await access(tx, me, space);
-    const rows = await tx.list(
-      "trash",
-      "json_extract(data,'$.space')=? AND json_extract(data,'$.expires')>? ORDER BY since DESC",
-      space,
-      tx.now,
-    );
+  return spaceTx(env, token, space, {}, async (tx, me, scope) => {
+    const rows = await tx.list("trash", "space=? AND expires>? ORDER BY since DESC", space, tx.now);
     const allowed = rows.filter((row) => canUndo(row, me, steward(scope, me)));
     const parents = new Map(
       (
@@ -215,11 +194,11 @@ export async function bin(env: Env, token: string, { space }: { space: string })
     const ids = JSON.stringify(allowed.map((row) => row.id));
     const { results } = await tx
       .sql(
-        `SELECT e.id,json_extract(e.data,'$.post') AS post,json_extract(e.data,'$.seq') AS seq,
-    json_extract(e.data,'$.title') AS title,${staticSummary} AS summary,json_extract(e.data,'$.trashed') AS hidden
+        `SELECT e.id, e.post, e.seq_num AS seq,
+    json_extract(e.data,'$.title') AS title,${staticSummary} AS summary, e.trashed AS hidden
     FROM current e WHERE e.kind='entry' AND (e.id IN (SELECT value FROM json_each(?)) OR
-      (json_extract(e.data,'$.seq')=1 AND json_extract(e.data,'$.post') IN (SELECT value FROM json_each(?))
-      AND NOT coalesce(json_extract(e.data,'$.trashed'),0)))`,
+      (e.seq_num=1 AND e.post IN (SELECT value FROM json_each(?))
+      AND e.trashed=0))`,
         ids,
         JSON.stringify(readable),
       )
@@ -256,12 +235,7 @@ export async function bin(env: Env, token: string, { space }: { space: string })
         restriction,
       };
     });
-    const recycled = await tx.list(
-      "recycled",
-      "json_extract(data,'$.space')=? AND json_extract(data,'$.expires')>?",
-      space,
-      tx.now,
-    );
+    const recycled = await tx.list("recycled", "space=? AND expires>?", space, tx.now);
     const visible = recycled.filter((row) => canUndo(row, me, steward(scope, me)));
     if (!visible.length) return posts;
     const involved = await tx.list(
@@ -287,7 +261,7 @@ export function scrubReasons(tx: Change, targets: string[]) {
   tx.writes.push(
     tx.sql(
       `UPDATE records SET data=json_remove(data,'$.reason') WHERE kind='notice'
-  AND json_extract(data,'$.target') IN (SELECT value FROM json_each(?))`,
+  AND target_ref IN (SELECT value FROM json_each(?))`,
       JSON.stringify(targets),
     ),
   );
@@ -298,7 +272,7 @@ export async function scrub(tx: Change, plan: Erasure) {
   tx.writes.push(
     tx.sql(
       `UPDATE records SET data=json_object('id',id,'state','REDACTED')
-     WHERE kind='submission' AND json_extract(data,'$.entry') IN (SELECT value FROM json_each(?))`,
+     WHERE kind='submission' AND entry_ref IN (SELECT value FROM json_each(?))`,
       JSON.stringify(plan.targets),
     ),
   );
@@ -308,7 +282,7 @@ export async function scrub(tx: Change, plan: Erasure) {
     tx.writes.push(
       tx.sql(
         `DELETE FROM records WHERE kind IN ('entry','anchor','trash','edition','reaction','read','alert')
-     AND json_extract(data,'$.post')=?`,
+     AND post=?`,
         plan.post,
       ),
     );
@@ -318,7 +292,7 @@ export async function scrub(tx: Change, plan: Erasure) {
   const targets = JSON.stringify(plan.targets);
   const anchors = await tx
     .sql(
-      `SELECT id,json_extract(data,'$.seq') AS seq,json_extract(data,'$.replyTo') AS replyTo
+      `SELECT id, seq_num AS seq, json_extract(data,'$.replyTo') AS replyTo
   FROM current WHERE kind='entry' AND id IN (SELECT value FROM json_each(?))`,
       targets,
     )
@@ -341,8 +315,8 @@ export async function scrub(tx: Change, plan: Erasure) {
     tx.sql(
       `DELETE FROM records WHERE
   (kind IN ('entry','trash') AND id IN (SELECT value FROM json_each(?))) OR
-  (kind='edition' AND json_extract(data,'$.source') IN (SELECT value FROM json_each(?))) OR
-  (kind IN ('reaction','alert') AND json_extract(data,'$.entry') IN (SELECT value FROM json_each(?)))`,
+  (kind='edition' AND source_ref IN (SELECT value FROM json_each(?))) OR
+  (kind IN ('reaction','alert') AND entry_ref IN (SELECT value FROM json_each(?)))`,
       targets,
       targets,
       targets,
@@ -351,8 +325,7 @@ export async function scrub(tx: Change, plan: Erasure) {
 }
 
 export async function erase(env: Env, token: string, input: Permanent) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  return memberTx(env, token, async (tx, me) => {
     requireThat(input.confirm, "请确认永久删除。", 400);
     const { entry, post, manages, moderation } = await authorize(tx, me, input);
     const row = await tx.get("trash", input.id);
@@ -365,7 +338,7 @@ export async function erase(env: Env, token: string, input: Permanent) {
     if (whole && !manages) {
       const moderated = await tx
         .sql(
-          "SELECT 1 FROM current WHERE kind='trash' AND json_extract(data,'$.post')=? AND json_extract(data,'$.steward') AND json_extract(data,'$.expires')>? LIMIT 1",
+          "SELECT 1 FROM current WHERE kind='trash' AND post=? AND json_extract(data,'$.steward') AND expires>? LIMIT 1",
           post.id,
           tx.now,
         )
@@ -376,10 +349,7 @@ export async function erase(env: Env, token: string, input: Permanent) {
     const targets = whole
       ? (
           await tx
-            .sql(
-              "SELECT id FROM current WHERE kind='entry' AND json_extract(data,'$.post')=?",
-              post.id,
-            )
+            .sql("SELECT id FROM current WHERE kind='entry' AND post=?", post.id)
             .all<{ id: string }>()
         ).results.map((r) => r.id)
       : [input.id];
@@ -412,20 +382,13 @@ export async function expireTrash(env: Env, time: number, offline = false) {
   return transact(
     env,
     async (tx) => {
-      const due = await tx.list(
-        "trash",
-        "json_extract(data,'$.expires')<=? ORDER BY since LIMIT 20",
-        time,
-      );
+      const due = await tx.list("trash", "expires<=? ORDER BY since LIMIT 20", time);
       for (const row of due) {
         const whole = row.kind === "post";
         const targets = whole
           ? (
               await tx
-                .sql(
-                  "SELECT id FROM current WHERE kind='entry' AND json_extract(data,'$.post')=?",
-                  row.post,
-                )
+                .sql("SELECT id FROM current WHERE kind='entry' AND post=?", row.post)
                 .all<{ id: string }>()
             ).results.map((r) => r.id)
           : [row.id];
@@ -440,11 +403,7 @@ export async function expireTrash(env: Env, time: number, offline = false) {
         tx.effects.push(plan);
         await scrub(tx, plan);
       }
-      const items = await tx.list(
-        "recycled",
-        "json_extract(data,'$.expires')<=? ORDER BY since LIMIT 20",
-        time,
-      );
+      const items = await tx.list("recycled", "expires<=? ORDER BY since LIMIT 20", time);
       for (const item of items) {
         const root = await tx.get("item", item.id);
         if (root) removeTree(tx, root, await descendants(tx, root));
@@ -461,7 +420,7 @@ async function descendants(tx: Change, root: DriveItem) {
     `id IN (
   WITH RECURSIVE tree(id) AS (
    SELECT ?
-   UNION SELECT r.id FROM current r JOIN tree ON json_extract(r.data,'$.parent')=tree.id
+   UNION SELECT r.id FROM current r JOIN tree ON r.parent=tree.id
     WHERE r.kind='item'
   ) SELECT id FROM tree)`,
     root.id,
@@ -496,8 +455,7 @@ export async function trashItem(
   token: string,
   input: { id: string; version: number; reason?: string },
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  return memberTx(env, token, async (tx, me) => {
     const root = await tx.get("item", input.id);
     requireThat(root && !root.removed && root.version === input.version);
     const { tree, moderation } = await treeAuthority(tx, me, root);
@@ -582,8 +540,7 @@ function removeTree(tx: Change, root: DriveItem, tree: DriveItem[]) {
 }
 
 export async function eraseItem(env: Env, token: string, input: EraseItem) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  return memberTx(env, token, async (tx, me) => {
     const root = await tx.get("item", input.id);
     requireThat(root && input.confirm);
     const { tree, moderation, governs } = await treeAuthority(tx, me, root);

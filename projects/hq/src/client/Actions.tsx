@@ -3,7 +3,7 @@ import type { Calls } from "../http.ts";
 import type { Entry } from "../records.ts";
 import { call, useTask } from "./api.ts";
 import { Confirm, ErrorText, MoreIcon, Popover } from "./Controls.tsx";
-import type { Summary } from "./scope.ts";
+import type { Summary } from "./ui.tsx";
 
 interface Props {
   entry: Entry;

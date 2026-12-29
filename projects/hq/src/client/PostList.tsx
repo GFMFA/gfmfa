@@ -3,14 +3,12 @@ import type { Calls } from "../http.ts";
 import type { DriveItem } from "../records.ts";
 import { useLoad } from "./api.ts";
 import { Dialog, ErrorText, Loading } from "./Controls.tsx";
-import { glideHandlers } from "./motion.ts";
+import { Thumb } from "./media.tsx";
 import { Composer } from "./Page.tsx";
 import { Avatar, historicalName } from "./Profiles.tsx";
 import { navigate } from "./router.ts";
-import { type Summary, spacePath } from "./scope.ts";
 import { useReturnScroll } from "./session.ts";
-import { stamp } from "./stamp.ts";
-import { Thumb } from "./Viewer.tsx";
+import { glideHandlers, type Summary, spacePath, stamp } from "./ui.tsx";
 
 export function NewPostDialog({
   space,

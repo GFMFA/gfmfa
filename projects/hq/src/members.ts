@@ -1,8 +1,7 @@
 import type { Env } from "../cloudflare.config.ts";
-import { actor } from "./admission.ts";
-import { type Change, requireThat, transact } from "./database.ts";
+import { type Change, requireThat } from "./database.ts";
 import type { Member } from "./records.ts";
-import { orphan } from "./scope.ts";
+import { adminTx, memberTx, orphan } from "./scope.ts";
 import { opaque } from "./secrets.ts";
 
 export async function revokeIssued(tx: Change, by: string, issuer: string) {
@@ -23,7 +22,7 @@ export async function revokeIssued(tx: Change, by: string, issuer: string) {
 async function keepOrgAdmin(tx: Change, id: string) {
   const others = await tx.list(
     "member",
-    "id!=? AND json_extract(data,'$.active') AND json_extract(data,'$.orgAdmin')",
+    "id!=? AND active=1 AND json_extract(data,'$.orgAdmin')",
     id,
   );
   requireThat(others.length, "请先将另一位成员设为组织管理员。", 409);
@@ -34,9 +33,7 @@ export async function setOrgAdmin(
   token: string,
   { id, orgAdmin }: { id: string; orgAdmin: boolean },
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    requireThat(me.orgAdmin);
+  return adminTx(env, token, async (tx, me) => {
     const member = await tx.get("member", id);
     requireThat(member?.active);
     if (member.orgAdmin === orgAdmin) return;
@@ -51,23 +48,19 @@ export async function setOrgAdmin(
 }
 
 export function endSessions(tx: Change, id: string) {
-  tx.writes.push(
-    tx.sql("DELETE FROM records WHERE kind='session' AND json_extract(data,'$.member')=?", id),
-  );
+  tx.writes.push(tx.sql("DELETE FROM records WHERE kind='session' AND member_ref=?", id));
 }
 
 export async function signOut(env: Env, token: string, { all }: { all: boolean }) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  return memberTx(env, token, async (tx, me) => {
     if (all) endSessions(tx, me.id);
     else tx.forget("session", token);
   });
 }
 
 export async function forceSignOut(env: Env, token: string, { id }: { id: string }) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    requireThat(me.orgAdmin && (await tx.get("member", id))?.active);
+  return adminTx(env, token, async (tx, me) => {
+    requireThat((await tx.get("member", id))?.active);
     endSessions(tx, id);
     tx.audit(me.id, "force-sign-out", id);
   });
@@ -78,14 +71,18 @@ export async function correctName(
   token: string,
   { id, realName }: { id: string; realName: string },
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    requireThat(me.orgAdmin);
+  return adminTx(env, token, async (tx, me) => {
     const member = await tx.get("member", id);
     requireThat(member);
-    requireThat(realName.trim(), "请填写真实姓名。", 400);
-    if (member.realName === realName.trim()) return;
-    tx.put("member", { ...member, realName: realName.trim() });
+    const cleanReal = realName.trim();
+    requireThat(cleanReal, "请填写真实姓名。", 400);
+    if (member.realName === cleanReal) return;
+    const { nameKeys } = await import("./pinyin.ts");
+    tx.put("member", {
+      ...member,
+      realName: cleanReal,
+      keys: nameKeys(cleanReal, member.displayName),
+    });
     tx.audit(me.id, "correct-name", id);
     if (me.id !== id && member.active) {
       tx.put("notice", {
@@ -152,7 +149,7 @@ export function resetIdentity(
 }
 
 export async function deactivate(env: Env, token: string, { id }: { id: string }) {
-  return transact(env, async (tx) => deactivateBy(tx, await actor(tx, token), id));
+  return adminTx(env, token, (tx, me) => deactivateBy(tx, me, id));
 }
 
 export async function deactivateBy(tx: Change, me: { id: string; orgAdmin: boolean }, id: string) {
@@ -164,12 +161,7 @@ export async function deactivateBy(tx: Change, me: { id: string; orgAdmin: boole
   tx.forget("challenge", member.email);
   tx.forget("challenge", `原邮箱:${id}`);
   tx.forget("challenge", `新邮箱:${id}`);
-  tx.writes.push(
-    tx.sql(
-      "DELETE FROM records WHERE kind='proof' AND json_extract(data,'$.email')=?",
-      member.email,
-    ),
-  );
+  tx.writes.push(tx.sql("DELETE FROM records WHERE kind='proof' AND email=?", member.email));
   await revokeIssued(tx, me.id, id);
   resetIdentity(tx, member);
   tx.effects.push({ kind: "deactivate", subject: id });
@@ -179,9 +171,7 @@ export async function deactivateBy(tx: Change, me: { id: string; orgAdmin: boole
 }
 
 export async function reactivate(env: Env, token: string, { id }: { id: string }) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    requireThat(me.orgAdmin);
+  return adminTx(env, token, async (tx, me) => {
     const member = await tx.get("member", id);
     requireThat(member && !member.active);
     tx.forget("challenge", `重新启用:${id}`);

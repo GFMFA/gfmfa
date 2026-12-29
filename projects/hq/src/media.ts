@@ -1,15 +1,13 @@
 import type { Env } from "../cloudflare.config.ts";
-import { actor } from "./admission.ts";
-import { bounded } from "./bounded.ts";
-import { Refusal, requireThat, transact } from "./database.ts";
-import { request as driveRequest, thumbnail } from "./google.ts";
-import { resolveHandle } from "./handles.ts";
+import { checkGate, Refusal, requireThat, transact } from "./database.ts";
+import { bounded, request as driveRequest, thumbnail } from "./google.ts";
 import { mediaType } from "./media-type.ts";
+import type { DriveItem, Entry, Handle, Member, Post, Space } from "./records.ts";
+import { actor, canRead, memberTx } from "./scope.ts";
 import { opaque } from "./secrets.ts";
 
 export async function mediaCode(env: Env, session: string) {
-  return transact(env, async (tx) => {
-    await actor(tx, session);
+  return memberTx(env, session, async (tx) => {
     const code = opaque();
     tx.put("grant", { id: code, session, expires: tx.now + 60000 });
     return { code, origin: env.MEDIA_ORIGIN };
@@ -53,22 +51,19 @@ export async function media(env: Env, request: Request) {
   try {
     const url = new URL(request.url);
     if (url.pathname === "/exchange") return await exchange(env, request, headers);
-    if (
-      request.method === "GET" &&
-      (url.pathname === "/pdf.html" || url.pathname.startsWith("/assets/"))
-    ) {
+    if (request.method === "GET" && url.pathname === "/pdf.html") {
+      const gate = await env.DB.prepare("SELECT epoch,closed,0 AS seq FROM gate WHERE id=1").first<{
+        epoch: number;
+        closed: number;
+        seq: number;
+      }>();
+      checkGate(gate ?? undefined, false);
       const file = await env.ASSETS.fetch(env.ORIGIN + url.pathname);
       headers.set("Content-Type", file.headers.get("Content-Type") ?? "application/octet-stream");
-      if (url.pathname === "/pdf.html") {
-        headers.set(
-          "Content-Security-Policy",
-          `sandbox allow-scripts; default-src 'none'; script-src ${env.MEDIA_ORIGIN}/assets/; style-src 'unsafe-inline'; font-src blob: data:; frame-ancestors ${env.ORIGIN}`,
-        );
-      } else {
-        headers.set("Access-Control-Allow-Origin", "*");
-        headers.delete("Access-Control-Allow-Credentials");
-        headers.set("Cross-Origin-Resource-Policy", "cross-origin");
-      }
+      headers.set(
+        "Content-Security-Policy",
+        `sandbox allow-scripts; default-src 'none'; script-src ${env.MEDIA_ORIGIN}/assets/; style-src 'unsafe-inline'; font-src blob: data:; frame-ancestors ${env.ORIGIN}`,
+      );
       return new Response(file.body, { status: file.status, headers });
     }
     const match = /^\/m\/([a-f0-9-]+)$/.exec(url.pathname);
@@ -80,13 +75,63 @@ export async function media(env: Env, request: Request) {
   }
 }
 
-async function permit(env: Env, cookie: string, id: string) {
-  return transact(env, async (tx) => {
-    const media = await tx.get("media", cookie);
-    requireThat(media && media.expires > tx.now, "请重新登录。", 401);
-    const me = await actor(tx, media.session);
-    return resolveHandle(tx, me, id);
-  });
+const PERMIT_SQL = `SELECT
+  g.closed, g.epoch, 0 AS seq,
+  m.data AS member,
+  h.data AS handle,
+  sp.data AS space,
+  om.data AS ownerMember,
+  oe.data AS ownerEntry,
+  op.data AS ownerPost,
+  oi.data AS ownerItem
+FROM gate g
+LEFT JOIN current md ON md.kind='media' AND md.id=?1 AND md.expires>?2
+LEFT JOIN current s ON s.kind='session' AND s.id=json_extract(md.data,'$.session') AND s.expires>?2
+LEFT JOIN current m ON m.kind='member' AND m.id=s.member_ref AND m.active=1
+LEFT JOIN current h ON h.kind='handle' AND h.id=?3
+LEFT JOIN current sp ON sp.kind='space' AND sp.id=h.space
+LEFT JOIN current om ON h.sub_kind='avatar' AND om.kind='member' AND om.id=h.owner
+LEFT JOIN current oe ON h.sub_kind='attachment' AND oe.kind='entry' AND oe.id=h.owner
+LEFT JOIN current op ON oe.id IS NOT NULL AND op.kind='post' AND op.id=oe.post
+LEFT JOIN current oi ON h.sub_kind='file' AND oi.kind='item' AND oi.id=h.owner
+WHERE g.id=1`;
+
+// Single-RTT atomic authorization check covering gate, media session, active Member,
+// Space access, and live handle ownership without serial round-trips.
+async function permit(env: Env, cookie: string, id: string): Promise<Handle> {
+  const row = await env.DB.prepare(PERMIT_SQL).bind(cookie, Date.now(), id).first<{
+    closed: number;
+    epoch: number;
+    seq: number;
+    member: string | null;
+    handle: string | null;
+    space: string | null;
+    ownerMember: string | null;
+    ownerEntry: string | null;
+    ownerPost: string | null;
+    ownerItem: string | null;
+  }>();
+  checkGate(row ?? undefined, false);
+  const me: Member | null = row?.member ? JSON.parse(row.member) : null;
+  requireThat(me?.active, "请重新登录。", 401);
+  const handle: Handle | null = row?.handle ? JSON.parse(row.handle) : null;
+  const space: Space | null = row?.space ? JSON.parse(row.space) : null;
+  requireThat(handle && space && canRead(space, me));
+  if (handle.kind === "avatar") {
+    const profile: Member | null = row?.ownerMember ? JSON.parse(row.ownerMember) : null;
+    requireThat(profile?.active && profile.avatar === id);
+    return handle;
+  }
+  if (handle.kind === "attachment") {
+    const entry: Entry | null = row?.ownerEntry ? JSON.parse(row.ownerEntry) : null;
+    const post: Post | null = row?.ownerPost ? JSON.parse(row.ownerPost) : null;
+    requireThat(entry && !entry.trashed && post && !post.trashed);
+    return handle;
+  }
+  requireThat(handle.kind === "file");
+  const item: DriveItem | null = row?.ownerItem ? JSON.parse(row.ownerItem) : null;
+  requireThat(item?.handle === id && !item.removed);
+  return { ...handle, name: item.name };
 }
 
 async function smallPreview(

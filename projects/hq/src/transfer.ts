@@ -1,13 +1,10 @@
 import type { Env } from "../cloudflare.config.ts";
-import { actor } from "./admission.ts";
-import { bounded } from "./bounded.ts";
 import { type Change, requireThat, transact } from "./database.ts";
 import { ancestors, uniqueName } from "./drive.ts";
-import { reserve, start, transmit } from "./google.ts";
+import { bounded, inspectType, reserve, start, transmit } from "./google.ts";
 import type { Transfer, Upload } from "./records.ts";
-import { access, writable } from "./scope.ts";
+import { access, actor, writable } from "./scope.ts";
 import { opaque } from "./secrets.ts";
-import { inspectType } from "./signature.ts";
 
 const chunkSize = 8388608;
 const lease = 24 * 60 * 60 * 1000;
@@ -277,8 +274,7 @@ async function outstanding(tx: Change, token: string, space: string) {
   await access(tx, me, space);
   return tx.list(
     "transfer",
-    `json_extract(data,'$.space')=? AND json_extract(data,'$.member')=?
-  AND json_extract(data,'$.handle') IS NULL AND json_extract(data,'$.kind')='file'`,
+    `space=? AND member_ref=? AND json_extract(data,'$.handle') IS NULL AND sub_kind='file'`,
     space,
     me.id,
   );

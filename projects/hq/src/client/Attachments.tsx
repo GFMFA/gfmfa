@@ -5,8 +5,8 @@ import { mediaType } from "../media-type.ts";
 import { attachment, sourceParagraphs } from "../projections.ts";
 import { call } from "./api.ts";
 import { ErrorText } from "./Controls.tsx";
+import { Thumb } from "./media.tsx";
 import { hash, type Input, relay } from "./upload.ts";
-import { Thumb } from "./Viewer.tsx";
 
 export interface DraftFile {
   id: string;

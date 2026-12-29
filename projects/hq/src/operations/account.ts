@@ -13,13 +13,10 @@ async function eligible(tx: Change, input: Request) {
   const { operator, member, verified, email } = input;
   if (!verified || !operator || !email)
     throw new OperatorError("Verify the account holder over an independent trusted route first.");
-  const orgAdmins = await tx.list(
-    "member",
-    "json_extract(data,'$.active') AND json_extract(data,'$.orgAdmin')",
-  );
+  const orgAdmins = await tx.list("member", "active=1 AND json_extract(data,'$.orgAdmin')");
   if (orgAdmins.length !== 1 || orgAdmins[0].id !== member)
     throw new OperatorError("Use normal Org Admin recovery with an active peer.");
-  if ((await tx.list("member", "json_extract(data,'$.email')=?", email)).length)
+  if ((await tx.list("member", "email=?", email)).length)
     throw new OperatorError("Select an unused address.");
   return orgAdmins[0];
 }
@@ -80,7 +77,7 @@ export async function completeOperatorRecovery(env: Env, input: Request & { code
       tx.writes.push(
         tx.sql(
           `DELETE FROM records WHERE (kind='challenge' AND (id IN (?,?) OR json_extract(data,'$.forMember')=?))
-     OR (kind='proof' AND json_extract(data,'$.email') IN (?,?))`,
+     OR (kind='proof' AND email IN (?,?))`,
           old.email,
           email,
           member,

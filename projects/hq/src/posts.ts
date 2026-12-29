@@ -1,17 +1,30 @@
 import type { Env } from "../cloudflare.config.ts";
 import { signal } from "./activity.ts";
-import { actor } from "./admission.ts";
 import { type Block, body, elements, firstLine } from "./content.ts";
-import { type Change, requireThat, transact } from "./database.ts";
+import {
+  type Change,
+  parseRow,
+  parseRows,
+  readConsistent,
+  requireActor,
+  requireThat,
+} from "./database.ts";
 import { resolveItems } from "./drive.ts";
 import { type Asset, assets, claimAttachments } from "./handles.ts";
 import { checksum } from "./ledger.ts";
-import { identify, page, type Query } from "./page.ts";
-import { reference as isReference } from "./projections.ts";
-import type { Entry, Member } from "./records.ts";
-import { access, canRead, writable } from "./scope.ts";
+import { type Query, readPage } from "./page.ts";
+import { attachment as isAttachment, reference as isReference } from "./projections.ts";
+import type { DriveItem, Entry, Handle, Member, Post, Reaction, Space } from "./records.ts";
+import { access, canRead, memberTx, spaceTx, writable } from "./scope.ts";
 import { opaque } from "./secrets.ts";
-import { attribution, labelReferences, staticSummary } from "./view-index.ts";
+import {
+  attribution,
+  identify,
+  labelReferencesBatch,
+  type ReplyCardRow,
+  replyCardsSql,
+  staticSummary,
+} from "./view-index.ts";
 
 export interface Submission {
   space: string;
@@ -57,11 +70,7 @@ async function checkTargets(
   );
   if (replyTo) ids.push(replyTo);
   if (!ids.length) return;
-  const targets = await tx.list(
-    "entry",
-    "id IN (SELECT value FROM json_each(?))",
-    JSON.stringify(ids),
-  );
+  const targets = await tx.getMany("entry", ids);
   requireThat(
     targets.length === new Set(ids).size &&
       targets.every((row) => !row.trashed && row.post === post && row.seq < seq),
@@ -80,9 +89,7 @@ async function storeEntry(tx: Change, entry: Entry, plain: string) {
 }
 
 export async function publish(env: Env, token: string, input: Submission) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    const space = await access(tx, me, input.space);
+  return spaceTx(env, token, input.space, {}, async (tx, me, space) => {
     const key = await checksum(JSON.stringify([me.id, input.operation]));
     const fingerprint = await checksum(
       JSON.stringify([input.post, input.replyTo, input.title?.trim() ?? "", input.blocks]),
@@ -138,20 +145,21 @@ export async function publish(env: Env, token: string, input: Submission) {
 }
 
 // Follow the opening's current blocks, never handles retained for edit history.
-const firstPhoto = `(SELECT json_object('id',h.id,'name',json_extract(h.data,'$.name'),
-    'mime',json_extract(h.data,'$.mime'),'bytes',json_extract(h.data,'$.bytes'))
-  FROM json_each(e.data,'$.blocks') b
-  JOIN current h ON h.kind='handle' AND h.id=json_extract(b.value,'$.data.handle')
-  WHERE json_extract(b.value,'$.type')='attachment' AND json_extract(b.value,'$.schemaVersion')=1
-   AND json_extract(h.data,'$.kind')='attachment' AND json_extract(h.data,'$.owner')=e.id
-   AND json_extract(h.data,'$.mime') LIKE 'image/%' ORDER BY b.key LIMIT 1)`;
-
-function withPhoto<T extends { photo: string | null; entry: string | null }>({
-  photo,
-  entry: _entry,
-  ...row
-}: T) {
-  return { ...row, photo: photo ? (JSON.parse(photo) as Asset) : undefined };
+function pickFirstPhoto(
+  entryId: string | null,
+  rawBlocks: string | null,
+  handlesById: Map<string, Handle>,
+): Asset | undefined {
+  if (!entryId || !rawBlocks) return undefined;
+  const blocks = JSON.parse(rawBlocks) as Block[];
+  for (const block of blocks) {
+    if (!isAttachment(block)) continue;
+    const h = handlesById.get(block.data.handle);
+    if (h && h.kind === "attachment" && h.owner === entryId && h.mime.startsWith("image/")) {
+      return { id: h.id, name: h.name, mime: h.mime, bytes: h.bytes };
+    }
+  }
+  return undefined;
 }
 
 export async function posts(
@@ -159,58 +167,166 @@ export async function posts(
   token: string,
   { space, order = "activity" }: { space: string; order?: "activity" | "created" },
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    await access(tx, me, space);
-    const rows = await tx
-      .sql(
-        `WITH replies AS (
-        SELECT json_extract(data,'$.post') AS post, count(*) AS n,
-          max(json_extract(data,'$.published')) AS activity, max(json_extract(data,'$.created')) AS latest
-        FROM current WHERE kind='entry' AND json_extract(data,'$.space')=?1
-          AND json_extract(data,'$.seq')>1 AND NOT coalesce(json_extract(data,'$.trashed'),0)
-        GROUP BY json_extract(data,'$.post')
-      )
-      SELECT p.id,json_extract(p.data,'$.created') AS created,json_extract(p.data,'$.locked') AS locked,json_extract(p.data,'$.pinned') AS pinned,coalesce(json_extract(e.data,'$.title'),'') AS title,
-      coalesce(${staticSummary},'此内容不可用') AS summary,e.id AS entry,${firstPhoto} AS photo,
-      ${attribution},
-      coalesce(r.n,0) AS replies,r.latest AS lastReply
-      FROM current p LEFT JOIN current e ON e.kind='entry' AND NOT coalesce(json_extract(e.data,'$.trashed'),0) AND json_extract(e.data,'$.post')=p.id AND json_extract(e.data,'$.seq')=1
-      LEFT JOIN current m ON m.kind='member' AND m.id=json_extract(e.data,'$.author')
-      LEFT JOIN replies r ON r.post=p.id
-      WHERE p.kind='post' AND NOT coalesce(json_extract(p.data,'$.trashed'),0) AND json_extract(p.data,'$.space')=?1
-      ORDER BY pinned IS NULL,pinned,
-      coalesce(CASE WHEN ?2='activity' THEN r.activity END,json_extract(p.data,'$.published')) DESC`,
+  return readConsistent(env, async (r) => {
+    const [actorRes, spacesRes, postsRes, repliesRes, handlesRes] = await r.batch([
+      r.actor(token),
+      r.listStmt("space"),
+      r.sql(
+        `SELECT p.id, json_extract(p.data,'$.created') AS created,
+         json_extract(p.data,'$.locked') AS locked, p.pinned AS pinned,
+         p.published AS published,
+         coalesce(json_extract(e.data,'$.title'),'') AS title,
+         coalesce(${staticSummary},'此内容不可用') AS summary,
+         e.id AS entry,
+         CASE WHEN instr(e.data,'"attachment"')>0 THEN json_extract(e.data,'$.blocks') END AS attBlocks,
+         ${attribution}
+         FROM current p
+         LEFT JOIN current e ON e.kind='entry' AND e.post=p.id AND e.seq_num=1 AND e.trashed=0
+         LEFT JOIN current m ON m.kind='member' AND m.id=e.author
+         WHERE p.kind='post' AND p.space=? AND p.trashed=0`,
         space,
-        order,
-      )
-      .all<{
-        id: string;
-        created: number;
-        locked: number | null;
-        pinned: number | null;
-        title: string;
-        summary: string;
-        author: string | null;
-        authorActive: number | null;
-        authorAvatar: string | null;
-        replies: number;
-        lastReply: number | null;
-        photo: string | null;
-        entry: string | null;
-      }>();
-    await labelReferences(tx, me, rows.results);
-    return rows.results.map(withPhoto);
+      ),
+      r.sql(
+        `SELECT post, count(*) AS n, max(published) AS activity, max(json_extract(data,'$.created')) AS latest
+         FROM current WHERE kind='entry' AND space=? AND trashed=0 AND seq_num>1
+         GROUP BY post`,
+        space,
+      ),
+      r.sql(
+        "SELECT data FROM current WHERE kind='handle' AND space=? AND sub_kind='attachment'",
+        space,
+      ),
+    ]);
+    const me = requireActor(actorRes as D1Result<{ data: string }>);
+    const allSpaces = parseRows<Space>(spacesRes as D1Result<{ data: string }>);
+    const currentSpace = allSpaces.find((s) => s.id === space);
+    requireThat(currentSpace && canRead(currentSpace, me));
+    const visibleSpaces = allSpaces.filter((s) => canRead(s, me)).map((s) => s.id);
+
+    const rawPosts = postsRes.results as {
+      id: string;
+      created: number;
+      locked: number | null;
+      pinned: number | null;
+      published: number;
+      title: string;
+      summary: string;
+      entry: string | null;
+      attBlocks: string | null;
+      author: string | null;
+      authorActive: number | null;
+      authorAvatar: string | null;
+    }[];
+    const replyMap = new Map(
+      (repliesRes.results as { post: string; n: number; activity: number; latest: number }[]).map(
+        (row) => [row.post, row],
+      ),
+    );
+    const handlesById = new Map(
+      parseRows<Handle>(handlesRes as D1Result<{ data: string }>).map((h) => [h.id, h]),
+    );
+
+    await labelReferencesBatch(r, me, visibleSpaces, rawPosts, true);
+
+    return rawPosts
+      .map((row) => {
+        const rep = replyMap.get(row.id);
+        return {
+          id: row.id,
+          created: row.created,
+          locked: row.locked,
+          pinned: row.pinned,
+          title: row.title,
+          summary: row.summary,
+          author: row.author,
+          authorActive: row.authorActive,
+          authorAvatar: row.authorAvatar,
+          replies: rep?.n ?? 0,
+          lastReply: rep?.latest ?? null,
+          photo: pickFirstPhoto(row.entry, row.attBlocks, handlesById),
+          _sortActivity: order === "activity" ? (rep?.activity ?? row.published) : row.published,
+        };
+      })
+      .sort((a, b) => {
+        const ap = a.pinned ?? Infinity;
+        const bp = b.pinned ?? Infinity;
+        if (ap !== bp) return ap - bp;
+        return b._sortActivity - a._sortActivity;
+      })
+      .map(({ _sortActivity: _, ...item }) => item);
   });
 }
 
 export async function readPost(env: Env, token: string, query: Query) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    const post = await tx.get("post", query.id);
+  return readConsistent(env, async (r) => {
+    const term = (query.filter ?? "").trim();
+    const needsNarrow = query.view === "gallery" || (query.view === "table" && !!term);
+    const defaultOldest =
+      (!query.view || query.view === "discussion") &&
+      (!query.order || query.order === "oldest") &&
+      !query.cursor &&
+      !query.target;
+
+    const wave1Stmts: D1PreparedStatement[] = [
+      r.actor(token),
+      r.getStmt("post", query.id),
+      r.listStmt("space"),
+      r.sql(
+        `SELECT id, seq_num AS seq, json_extract(data,'$.replyTo') AS replyTo,
+         (kind='anchor' OR trashed=1) AS unavailable FROM current
+         WHERE kind IN ('entry','anchor') AND post=? ORDER BY seq_num`,
+        query.id,
+      ),
+      r.sql("SELECT data FROM current WHERE kind='reaction' AND post=?", query.id),
+      r.sql(
+        "SELECT data FROM current WHERE kind='handle' AND post=? AND sub_kind='attachment'",
+        query.id,
+      ),
+    ];
+    let prefetchIdx = -1;
+    let cardsIdx = -1;
+    if (defaultOldest) {
+      prefetchIdx = wave1Stmts.length;
+      wave1Stmts.push(
+        r.sql(
+          "SELECT data FROM current WHERE kind='entry' AND post=? AND trashed=0 ORDER BY seq_num LIMIT 31",
+          query.id,
+        ),
+      );
+    } else if (needsNarrow) {
+      cardsIdx = wave1Stmts.length;
+      const q = replyCardsSql(query.id);
+      wave1Stmts.push(r.sql(q.sql, ...q.args));
+    }
+
+    const wave1 = await r.batch(wave1Stmts);
+    const me = requireActor(wave1[0] as D1Result<{ data: string }>);
+    const post = parseRow<Post>(wave1[1] as D1Result<{ data: string }>);
     requireThat(post && !post.trashed);
-    await access(tx, me, post.space);
-    return page(tx, env.KEY, me, post, query);
+    const allSpaces = parseRows<Space>(wave1[2] as D1Result<{ data: string }>);
+    const space = allSpaces.find((s) => s.id === post.space);
+    requireThat(space && canRead(space, me));
+    const visibleSpaces = allSpaces.filter((s) => canRead(s, me)).map((s) => s.id);
+    const index = (
+      wave1[3].results as { id: string; seq: number; replyTo?: string; unavailable: number }[]
+    )
+      .filter((row) => row.seq <= post.last)
+      .map((row) => ({ ...row, unavailable: Boolean(row.unavailable) }));
+    const reactions = parseRows<Reaction>(wave1[4] as D1Result<{ data: string }>);
+    const handles = parseRows<Handle>(wave1[5] as D1Result<{ data: string }>);
+    const initialEntries =
+      prefetchIdx >= 0
+        ? parseRows<Entry>(wave1[prefetchIdx] as D1Result<{ data: string }>)
+        : undefined;
+    const cards = cardsIdx >= 0 ? (wave1[cardsIdx].results as ReplyCardRow[]) : undefined;
+
+    return readPage(r, env.KEY, me, post, visibleSpaces, query, {
+      index,
+      initialEntries,
+      reactions,
+      handles,
+      cards,
+    });
   });
 }
 
@@ -219,21 +335,29 @@ export async function citations(
   token: string,
   { id, before }: { id: string; before?: number },
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    const post = await tx.get("post", id);
-    requireThat(post && !post.trashed);
-    await access(tx, me, post.space);
-    const { results } = await tx
-      .sql(
-        `SELECT id,json_extract(data,'$.seq') AS seq,${staticSummary} AS summary
-       FROM current e WHERE kind='entry' AND json_extract(data,'$.post')=? AND json_extract(data,'$.seq')<?
-       AND NOT coalesce(json_extract(data,'$.trashed'),0) ORDER BY seq`,
+  return readConsistent(env, async (r) => {
+    const [actorRes, postRes, spacesRes, entriesRes] = await r.batch([
+      r.actor(token),
+      r.getStmt("post", id),
+      r.listStmt("space"),
+      r.sql(
+        `SELECT id, seq_num AS seq, ${staticSummary} AS summary
+         FROM current e WHERE kind='entry' AND post=? AND trashed=0 ORDER BY seq_num`,
         id,
-        before ?? post.last + 1,
-      )
-      .all<Pick<Entry, "id" | "seq" | "summary">>();
-    await labelReferences(tx, me, results);
+      ),
+    ]);
+    const me = requireActor(actorRes as D1Result<{ data: string }>);
+    const post = parseRow<Post>(postRes as D1Result<{ data: string }>);
+    requireThat(post && !post.trashed);
+    const allSpaces = parseRows<Space>(spacesRes as D1Result<{ data: string }>);
+    const space = allSpaces.find((s) => s.id === post.space);
+    requireThat(space && canRead(space, me));
+    const visibleSpaces = allSpaces.filter((s) => canRead(s, me)).map((s) => s.id);
+    const limit = before ?? post.last + 1;
+    const results = (entriesRes.results as Pick<Entry, "id" | "seq" | "summary">[]).filter(
+      (row) => row.seq < limit,
+    );
+    await labelReferencesBatch(r, me, visibleSpaces, results, true);
     return results;
   });
 }
@@ -243,8 +367,7 @@ export async function revise(
   token: string,
   input: { id: string; title?: string; version: number; blocks: unknown[] },
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  return memberTx(env, token, async (tx, me) => {
     const entry = await tx.get("entry", input.id);
     requireThat(
       entry &&
@@ -275,14 +398,13 @@ export async function revise(
 }
 
 export async function history(env: Env, token: string, { id }: { id: string }) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  return memberTx(env, token, async (tx, me) => {
     const entry = await tx.get("entry", id);
     requireThat(entry && !entry.trashed);
     await access(tx, me, entry.space);
     const parent = await tx.get("post", entry.post);
     requireThat(parent && !parent.trashed);
-    const previous = await tx.list("edition", "json_extract(data,'$.source')=? ORDER BY since", id);
+    const previous = await tx.list("edition", "source_ref=? ORDER BY since", id);
     const versions = [...previous, entry];
     const files = await assets(
       tx,
@@ -303,8 +425,7 @@ export async function react(
   token: string,
   { id, symbol, active }: { id: string; symbol: string; active: boolean },
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  return memberTx(env, token, async (tx, me) => {
     const entry = await tx.get("entry", id);
     requireThat(entry && !entry.trashed && ["👍", "👀", "❤", "🎉", "🤔"].includes(symbol));
     writable(await access(tx, me, entry.space));
@@ -333,8 +454,7 @@ export async function lock(
   token: string,
   { id, locked, reason }: { id: string; locked: boolean; reason?: string },
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  return memberTx(env, token, async (tx, me) => {
     const post = await tx.get("post", id);
     requireThat(post && !post.trashed);
     writable(await access(tx, me, post.space, true));
@@ -342,11 +462,7 @@ export async function lock(
     const kind = locked ? "lock" : "unlock";
     tx.put("post", { ...post, locked });
     tx.audit(me.id, kind, id, post.space);
-    const [first] = await tx.list(
-      "entry",
-      "json_extract(data,'$.post')=? AND json_extract(data,'$.seq')=1",
-      id,
-    );
+    const [first] = await tx.list("entry", "post=? AND seq_num=1", id);
     if (first?.author && first.author !== me.id)
       tx.put("notice", {
         id: opaque(),
@@ -366,18 +482,13 @@ export async function pin(
   token: string,
   { id, pinned }: { id: string; pinned: boolean },
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  return memberTx(env, token, async (tx, me) => {
     const post = await tx.get("post", id);
     requireThat(post && !post.trashed);
     writable(await access(tx, me, post.space, true));
     if (!!post.pinned === pinned) return;
     if (pinned) {
-      const current = await tx.list(
-        "post",
-        "json_extract(data,'$.space')=? AND json_extract(data,'$.pinned') IS NOT NULL",
-        post.space,
-      );
+      const current = await tx.list("post", "space=? AND pinned IS NOT NULL", post.space);
       requireThat(current.length < 3, "已置顶 3 篇帖子，请先取消置顶其中一篇。", 409);
     }
     tx.put("post", { ...post, pinned: pinned ? tx.revision + 1 : undefined });
@@ -391,41 +502,70 @@ export async function changes(
   query: Query & { after: number; through: number; versions: Record<string, number> },
 ) {
   const { id, after, through } = query;
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    const post = await tx.get("post", id);
+  const versionIds = Object.keys(query.versions);
+  return readConsistent(env, async (r) => {
+    const stmts: D1PreparedStatement[] = [
+      r.actor(token),
+      r.getStmt("post", id),
+      r.listStmt("space"),
+      r.sql(
+        `SELECT id, min(seq_num) AS seq, count(*) AS count FROM current
+         WHERE kind='entry' AND post=? AND seq_num>? AND trashed=0`,
+        id,
+        after,
+      ),
+      r.sql(
+        `SELECT 1 FROM current WHERE since>? AND kind IN ('entry','anchor') AND post=? AND seq_num<=?
+         UNION ALL SELECT 1 FROM current WHERE kind='member' AND since>? LIMIT 1`,
+        through,
+        id,
+        after,
+        through,
+      ),
+    ];
+    if (versionIds.length) {
+      stmts.push(
+        r.sql(
+          "SELECT data FROM current WHERE kind='item' AND removed IS NULL AND id IN (SELECT value FROM json_each(?))",
+          JSON.stringify(versionIds),
+        ),
+      );
+    }
+    const wave1 = await r.batch(stmts);
+    const me = requireActor(wave1[0] as D1Result<{ data: string }>);
+    const post = parseRow<Post>(wave1[1] as D1Result<{ data: string }>);
     requireThat(post && !post.trashed);
-    await access(tx, me, post.space);
-    const next = await tx
-      .sql(
-        `SELECT id,min(json_extract(data,'$.seq')) AS seq,count(*) AS count FROM current
-    WHERE kind='entry' AND json_extract(data,'$.post')=? AND json_extract(data,'$.seq')>?
-     AND NOT coalesce(json_extract(data,'$.trashed'),0)`,
-        id,
-        after,
-      )
-      .first<{ id: string | null; count: number }>();
-    const changed = await tx
-      .sql(
-        `SELECT 1 FROM current WHERE since>? AND kind IN ('entry','anchor')
-     AND json_extract(data,'$.post')=? AND json_extract(data,'$.seq')<=?
-        UNION ALL SELECT 1 FROM current WHERE kind='member' AND since>? LIMIT 1`,
-        through,
-        id,
-        after,
-        through,
-      )
-      .first();
-    const ids = Object.keys(query.versions);
-    const links = await resolveItems(tx, me, ids);
-    const stale = ids.some((key) => query.versions[key] !== (links[key]?.version ?? 0));
+    const allSpaces = parseRows<Space>(wave1[2] as D1Result<{ data: string }>);
+    const space = allSpaces.find((s) => s.id === post.space);
+    requireThat(space && canRead(space, me));
+    const visibleSet = new Set(allSpaces.filter((s) => canRead(s, me)).map((s) => s.id));
+    const next = wave1[3].results[0] as { id: string | null; count: number } | undefined;
+    const changed = wave1[4].results.length > 0;
+    const linkItems = versionIds.length
+      ? parseRows<DriveItem>(wave1[5] as D1Result<{ data: string }>).filter((item) =>
+          visibleSet.has(item.space),
+        )
+      : [];
+    const linkMap = new Map(linkItems.map((i) => [i.id, i]));
+    const stale = versionIds.some(
+      (key) => query.versions[key] !== (linkMap.get(key)?.version ?? 0),
+    );
     const reading =
       changed || stale || (post.reactionsThrough ?? 0) > through
-        ? await page(tx, env.KEY, me, { ...post, last: Math.min(after, post.last) }, query, true)
+        ? await readPage(
+            r,
+            env.KEY,
+            me,
+            { ...post, last: Math.min(after, post.last) },
+            [...visibleSet],
+            query,
+            undefined,
+            true,
+          )
         : undefined;
     return {
       locked: !!post.locked,
-      through: tx.revision,
+      through: r.revision,
       count: next?.count ?? 0,
       first: next?.id ?? undefined,
       reading,
@@ -434,32 +574,56 @@ export async function changes(
 }
 
 export async function myPosts(env: Env, token: string) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    const visible = (await tx.list("space")).filter((s) => canRead(s, me)).map((s) => s.id);
-    const { results } = await tx
-      .sql(
-        `SELECT p.id,json_extract(p.data,'$.created') AS created,
-    json_extract(p.data,'$.space') AS space,json_extract(e.data,'$.title') AS title,
-    ${staticSummary} AS summary,e.id AS entry,${firstPhoto} AS photo FROM current e JOIN current p
-     ON p.kind='post' AND p.id=json_extract(e.data,'$.post')
-    WHERE e.kind='entry' AND json_extract(e.data,'$.author')=? AND json_extract(e.data,'$.seq')=1
-     AND NOT coalesce(json_extract(e.data,'$.trashed'),0) AND NOT coalesce(json_extract(p.data,'$.trashed'),0)
-     AND json_extract(e.data,'$.space') IN (SELECT value FROM json_each(?))
-    ORDER BY json_extract(e.data,'$.published') DESC`,
-        me.id,
-        JSON.stringify(visible),
-      )
-      .all<{
+  return readConsistent(env, async (r) => {
+    const [actorRes, spacesRes, postsRes] = await r.batch([
+      r.actor(token),
+      r.listStmt("space"),
+      r.sql(
+        `SELECT p.id, json_extract(p.data,'$.created') AS created,
+         p.space AS space, json_extract(e.data,'$.title') AS title,
+         ${staticSummary} AS summary, e.id AS entry,
+         CASE WHEN instr(e.data,'"attachment"')>0 THEN json_extract(e.data,'$.blocks') END AS attBlocks
+         FROM current s
+         JOIN current m ON m.kind='member' AND m.id=s.member_ref
+         JOIN current e ON e.kind='entry' AND e.author=m.id AND e.seq_num=1 AND e.trashed=0
+         JOIN current p ON p.kind='post' AND p.id=e.post AND p.trashed=0
+         WHERE s.kind='session' AND s.id=? AND s.expires>? AND m.active=1
+         ORDER BY e.published DESC`,
+        token,
+        r.now,
+      ),
+    ]);
+    const me = requireActor(actorRes as D1Result<{ data: string }>);
+    const allSpaces = parseRows<Space>(spacesRes as D1Result<{ data: string }>);
+    const visibleSet = new Set(allSpaces.filter((s) => canRead(s, me)).map((s) => s.id));
+    const rows = (
+      postsRes.results as {
         id: string;
         created: number;
         space: string;
         title: string;
         summary: string;
         entry: string;
-        photo: string | null;
-      }>();
-    await labelReferences(tx, me, results);
-    return results.map(withPhoto);
+        attBlocks: string | null;
+      }[]
+    ).filter((row) => visibleSet.has(row.space));
+
+    const attEntryIds = rows.filter((row) => row.attBlocks).map((row) => row.entry);
+    const handlesById = new Map<string, Handle>();
+    if (attEntryIds.length) {
+      const [hRes] = await r.batch([
+        r.sql(
+          "SELECT data FROM current WHERE kind='handle' AND owner IN (SELECT value FROM json_each(?))",
+          JSON.stringify(attEntryIds),
+        ),
+      ]);
+      for (const h of parseRows<Handle>(hRes as D1Result<{ data: string }>))
+        handlesById.set(h.id, h);
+    }
+    await labelReferencesBatch(r, me, [...visibleSet], rows, true);
+    return rows.map(({ entry, attBlocks, ...row }) => ({
+      ...row,
+      photo: pickFirstPhoto(entry, attBlocks, handlesById),
+    }));
   });
 }

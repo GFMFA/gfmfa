@@ -10,7 +10,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useTask } from "./api.ts";
-import { glideHandlers } from "./motion.ts";
+import { glideHandlers } from "./ui.tsx";
 
 export function Unavailable() {
   return (

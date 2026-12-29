@@ -4,6 +4,7 @@ import { matches } from "../recognition.ts";
 import { useLoad } from "./api.ts";
 import { Dialog, ErrorText } from "./Controls.tsx";
 import { Identity } from "./Profiles.tsx";
+import "./identity.css";
 
 export type Person = Calls["directory"]["output"][number];
 

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { call, useLoad, useTask } from "./api.ts";
 import { Confirm, ErrorText, Loading } from "./Controls.tsx";
 import { Glyph } from "./Folders.tsx";
-import type { Summary } from "./scope.ts";
+import type { Summary } from "./ui.tsx";
 
 function KindGlyph({ kind }: { kind: "post" | "entry" | "folder" | "file" }) {
   if (kind === "folder" || kind === "file") return <Glyph folder={kind === "folder"} />;

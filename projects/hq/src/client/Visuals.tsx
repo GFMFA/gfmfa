@@ -5,7 +5,7 @@ import type { DriveItem, Entry } from "../records.ts";
 import { Glyph } from "./Folders.tsx";
 import { Inspect } from "./Inspect.tsx";
 import { Byline } from "./Profiles.tsx";
-import { stamp } from "./stamp.ts";
+import { stamp } from "./ui.tsx";
 import { DriveLink, type Sequence, Thumb, Viewer } from "./Viewer.tsx";
 import "./views.css";
 

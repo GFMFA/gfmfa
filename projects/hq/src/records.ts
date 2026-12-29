@@ -11,6 +11,7 @@ export interface Member {
   orgAdmin: boolean;
   active: boolean;
   activation: number;
+  keys?: string[];
 }
 
 export interface Space {
@@ -157,6 +158,24 @@ export interface DriveItem {
   removed?: string;
   version: number;
 }
+export interface Reaction {
+  id: string;
+  member: string;
+  symbol: string;
+  entry: string;
+  post: string;
+  space: string;
+}
+export interface Notice {
+  id: string;
+  recipient: string;
+  revision: number;
+  kind: "correct-name" | "admit" | "succeed" | "lock" | "unlock" | "trash" | "purge";
+  target?: string;
+  reason?: string;
+  space?: string;
+  at: number;
+}
 export interface Records {
   copy: { id: string; state: "REDACTED" } | { id: string; space: string; file: string };
   redacted: { id: string; state: "REDACTED" };
@@ -174,14 +193,7 @@ export interface Records {
     | { id: string; state: "REDACTED" }
     | { id: string; space: string; post: string; seq: number; entry: string; fingerprint: string };
   read: { id: string; member: string; post: string; space: string; through: number };
-  reaction: {
-    id: string;
-    member: string;
-    symbol: string;
-    entry: string;
-    post: string;
-    space: string;
-  };
+  reaction: Reaction;
   alert: {
     id: string;
     space: string;
@@ -193,16 +205,7 @@ export interface Records {
     seq: number;
   };
   audit: Audit;
-  notice: {
-    id: string;
-    recipient: string;
-    revision: number;
-    kind: "correct-name" | "admit" | "succeed" | "lock" | "unlock" | "trash" | "purge";
-    target?: string;
-    reason?: string;
-    space?: string;
-    at: number;
-  };
+  notice: Notice;
   member: Member;
   invitation: Invitation;
   space: Space;

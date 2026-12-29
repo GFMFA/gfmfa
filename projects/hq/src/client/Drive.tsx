@@ -6,13 +6,12 @@ import { Confirm, Dialog, ErrorText, Loading, MoreIcon, Popover, Switch } from "
 import { Copy } from "./Copy.tsx";
 import { DriveUploads } from "./DriveUploads.tsx";
 import { Folders, Glyph } from "./Folders.tsx";
-import { fileSize } from "./file-size.ts";
 import { Inspect } from "./Inspect.tsx";
-import { glideHandlers } from "./motion.ts";
 import { NewPostDialog } from "./PostList.tsx";
 import { navigate, useLocation } from "./router.ts";
-import type { Summary } from "./scope.ts";
 import { restoreScroll } from "./session.ts";
+import type { Summary } from "./ui.tsx";
+import { fileSize, glideHandlers } from "./ui.tsx";
 import { driveFile, Thumb } from "./Viewer.tsx";
 import "./drive.css";
 

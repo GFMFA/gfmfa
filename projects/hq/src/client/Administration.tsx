@@ -3,13 +3,13 @@ import type { Calls } from "../http.ts";
 import { matches } from "../recognition.ts";
 import { call, useLoad, useTask } from "./api.ts";
 import { Confirm, Dialog, ErrorText, Loading } from "./Controls.tsx";
-import { fileSize } from "./file-size.ts";
 import { Invitations } from "./Invitations.tsx";
-import { glideHandlers } from "./motion.ts";
 import { Identity } from "./Profiles.tsx";
 import { useLocation } from "./router.ts";
 import { useReturnScroll } from "./session.ts";
+import { fileSize, glideHandlers } from "./ui.tsx";
 import "./governance.css";
+import "./identity.css";
 import { memberLabel, type Person as Profile } from "./Picker.tsx";
 
 type Person = Calls["roster"]["output"][number] & { profile?: Profile };

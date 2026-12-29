@@ -3,14 +3,14 @@ import type { Block } from "../content.ts";
 import type { Asset } from "../handles.ts";
 import type { Entry } from "../records.ts";
 import type { useAttachments } from "./Attachments.tsx";
-import { Blocks } from "./Blocks.tsx";
+import { Blocks, DraftLabels, ReadContext } from "./Blocks.tsx";
 import { Dialog, ErrorText } from "./Controls.tsx";
 import { type useDraft, useReturnToWriting } from "./draft.ts";
 import { tokens } from "./editor.ts";
-import { DraftLabels, ReadContext } from "./Inline.tsx";
 import { Avatar, historicalName } from "./Profiles.tsx";
 import type { ResolvedLinks } from "./References.tsx";
-import { CurrentMember, type Summary } from "./scope.ts";
+import { CurrentMember, type Summary } from "./ui.tsx";
+import "./reading.css";
 
 function collectPreviewState(draft: ReturnType<typeof useDraft>) {
   const labels = new Map<string, string>();

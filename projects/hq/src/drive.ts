@@ -1,8 +1,17 @@
 import type { Env } from "../cloudflare.config.ts";
-import { actor } from "./admission.ts";
-import { type Change, Refusal, requireThat, transact } from "./database.ts";
-import type { DriveItem, Member } from "./records.ts";
-import { access, canRead, summary, writable } from "./scope.ts";
+import {
+  actorStmt,
+  type Change,
+  parseRow,
+  parseRows,
+  Refusal,
+  readBatch,
+  readConsistent,
+  requireActor,
+  requireThat,
+} from "./database.ts";
+import type { DriveItem, Member, Post, Space } from "./records.ts";
+import { access, canRead, memberTx, spaceTx, summary, writable } from "./scope.ts";
 import { opaque } from "./secrets.ts";
 
 export interface FolderInput {
@@ -21,20 +30,16 @@ export interface Path {
   parent?: string;
 }
 
-export async function ancestors(tx: Change, { parent, space }: Path) {
-  if (!parent) return [];
-  const { results } = await tx
-    .sql(
-      `WITH RECURSIVE trail(id,data) AS (
+const ANCESTORS_SQL = `WITH RECURSIVE trail(id,data) AS (
    SELECT id,data FROM current WHERE kind='item' AND id=?
    UNION
    SELECT i.id,i.data FROM trail JOIN current i ON i.kind='item' AND i.id=json_extract(trail.data,'$.parent')
- ) SELECT data FROM trail`,
-      parent,
-    )
-    .all<{ data: string }>();
+ ) SELECT data FROM trail`;
+
+function buildPath(rows: { data: string }[], space: string, parent?: string) {
+  if (!parent) return [];
   const items = new Map(
-    results.map((row) => {
+    rows.map((row) => {
       const node: DriveItem = JSON.parse(row.data);
       return [node.id, node];
     }),
@@ -49,6 +54,12 @@ export async function ancestors(tx: Change, { parent, space }: Path) {
     id = item.parent;
   }
   return path.reverse();
+}
+
+export async function ancestors(tx: Change, { parent, space }: Path) {
+  if (!parent) return [];
+  const { results } = await tx.sql(ANCESTORS_SQL, parent).all<{ data: string }>();
+  return buildPath(results, space, parent);
 }
 
 export function validName(value: string) {
@@ -66,9 +77,9 @@ export async function uniqueName(tx: Change, destination: FolderInput, except = 
   const name = validName(destination.name);
   const { results } = await tx
     .sql(
-      `SELECT json_extract(data,'$.name') AS name FROM current WHERE kind='item'
-  AND json_extract(data,'$.space')=? AND coalesce(json_extract(data,'$.parent'),'')=?
-  AND json_extract(data,'$.removed') IS NULL AND id<>?`,
+      `SELECT item_name AS name FROM current WHERE kind='item'
+  AND space=? AND coalesce(parent,'')=?
+  AND removed IS NULL AND id<>?`,
       space,
       parent ?? "",
       except,
@@ -88,9 +99,7 @@ export async function uniqueName(tx: Change, destination: FolderInput, except = 
 }
 
 export async function folder(env: Env, token: string, input: FolderInput) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    writable(await access(tx, me, input.space));
+  return spaceTx(env, token, input.space, { write: true }, async (tx, me) => {
     await ancestors(tx, input);
     const item: DriveItem = {
       id: opaque(),
@@ -108,8 +117,7 @@ export async function folder(env: Env, token: string, input: FolderInput) {
 }
 
 export async function organize(env: Env, token: string, input: Move) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
+  return memberTx(env, token, async (tx, me) => {
     const item = await tx.get("item", input.id);
     requireThat(item && !item.removed);
     writable(await access(tx, me, item.space));
@@ -128,38 +136,71 @@ export async function organize(env: Env, token: string, input: Move) {
   });
 }
 
+const CHILDREN_SQL = `SELECT data FROM current WHERE kind='item'
+  AND space=? AND coalesce(parent,'')=? AND removed IS NULL
+  ORDER BY sub_kind DESC, item_name, id`;
+
 export async function drive(env: Env, token: string, input: Path & { item?: string }) {
-  return transact(env, async (tx) => {
-    await access(tx, await actor(tx, token), input.space);
-    let parent = input.parent;
-    if (input.item) {
-      const item = await tx.get("item", input.item);
-      requireThat(item && item.kind === "file" && item.space === input.space && !item.removed);
-      parent = item.parent;
-    }
-    const path = await ancestors(tx, { space: input.space, parent });
-    const items = await tx.list(
-      "item",
-      `json_extract(data,'$.space')=? AND coalesce(json_extract(data,'$.parent'),'')=?
-   AND json_extract(data,'$.removed') IS NULL ORDER BY json_extract(data,'$.kind') DESC,json_extract(data,'$.name'),id`,
-      input.space,
-      parent ?? "",
+  const itemId = input.item;
+  if (!itemId) {
+    const { results } = await readBatch(env, (db, now) => [
+      actorStmt(db, token, now),
+      db.prepare("SELECT data FROM current WHERE kind='space' AND id=?").bind(input.space),
+      ...(input.parent ? [db.prepare(ANCESTORS_SQL).bind(input.parent)] : []),
+      db.prepare(CHILDREN_SQL).bind(input.space, input.parent ?? ""),
+    ]);
+    const me = requireActor(results[0] as D1Result<{ data: string }>);
+    const space = parseRow<Space>(results[1] as D1Result<{ data: string }>);
+    requireThat(space && canRead(space, me));
+    const path = input.parent
+      ? buildPath(results[2].results as { data: string }[], input.space, input.parent)
+      : [];
+    const items = parseRows<DriveItem>(results[input.parent ? 3 : 2] as D1Result<{ data: string }>);
+    return { path, items };
+  }
+  return readConsistent(env, async (r) => {
+    const [actorRes, spaceRes, itemRes] = await r.batch([
+      r.actor(token),
+      r.getStmt("space", input.space),
+      r.getStmt("item", itemId),
+    ]);
+    const me = requireActor(actorRes as D1Result<{ data: string }>);
+    const space = parseRow<Space>(spaceRes as D1Result<{ data: string }>);
+    requireThat(space && canRead(space, me));
+    const item = parseRow<DriveItem>(itemRes as D1Result<{ data: string }>);
+    requireThat(item && item.kind === "file" && item.space === input.space && !item.removed);
+    const parent = item.parent;
+    const wave2 = await r.batch(
+      [
+        ...(parent ? [r.sql(ANCESTORS_SQL, parent)] : []),
+        r.sql(CHILDREN_SQL, input.space, parent ?? ""),
+      ],
+      { verify: true },
     );
+    const path = parent
+      ? buildPath(wave2[0].results as { data: string }[], input.space, parent)
+      : [];
+    const items = parseRows<DriveItem>(wave2[parent ? 1 : 0] as D1Result<{ data: string }>);
     return { path, items };
   });
 }
 
-export async function resolveItems(tx: Change, member: Member, ids: string[]) {
+export async function resolveItems(
+  tx: Change,
+  member: Member,
+  ids: string[],
+  visibleSpaces?: string[],
+) {
   if (!ids.length) return {} as Record<string, DriveItem>;
-  const spaces = (await tx.list("space"))
-    .filter((space) => canRead(space, member))
-    .map((room) => room.id);
+  const spaces =
+    visibleSpaces ??
+    (await tx.list("space")).filter((space) => canRead(space, member)).map((room) => room.id);
   const links = await tx.list(
     "item",
     `id IN (SELECT value FROM json_each(?))
-   AND json_extract(data,'$.space') IN (SELECT value FROM json_each(?))
-   AND json_extract(data,'$.removed') IS NULL`,
-    JSON.stringify(ids),
+   AND space IN (SELECT value FROM json_each(?))
+   AND removed IS NULL`,
+    JSON.stringify([...new Set(ids)]),
     JSON.stringify(spaces),
   );
   return Object.fromEntries(links.map((item) => [item.id, item]));
@@ -171,18 +212,43 @@ interface LinkQuery {
 }
 
 export async function links(env: Env, token: string, { ids, destination }: LinkQuery) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    if (destination) {
-      const space = await access(tx, me, destination.space);
-      requireThat(
-        me.id === destination.member && summary(space, me).accessSince === destination.accessSince,
+  const unique = [...new Set(ids)];
+  const { results } = await readBatch(env, (db, now) => {
+    const stmts: D1PreparedStatement[] = [
+      actorStmt(db, token, now),
+      db.prepare("SELECT data FROM current WHERE kind='space'"),
+    ];
+    if (destination?.post)
+      stmts.push(
+        db.prepare("SELECT data FROM current WHERE kind='post' AND id=?").bind(destination.post),
       );
-      if (destination.post) {
-        const post = await tx.get("post", destination.post);
-        requireThat(post && post.space === space.id && !post.trashed);
-      }
-    }
-    return resolveItems(tx, me, ids);
+    if (unique.length)
+      stmts.push(
+        db
+          .prepare(
+            "SELECT data FROM current WHERE kind='item' AND removed IS NULL AND id IN (SELECT value FROM json_each(?))",
+          )
+          .bind(JSON.stringify(unique)),
+      );
+    return stmts;
   });
+  const me = requireActor(results[0] as D1Result<{ data: string }>);
+  const allSpaces = parseRows<Space>(results[1] as D1Result<{ data: string }>);
+  const readable = new Map(allSpaces.filter((s) => canRead(s, me)).map((s) => [s.id, s]));
+  let idx = 2;
+  if (destination) {
+    const space = readable.get(destination.space);
+    requireThat(
+      space &&
+        me.id === destination.member &&
+        summary(space, me).accessSince === destination.accessSince,
+    );
+    if (destination.post) {
+      const post = parseRow<Post>(results[idx++] as D1Result<{ data: string }>);
+      requireThat(post && post.space === space.id && !post.trashed);
+    }
+  }
+  if (!unique.length) return {} as Record<string, DriveItem>;
+  const items = parseRows<DriveItem>(results[idx] as D1Result<{ data: string }>);
+  return Object.fromEntries(items.filter((i) => readable.has(i.space)).map((i) => [i.id, i]));
 }

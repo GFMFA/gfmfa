@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { call, useTask } from "./api.ts";
 import { Dialog, ErrorText, Popover, Switch } from "./Controls.tsx";
-import { glideHandlers } from "./motion.ts";
 import { onDemand, Page } from "./Page.tsx";
 import { NewPost, PostList } from "./PostList.tsx";
 import { navigate, useLocation } from "./router.ts";
-import { type Summary, spacePath } from "./scope.ts";
 import { refreshHome, useReturnScroll } from "./session.ts";
+import { glideHandlers, type Summary, spacePath } from "./ui.tsx";
 
 export function SpaceIcon({ space }: { space?: Summary }) {
   const name = !space ? "all" : space.commons ? "commons" : space.private ? "private" : "open";

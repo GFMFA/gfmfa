@@ -2,11 +2,9 @@ import { useContext, useState } from "react";
 import type { Prose } from "../content.ts";
 import type { Entry } from "../records.ts";
 import { call, useLoad, useTask } from "./api.ts";
-import { Blocks } from "./Blocks.tsx";
+import { Blocks, ReadContext, Text } from "./Blocks.tsx";
 import { Dialog, ErrorText } from "./Controls.tsx";
-import { ReadContext } from "./Inline.tsx";
-import type { Summary } from "./scope.ts";
-import { Text } from "./Text.tsx";
+import type { Summary } from "./ui.tsx";
 
 export function Checklist({
   entry,

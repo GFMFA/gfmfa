@@ -1,6 +1,15 @@
 import type { Env } from "../cloudflare.config.ts";
-import { type Change, requireThat, transact } from "./database.ts";
-import type { Invitation } from "./records.ts";
+import { unreadCountSql } from "./activity.ts";
+import {
+  actorStmt,
+  type Change,
+  parseRows,
+  readBatch,
+  requireActor,
+  requireThat,
+  transact,
+} from "./database.ts";
+import type { Invitation, Space } from "./records.ts";
 import { canRead, newSpace, summary } from "./scope.ts";
 import { digest, opaque, same } from "./secrets.ts";
 
@@ -13,7 +22,7 @@ export function invitationState(item: Invitation, now: number) {
 }
 
 async function recipient(tx: Change, env: Env, email: string, invitation?: string) {
-  const [member] = await tx.list("member", "json_extract(data,'$.email')=?", email);
+  const [member] = await tx.list("member", "email=?", email);
   if (member) return member.active && email.includes("@") ? member : null;
   if (invitation) {
     const item = await tx.get("invitation", invitation);
@@ -87,8 +96,7 @@ export async function sendDue(env: Env, time: number, offline = false) {
     (tx) =>
       tx.list(
         "challenge",
-        `json_extract(data,'$.due')<=? AND (json_extract(data,'$.operator') IS NOT NULL)=?
-  ORDER BY json_extract(data,'$.due') LIMIT 20`,
+        `due<=? AND (json_extract(data,'$.operator') IS NOT NULL)=? ORDER BY due LIMIT 20`,
         time,
         Number(offline),
       ),
@@ -226,28 +234,24 @@ export async function join(
       tx.audit(id, "redeem", invite.auditId);
       tx.put("invitation", { ...invite, redeemed: [...invite.redeemed, id], due: null });
     }
+    const cleanReal = realName.trim();
+    const cleanDisplay = displayName?.trim() ?? "";
+    const { nameKeys } = await import("./pinyin.ts");
     tx.put("member", {
       id,
       profileVersion: 1,
       email: claim.email,
-      realName: realName.trim(),
-      displayName: displayName?.trim() ?? "",
+      realName: cleanReal,
+      displayName: cleanDisplay,
       bio: "",
       contacts: "",
       orgAdmin: target === "bootstrap",
       active: true,
       activation: tx.revision + 1,
+      keys: nameKeys(cleanReal, cleanDisplay),
     });
     return signIn(tx, id);
   });
-}
-
-export async function actor(tx: Change, token: string) {
-  const session = await tx.get("session", token);
-  requireThat(session && session.expires > tx.now, "请重新登录。", 401);
-  const member = await tx.get("member", session.member);
-  requireThat(member?.active, "请重新登录。", 401);
-  return member;
 }
 
 export async function home(
@@ -255,18 +259,24 @@ export async function home(
   token: string,
   { descriptions }: { descriptions?: boolean } = {},
 ) {
-  return transact(env, async (tx) => {
-    const me = await actor(tx, token);
-    const all = await tx.list("space");
-    const spaces = all
-      .filter((space) => canRead(space, me))
-      .sort((a, b) => Number(b.commons) - Number(a.commons) || a.created - b.created);
-    return {
-      me,
-      spaces: spaces.map((space) => ({
-        ...summary(space, me),
-        ...(descriptions && { description: space.description }),
-      })),
-    };
-  });
+  const { results, revision } = await readBatch(env, (db, now) => [
+    actorStmt(db, token, now),
+    db.prepare("SELECT data FROM current WHERE kind='space'"),
+    unreadCountSql(db, token, now),
+  ]);
+  const me = requireActor(results[0] as D1Result<{ data: string }>);
+  const all = parseRows<Space>(results[1] as D1Result<{ data: string }>);
+  const unread = (results[2].results[0] as { n: number } | undefined)?.n ?? 0;
+  const spaces = all
+    .filter((space) => canRead(space, me))
+    .sort((a, b) => Number(b.commons) - Number(a.commons) || a.created - b.created);
+  return {
+    me,
+    unread,
+    revision,
+    spaces: spaces.map((space) => ({
+      ...summary(space, me),
+      ...(descriptions && { description: space.description }),
+    })),
+  };
 }

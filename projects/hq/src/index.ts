@@ -1,15 +1,20 @@
+import { z } from "zod";
 import type { Env } from "../cloudflare.config.ts";
+import { activity } from "./activity.ts";
 import { home, invitationState, sendDue } from "./admission.ts";
 import { collect } from "./collection.ts";
 import { Refusal, transact } from "./database.ts";
+import { directory } from "./directory.ts";
+import { drive } from "./drive.ts";
 import { endpoint } from "./http.ts";
 import { sendInvitations } from "./invitations.ts";
 import { reconcile } from "./ledger.ts";
-import { mark } from "./mark.ts";
 import { media } from "./media.ts";
 import { retire, snapshot } from "./operations/backup.ts";
 import { runOperation } from "./operations/commands.ts";
 import { closed } from "./operations/control.ts";
+import { myPosts, posts, readPost } from "./posts.ts";
+import { mark } from "./recognition.ts";
 import { expireTrash } from "./trash.ts";
 
 function cookie(request: Request) {
@@ -21,29 +26,169 @@ export interface Start {
   mark?: string;
   invitation?: { id: string; state: "valid" | "expired" | "revoked" | "exhausted" | "unavailable" };
   home?: Awaited<ReturnType<typeof home>>;
+  initial?: { name: string; key: string; data: unknown };
 }
 
-async function page(request: Request, env: Env, id?: string) {
-  const token = cookie(request);
-  const start: Start = id
-    ? { name: "HQ" }
-    : { name: [env.ORG_SHORT_NAME, "HQ"].filter(Boolean).join(" "), mark };
-  if (token) {
-    try {
-      start.home = await home(env, token, {
-        descriptions: new URL(request.url).pathname === "/spaces",
-      });
-    } catch (error) {
-      if (!(error instanceof Refusal && error.status === 401)) throw error;
-    }
+const uuid = z.uuid();
+
+function postInitialRequest(post: string, q: URLSearchParams) {
+  const viewParam = q.get("view");
+  const view: "discussion" | "gallery" | "table" =
+    viewParam === "gallery" || viewParam === "table" ? viewParam : "discussion";
+  const orderParam = view === "discussion" ? q.get("order") : q.get(view);
+  const allowGrouped = view === "discussion" && orderParam === "grouped";
+  const order: "oldest" | "newest" | "grouped" = allowGrouped
+    ? "grouped"
+    : orderParam === "newest"
+      ? "newest"
+      : "oldest";
+  const target = q.get("target") || undefined;
+  if (target && !uuid.safeParse(target).success) return null;
+  return {
+    name: "readPost" as const,
+    input: {
+      id: post,
+      order,
+      target,
+      cursor: undefined,
+      view,
+      filter: view === "table" ? "" : undefined,
+    },
+  };
+}
+
+// Match the client's initial useLoad key to eliminate the cold-load CSR waterfall.
+function initialRequest(url: URL) {
+  const path = url.pathname;
+  const q = url.searchParams;
+  if (path === "/members") return { name: "directory" as const, input: {} };
+  if (path === "/activity") return { name: "activity" as const, input: {} };
+  if (path === "/me/posts") return { name: "myPosts" as const, input: {} };
+  const space = path === "/" ? "commons" : path.startsWith("/s/") ? path.slice(3) : undefined;
+  if (!space || (space !== "commons" && !uuid.safeParse(space).success)) return null;
+  const post = q.get("post");
+  if (post && uuid.safeParse(post).success) return postInitialRequest(post, q);
+  const tab = q.get("tab");
+  if (tab === "drive") {
+    const parent = q.get("folder") || undefined;
+    const item = q.get("item") || undefined;
+    if ((parent && !uuid.safeParse(parent).success) || (item && !uuid.safeParse(item).success))
+      return null;
+    return { name: "drive" as const, input: { space, parent, item } };
   }
-  if (id) {
-    if (start.home) return Response.redirect(`${env.ORIGIN}/`, 303);
-    start.invitation = await transact(env, async (tx) => {
+  if (!tab || tab === "posts") {
+    const order: "activity" | "created" = q.get("sort") === "created" ? "created" : "activity";
+    return { name: "posts" as const, input: { space, order } };
+  }
+  return null;
+}
+
+async function runInitial(env: Env, token: string, url: URL) {
+  const plan = initialRequest(url);
+  if (!plan) return undefined;
+  try {
+    let data: unknown;
+    switch (plan.name) {
+      case "posts":
+        data = await posts(env, token, plan.input);
+        break;
+      case "readPost":
+        data = await readPost(env, token, plan.input);
+        break;
+      case "drive":
+        data = await drive(env, token, plan.input);
+        break;
+      case "directory":
+        data = await directory(env, token, {});
+        break;
+      case "activity":
+        data = await activity(env, token);
+        break;
+      case "myPosts":
+        data = await myPosts(env, token);
+        break;
+    }
+    return { name: plan.name, key: JSON.stringify(plan.input), data };
+  } catch (error) {
+    if (error instanceof Refusal && [401, 403, 404].includes(error.status)) return undefined;
+    throw error;
+  }
+}
+
+async function loadInvitation(
+  env: Env,
+  id: string,
+  method: string,
+): Promise<{ invitation?: Start["invitation"]; early?: Response }> {
+  try {
+    const invitation: NonNullable<Start["invitation"]> = await transact(env, async (tx) => {
       const item = await tx.get("invitation", id);
       return { id, state: item ? invitationState(item, tx.now) : ("unavailable" as const) };
     });
+    return { invitation };
+  } catch (error) {
+    if (error instanceof Refusal && error.status === 503) return { early: unavailable(method) };
+    throw error;
   }
+}
+
+async function hydrateSession(request: Request, env: Env, start: Start, id?: string) {
+  const token = cookie(request);
+  if (!token) return undefined;
+  const url = new URL(request.url);
+  try {
+    const [loadedHome, initial] = await Promise.all([
+      home(env, token, { descriptions: url.pathname === "/spaces" }),
+      !id && request.method === "GET" ? runInitial(env, token, url) : undefined,
+    ]);
+    const initialThrough =
+      initial?.data &&
+      typeof initial.data === "object" &&
+      "through" in initial.data &&
+      typeof initial.data.through === "number"
+        ? initial.data.through
+        : 0;
+    start.home =
+      initialThrough > loadedHome.revision
+        ? await home(env, token, { descriptions: url.pathname === "/spaces" })
+        : loadedHome;
+    if (initial) start.initial = initial;
+  } catch (error) {
+    if (error instanceof Refusal && error.status === 503) return unavailable(request.method);
+    if (!(error instanceof Refusal && error.status === 401)) throw error;
+  }
+  return undefined;
+}
+
+async function hydrateStart(
+  request: Request,
+  env: Env,
+  start: Start,
+  id?: string,
+): Promise<Response | undefined> {
+  const sessionEarly = await hydrateSession(request, env, start, id);
+  if (sessionEarly) return sessionEarly;
+  if (id) {
+    if (start.home) return Response.redirect(`${env.ORIGIN}/`, 303);
+    const loaded = await loadInvitation(env, id, request.method);
+    if (loaded.early) return loaded.early;
+    start.invitation = loaded.invitation;
+    return undefined;
+  }
+  if (start.home) return undefined;
+  const isClosed = await closed(env).catch(() => {
+    console.error("Cannot read the HQ maintenance gate. Check D1 availability.");
+    return true;
+  });
+  return isClosed ? unavailable(request.method) : undefined;
+}
+
+async function page(request: Request, env: Env, id?: string) {
+  const start: Start = id
+    ? { name: "HQ" }
+    : { name: [env.ORG_SHORT_NAME, "HQ"].filter(Boolean).join(" "), mark };
+  const early = await hydrateStart(request, env, start, id);
+  if (early) return early;
   const file = await env.ASSETS.fetch(`${env.ORIGIN}/index.html`);
   if (!file.ok) throw new Error("Missing HQ shell");
   const title = id ? "受邀加入 HQ" : start.name.replaceAll("&", "&amp;").replaceAll("<", "&lt;");
@@ -56,6 +201,10 @@ async function page(request: Request, env: Env, id?: string) {
           mark +
           '" fill="white"/></svg>',
       );
+  const payload = JSON.stringify(start)
+    .replaceAll("<", "\\u003c")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
   const html = (await file.text())
     .replace('href="data:,"', () => `href="${icon}"`)
     .replace(
@@ -67,11 +216,11 @@ async function page(request: Request, env: Env, id?: string) {
         label +
         '"><meta name="application-name" content="' +
         label +
-        '"><meta name="hq" content="' +
-        encodeURIComponent(JSON.stringify(start)) +
-        '">',
+        '"><script id="hq-start" type="application/json">' +
+        payload +
+        "</script>",
     );
-  const media = new URL(env.MEDIA_ORIGIN).origin;
+  const mediaOrigin = new URL(env.MEDIA_ORIGIN).origin;
   const policy = [
     "default-src 'none'",
     "base-uri 'none'",
@@ -82,9 +231,9 @@ async function page(request: Request, env: Env, id?: string) {
     "style-src 'self' 'unsafe-inline'",
     "worker-src 'self'",
     "font-src 'self'",
-    `img-src 'self' data: blob: ${media}`,
-    `connect-src 'self' ${media}`,
-    `frame-src ${media}`,
+    `img-src 'self' data: blob: ${mediaOrigin}`,
+    `connect-src 'self' ${mediaOrigin}`,
+    `frame-src ${mediaOrigin}`,
   ].join("; ");
   return new Response(request.method === "HEAD" ? null : html, {
     headers: {
@@ -93,6 +242,39 @@ async function page(request: Request, env: Env, id?: string) {
       "Referrer-Policy": "no-referrer",
       "Content-Security-Policy": policy,
       "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+function staticAsset(env: Env, request: Request, path: string, isMedia: boolean) {
+  if (request.method !== "GET" && request.method !== "HEAD") return null;
+  if (!path.startsWith("/assets/")) return null;
+  return env.ASSETS.fetch(env.ORIGIN + path).then((asset) => {
+    const headers = new Headers(asset.headers);
+    headers.set("X-Content-Type-Options", "nosniff");
+    if (asset.ok && /-[\w-]{8,}\.(?:js|mjs|css)$/.test(path)) {
+      headers.set("Cache-Control", "public, max-age=31536000, immutable");
+    }
+    if (isMedia) {
+      headers.set("Referrer-Policy", "no-referrer");
+      headers.set("Content-Security-Policy", "sandbox; default-src 'none'");
+      headers.set("Access-Control-Allow-Origin", "*");
+      headers.set("Cross-Origin-Resource-Policy", "cross-origin");
+    }
+    return new Response(request.method === "HEAD" ? null : asset.body, {
+      status: asset.status,
+      headers,
+    });
+  });
+}
+
+function unavailable(method: string) {
+  return new Response(method === "HEAD" ? null : "服务暂停，请稍后再试。", {
+    status: 503,
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "private, no-store",
+      "Retry-After": "60",
     },
   });
 }
@@ -126,32 +308,14 @@ export default {
     }
   },
   async fetch(request: Request, env: Env): Promise<Response> {
-    if (
-      env.MAINTENANCE !== "open" ||
-      (await closed(env).catch(() => {
-        console.error("Cannot read the HQ maintenance gate. Check D1 availability.");
-        return true;
-      }))
-    )
-      return new Response(request.method === "HEAD" ? null : "服务暂停，请稍后再试。", {
-        status: 503,
-        headers: {
-          "Content-Type": "text/plain; charset=utf-8",
-          "Cache-Control": "private, no-store",
-          "Retry-After": "60",
-        },
-      });
+    if (env.MAINTENANCE !== "open") return unavailable(request.method);
     const { pathname: path, origin } = new URL(request.url);
-    if (origin === env.MEDIA_ORIGIN) return media(env, request);
-    if (origin !== env.ORIGIN) return new Response(null, { status: 404 });
-    if (path.startsWith("/assets/")) {
-      const asset = await env.ASSETS.fetch(request.url);
-      if (!asset.ok || !/-[\w-]{8,}\.(js|css)$/.test(path)) return asset;
-      const response = new Response(asset.body, asset);
-      response.headers.set("Cache-Control", "public, max-age=31536000, immutable");
-      response.headers.set("X-Content-Type-Options", "nosniff");
-      return response;
-    }
+    const isMedia = origin === env.MEDIA_ORIGIN;
+    if (!isMedia && origin !== env.ORIGIN) return new Response(null, { status: 404 });
+    // Hashed static bundles contain no private data; serve without hitting D1.
+    const asset = staticAsset(env, request, path, isMedia);
+    if (asset) return asset;
+    if (isMedia) return media(env, request);
     const invitation = path.match(/^\/join\/([a-f0-9-]+)$/);
     if (["GET", "HEAD"].includes(request.method)) return page(request, env, invitation?.[1]);
     if (path.startsWith("/upload/"))

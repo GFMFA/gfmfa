@@ -3,19 +3,19 @@ import type { Calls } from "../http.ts";
 import type { Entry } from "../records.ts";
 import { Actions } from "./Actions.tsx";
 import { call } from "./api.ts";
-import { Blocks } from "./Blocks.tsx";
+import { Blocks, EntryPreview, ReadContext } from "./Blocks.tsx";
 import { ErrorText, Loading, Switch, Unavailable } from "./Controls.tsx";
-import { EntryPreview, ReadContext } from "./Inline.tsx";
 import { arrive, OrderMenu, usePostPage, usePostPath, views } from "./Navigation.tsx";
 import { Composer } from "./Page.tsx";
 import { Byline } from "./Profiles.tsx";
 import { ReactionPicker, Responses } from "./Responses.tsx";
 import { syncLocation } from "./router.ts";
-import { type Summary, spacePath } from "./scope.ts";
 import { restoreScroll } from "./session.ts";
-import { stamp } from "./stamp.ts";
+import { type Summary, spacePath, stamp } from "./ui.tsx";
 import { Checklist, Versions } from "./Versions.tsx";
 import Visuals from "./Visuals.tsx";
+import "./reading.css";
+import "./identity.css";
 
 type Reading = Calls["readPost"]["output"];
 

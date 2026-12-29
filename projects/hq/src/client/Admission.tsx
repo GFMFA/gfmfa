@@ -1,7 +1,7 @@
 import { type SubmitEvent, useLayoutEffect, useRef, useState } from "react";
 import type { Start } from "../index.ts";
 import { call, HttpError } from "./api.ts";
-import { Mark } from "./Mark.tsx";
+import { Mark } from "./ui.tsx";
 import "./identity.css";
 
 const invalid = {

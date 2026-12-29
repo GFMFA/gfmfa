@@ -5,7 +5,7 @@ import type { DriveItem } from "../records.ts";
 import { call, HttpError, NetworkError, useLoad } from "./api.ts";
 import { Dialog, ErrorText } from "./Controls.tsx";
 import { Glyph } from "./Folders.tsx";
-import { VisibleSpaces } from "./scope.ts";
+import { VisibleSpaces } from "./ui.tsx";
 
 export function pointer(item: DriveItem): Reference {
   return {

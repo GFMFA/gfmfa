@@ -1,19 +1,23 @@
 import { useEffect, useState } from "react";
 import type { Start } from "../index.ts";
-import { useLoad } from "./api.ts";
+import { call } from "./api.ts";
 import { FirstLoad, Popover, Unavailable } from "./Controls.tsx";
-import { Mark } from "./Mark.tsx";
-import { glideHandlers } from "./motion.ts";
 import { onDemand, Page } from "./Page.tsx";
 import { Avatar } from "./Profiles.tsx";
 import { useLocation } from "./router.ts";
 import { SpaceIcon, SpacePage, Spaces } from "./Spaces.tsx";
-import { CurrentMember, type Summary, spacePath, VisibleSpaces } from "./scope.ts";
 import { deviceStorage, useSession } from "./session.ts";
+import {
+  CurrentMember,
+  glideHandlers,
+  Mark,
+  type Summary,
+  spacePath,
+  VisibleSpaces,
+} from "./ui.tsx";
 import "./shell.css";
 import "./controls.css";
 import "./lists.css";
-import "./reading.css";
 
 type Home = NonNullable<Start["home"]>;
 const navigation = performance.getEntriesByType("navigation")[0] as
@@ -94,16 +98,32 @@ function Rail({ path, spaces }: { path: string; spaces: Summary[] }) {
   );
 }
 
-function Attention({ path }: { path: string }) {
-  const { data: count, reload } = useLoad("unread", {});
+function Attention({
+  path,
+  count,
+  setCount,
+}: {
+  path: string;
+  count: number;
+  setCount: (n: number) => void;
+}) {
   useEffect(() => {
-    window.addEventListener("hq-refresh", reload);
-    window.addEventListener("hq-attention", reload);
-    return () => {
-      window.removeEventListener("hq-refresh", reload);
-      window.removeEventListener("hq-attention", reload);
+    const onCount = (e: Event) => {
+      const value = (e as CustomEvent<number>).detail;
+      if (typeof value === "number") setCount(value);
     };
-  }, [reload]);
+    const onAttention = () => {
+      call("unread", {})
+        .then(setCount)
+        .catch(() => {});
+    };
+    window.addEventListener("hq-unread", onCount);
+    window.addEventListener("hq-attention", onAttention);
+    return () => {
+      window.removeEventListener("hq-unread", onCount);
+      window.removeEventListener("hq-attention", onAttention);
+    };
+  }, [setCount]);
   return (
     <a
       className="end attention"
@@ -133,6 +153,7 @@ export default function Shell({
   const update = (changed: Summary) =>
     setSpaces((previous) => previous.map((s) => (s.id === changed.id ? changed : s)));
   const [me, setMe] = useState(home.me);
+  const [unread, setUnread] = useState(home.unread);
   const refresh = useSession(home, setSpaces, setMe);
   const space = spaces.find((s) => path === spacePath(s.id));
   const display = me.displayName || me.realName;
@@ -167,7 +188,7 @@ export default function Shell({
           >
             <Links spaces={spaces} path={path} />
           </Popover>
-          <Attention path={path} />
+          <Attention path={path} count={unread} setCount={setUnread} />
           <a
             className="members"
             href="/members"

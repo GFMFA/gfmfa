@@ -3,6 +3,7 @@ import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
 const origin = process.env.ORIGIN ?? "https://hq.test";
 const media = process.env.MEDIA_ORIGIN ?? "https://media.hq.test";
+const maintenance = process.env.HQ_MAINTENANCE ?? "open";
 
 const config = defineConfig({
   worker: {
@@ -17,7 +18,10 @@ const config = defineConfig({
         : [],
     triggers: [triggers.scheduled({ schedule: "* * * * *" })],
     observability: { enabled: true, logs: { enabled: true, invocationLogs: false } },
-    assets: { runWorkerFirst: true, htmlHandling: "none" },
+    assets: {
+      runWorkerFirst: maintenance === "open" ? ["/*", "!/assets/*"] : true,
+      htmlHandling: "none",
+    },
     env: {
       ASSETS: bindings.assets(),
       DB: bindings.d1({ id: process.env.HQ_D1_ID }),
@@ -29,7 +33,7 @@ const config = defineConfig({
       GOOGLE_CLIENT_ID: bindings.secret(),
       GOOGLE_CLIENT_SECRET: bindings.secret(),
       DRIVE_ROOT: bindings.secret(),
-      MAINTENANCE: bindings.text(process.env.HQ_MAINTENANCE ?? "open"),
+      MAINTENANCE: bindings.text(maintenance),
       MAX_BYTES: bindings.text(process.env.MAX_BYTES ?? "1073741824"),
       MEDIA_ORIGIN: bindings.text(media),
       ORIGIN: bindings.text(origin),

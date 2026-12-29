@@ -11,17 +11,17 @@ const day = 86400000;
 const free = `NOT EXISTS (
  SELECT 1 FROM pins JOIN snapshots s ON s.id=pins.snapshot WHERE pins.physical=current.id AND s.state!='retired'
 ) AND NOT EXISTS (
- SELECT 1 FROM current h WHERE h.kind='handle' AND json_extract(h.data,'$.physical')=current.id
+ SELECT 1 FROM current h WHERE h.kind='handle' AND h.physical=current.id
 ) AND NOT EXISTS (
- SELECT 1 FROM current l WHERE l.kind='transfer' AND json_extract(l.data,'$.physical')=current.id
- AND json_extract(l.data,'$.handle') IS NULL AND json_extract(l.data,'$.expires')>?
+ SELECT 1 FROM current l WHERE l.kind='transfer' AND l.physical=current.id
+ AND json_extract(l.data,'$.handle') IS NULL AND l.expires>?
 )`;
 
 async function acquire(env: Env, time: number) {
   return transact(env, async (tx) => {
     const candidates = await tx.list(
       "physical",
-      `(json_extract(data,'$.state')='live' OR json_extract(data,'$.expires')<=?)
+      `(json_extract(data,'$.state')='live' OR expires<=?)
     AND ${free} ORDER BY since LIMIT 24`,
       time,
       time,
@@ -95,7 +95,7 @@ async function compact(tx: Change, time: number) {
     .sql(
       `SELECT rowid AS n FROM records
     WHERE until IS NULL AND kind IN ('session','proof','challenge','grant','media')
-      AND json_extract(data,'$.expires')<=?
+      AND expires<=?
     UNION ALL SELECT rowid AS n FROM records WHERE until IS NOT NULL
     AND (kind IN ('challenge','invitation','transfer') OR NOT EXISTS (
       SELECT 1 FROM snapshots WHERE state IN ('ready','building')
@@ -119,8 +119,8 @@ async function releaseExpired(env: Env, time: number) {
     await compact(tx, time);
     const rows = await tx
       .sql(
-        `SELECT id FROM current WHERE kind='handle' AND json_extract(data,'$.kind')='draft'
-   AND json_extract(data,'$.expires')<=? LIMIT 100`,
+        `SELECT id FROM current WHERE kind='handle' AND sub_kind='draft'
+   AND expires<=? LIMIT 100`,
         time,
       )
       .all<{ id: string }>();
