@@ -125,7 +125,7 @@ Use this path only with both hosts independently blocked and the deployment main
 ### Evaluate the result
 
 - A successful restore enforces later purges, disposals and revocations, preserves independent copies and applies the original Trash deadlines. Keep the original database and retired writers isolated.
-- The recovered database retires prior online snapshots, including any missing from an earlier bookmark. Verify the new snapshot and confirm the next cleanup removes the retired objects. Keep the independent ledger and the external cold copy.
+- After recovery, the catalog excludes previous online snapshots. Keep the original receipts. HQ retains the old objects until a verified replacement publishes. An erasure during replay or later invalidates prior copies immediately. Confirm the next sweep removes retired objects. Keep the independent ledger and the external cold copy.
 - If the receipt reports `needsRecovery`, use that UUID as `$member` for the sole Org Admin procedure. The database is already paused. A restored email change invalidates the old address. A peer Org Admin handles other affected Members through verified recovery.
 - Use a recovery point less than 30 days old at reopening. If that window ends during isolation or account recovery, restore a newer point. The ledger alone cannot exclude an intervening Trash event that expired during an outage.
 - On a missing part, check its digest against the original manifest. On a ledger gap, conflicting outcome, unexpected head or missing roster, verify the original data and the writer boundary. If evidence is incomplete, stay closed. Never infer rejection from a timeout or a missing row in an older database. Never edit the gate or ledger to bypass a refusal.

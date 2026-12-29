@@ -260,6 +260,7 @@ export async function snapshot(env: Env, time = Date.now(), daily = false) {
     if (current !== "building") return;
     tx.writes.push(
       tx.sql("UPDATE snapshots SET state='ready',hash=? WHERE id=?", hash, info.id),
+      tx.sql("UPDATE snapshots SET state='retired' WHERE state='prior'"),
       tx.sql(
         `WITH daily AS (
   SELECT id,at,row_number() OVER(PARTITION BY at / 86400000 ORDER BY at DESC,cutoff DESC) AS rank
@@ -275,8 +276,9 @@ export async function snapshot(env: Env, time = Date.now(), daily = false) {
 }
 
 // A replacement database or an earlier bookmark cannot name every online
-// snapshot. Register the prior generation for cleanup while writers are fenced.
-export async function retirePriorSnapshots(env: Env, epoch: number) {
+// snapshot. Keep those objects out of the catalog until a verified replacement
+// publishes. A failed or skipped export cannot release them.
+export async function holdPriorSnapshots(env: Env, epoch: number) {
   let cursor: string | undefined;
   do {
     const page = await env.VAULT.list({ prefix: "snapshots/", delimiter: "/", cursor });
@@ -287,7 +289,7 @@ export async function retirePriorSnapshots(env: Env, epoch: number) {
     if (ids.length) {
       await env.DB.prepare(
         `INSERT OR IGNORE INTO snapshots(id,at,cutoff,state)
-        SELECT value,0,0,'retired' FROM json_each(?)
+        SELECT value,0,0,'prior' FROM json_each(?)
         WHERE EXISTS (SELECT 1 FROM gate WHERE id=1 AND closed=1 AND epoch=?)`,
       )
         .bind(JSON.stringify(ids), epoch)

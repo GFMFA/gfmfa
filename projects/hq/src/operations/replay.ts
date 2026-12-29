@@ -1,6 +1,6 @@
 import type { Env } from "../../cloudflare.config.ts";
 import { type Change, transact } from "../database.ts";
-import type { Effect } from "../ledger.ts";
+import { type Effect, erasesContent } from "../ledger.ts";
 import { resetIdentity } from "../members.ts";
 import { scrubSpace } from "../scope.ts";
 import { scrub, scrubItems } from "../trash.ts";
@@ -156,6 +156,8 @@ export async function replay(env: Env, epoch: number, effect: Effect, revision: 
       const generation = await tx.sql("SELECT epoch FROM gate WHERE id=1").first<number>("epoch");
       if (generation !== epoch)
         throw new OperatorError("Recovery fence changed. Check competing writers.");
+      if (erasesContent(effect))
+        tx.writes.push(tx.sql("UPDATE snapshots SET state='retired' WHERE state='prior'"));
       const target = effect.subject;
       switch (effect.kind) {
         case "rebind":

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { activity } from "../src/activity.ts";
 import { home, requestCode, verifyCode } from "../src/admission.ts";
 import { copy, copyPlan } from "../src/copy.ts";
@@ -390,4 +390,64 @@ test("online exports from a replaced database retire after the first clean recov
     assert.equal(await target.env.VAULT.head(key), null);
   }
   assert.equal((await inspectLedger(target.env)).committed.at(-1)?.effects[0].subject, post);
+});
+
+// https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#r2bucket
+async function sweepAfterFailedExport(t: TestContext, target: Site) {
+  t.mock.timers.tick(14 * 60_000);
+  await assert.rejects(snapshot(noWrites(target.env)));
+  t.mock.timers.tick(60_000);
+  await worker.scheduled({ scheduledTime: Date.now() }, target.env);
+}
+
+// #107. A failed export is never a replacement for the recovery point in R2.
+test("a sweep keeps the previous recovery point until a replacement succeeds", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 1) });
+  const source = await site();
+  await bootstrap(source.env, source.messages);
+  const original = await snapshot(source.env);
+  assert.ok(original);
+  const target = await isolated(source);
+  await restoreSnapshot(target.env, original, target.boundary);
+  await reopen(target.env);
+  await sweepAfterFailedExport(t, target);
+  assert.deepEqual(await snapshots(target.env), []);
+  assert.ok(await target.env.VAULT.head(original.key));
+  t.mock.timers.tick(15 * 60_000);
+  await worker.scheduled({ scheduledTime: Date.now() }, target.env);
+  assert.equal((await snapshots(target.env)).length, 1);
+  assert.equal(await target.env.VAULT.head(original.key), null);
+});
+
+// #107. Retirement of erased data takes precedence over availability of an older copy.
+test("a sweep drops superseded backups with erased data even when a new export failed", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 1) });
+  const source = await site();
+  const member = await bootstrap(source.env, source.messages);
+  const { post } = await publish(source.env, member, opening("临时内容"));
+  const original = await snapshot(source.env);
+  assert.ok(original);
+  const target = await isolated(source);
+  await restoreSnapshot(target.env, original, target.boundary);
+  await reopen(target.env);
+  const admin = await login(target, target.env.OWNER);
+  await erase(target.env, admin, { kind: "post", id: post, confirm: true, fromTrash: false });
+  await sweepAfterFailedExport(t, target);
+  assert.equal(await target.env.VAULT.head(original.key), null);
+});
+
+// #107. Committed erasures still invalidate exports when replay precedes the first sweep.
+test("a sweep removes an export invalidated by an erasure before database replacement", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 1) });
+  const source = await site();
+  const member = await bootstrap(source.env, source.messages);
+  const { post } = await publish(source.env, member, opening("临时内容"));
+  const original = await snapshot(source.env);
+  assert.ok(original);
+  await erase(source.env, member, { kind: "post", id: post, confirm: true, fromTrash: false });
+  const target = await isolated(source);
+  await restoreSnapshot(target.env, original, target.boundary);
+  await reopen(target.env);
+  await sweepAfterFailedExport(t, target);
+  assert.equal(await target.env.VAULT.head(original.key), null);
 });

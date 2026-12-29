@@ -52,7 +52,7 @@ CREATE TABLE snapshots (
  cutoff INTEGER NOT NULL,
  expiry INTEGER,
  hash TEXT,
- state TEXT NOT NULL CHECK(state IN ('building','ready','retired'))
+ state TEXT NOT NULL CHECK(state IN ('building','ready','prior','retired'))
 );
 CREATE TABLE pins (
  physical TEXT NOT NULL,

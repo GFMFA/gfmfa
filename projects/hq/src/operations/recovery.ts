@@ -5,9 +5,9 @@ import { opaque } from "../secrets.ts";
 import { expireTrash } from "../trash.ts";
 import {
   decode,
+  holdPriorSnapshots,
   type Manifest,
   readPart,
-  retirePriorSnapshots,
   type Snapshot,
   verifyCounts,
 } from "./backup.ts";
@@ -202,6 +202,7 @@ async function finish(
   cutoff: number,
   confirmed: Awaited<ReturnType<typeof healthyLedger>>,
 ) {
+  await holdPriorSnapshots(env, epoch);
   for (const event of confirmed.committed) {
     if (event.revision <= cutoff) continue;
     for (const effect of event.effects) await replay(env, epoch, effect, event.revision);
@@ -222,7 +223,6 @@ async function finish(
       .first();
     if (!exists) throw new OperatorError("Missing expiry evidence. Check for competing writers.");
   }
-  await retirePriorSnapshots(env, epoch);
   const current = await gate(env);
   if (missing) {
     const changed = await env.DB.prepare(
@@ -275,7 +275,8 @@ export async function restoreBookmark(env: Env, proof: string) {
     db.prepare(
       "DELETE FROM records WHERE kind IN ('session','invitation','challenge','proof','media','grant','transfer') OR (kind='handle' AND json_extract(data,'$.kind')='draft')",
     ),
-    db.prepare("UPDATE snapshots SET state='retired'"),
+    db.prepare("UPDATE snapshots SET state='prior' WHERE state='ready'"),
+    db.prepare("UPDATE snapshots SET state='retired' WHERE state='building'"),
     db
       .prepare("INSERT OR IGNORE INTO revisions(seq,at) VALUES(?,?)")
       .bind(boundary.revision, Date.now()),

@@ -1,5 +1,5 @@
 import type { Env } from "../cloudflare.config.ts";
-import { type Effect, prepare, resolveIntent } from "./ledger.ts";
+import { type Effect, erasesContent, prepare, resolveIntent } from "./ledger.ts";
 import type { Records } from "./records.ts";
 import { opaque } from "./secrets.ts";
 
@@ -111,17 +111,17 @@ async function latest(db: DB, offline: boolean) {
 // deleting its historical payload. Match the original cut, including notices.
 function invalidate(tx: Change) {
   for (const effect of tx.effects) {
-    if (effect.kind !== "erase" && effect.kind !== "dispose" && effect.kind !== "erase-items")
-      continue;
+    if (!erasesContent(effect)) continue;
     const targets = JSON.stringify(
       effect.kind === "dispose" ? [effect.subject] : [effect.subject, ...effect.targets],
     );
+    // The restored history cannot disprove a match in the previous database.
     tx.writes.unshift(
       tx.sql(
-        `UPDATE snapshots SET state='retired' WHERE state!='retired'
+        `UPDATE snapshots SET state='retired' WHERE state='prior' OR (state!='retired'
     AND EXISTS (SELECT 1 FROM records r WHERE r.since<=snapshots.cutoff AND (r.until IS NULL OR r.until>snapshots.cutoff)
       AND (r.id IN (SELECT value FROM json_each(?)) OR json_extract(r.data,'$.target') IN (SELECT value FROM json_each(?))
-        OR json_extract(r.data,'$.space')=?))`,
+        OR json_extract(r.data,'$.space')=?)))`,
         targets,
         targets,
         effect.kind === "dispose" ? effect.subject : null,

@@ -20,6 +20,11 @@ export type Effect =
   | { kind: "rebind"; subject: string; reset?: boolean }
   | { kind: "deactivate"; subject: string }
   | { kind: "orgAdmin"; subject: string; orgAdmin: boolean };
+
+export function erasesContent(effect: Effect) {
+  return effect.kind === "erase" || effect.kind === "dispose" || effect.kind === "erase-items";
+}
+
 type Event = { operation: string } & (
   | { type: "intent"; generation: number; effects: Effect[] }
   | { type: "committed"; revision: number }
