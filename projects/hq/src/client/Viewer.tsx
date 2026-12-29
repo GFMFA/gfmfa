@@ -102,13 +102,16 @@ function Thumbnail({ asset, fallback }: ThumbnailProps) {
   const { ref, visible } = useVisible<HTMLSpanElement>();
   const { origin, failed } = useMedia(visible);
   const [broken, hide] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   if (broken || failed) return fallback ?? <span className="muted">暂无预览</span>;
   return origin ? (
     <img
       alt={asset.name}
       decoding="async"
       fetchPriority="high"
+      data-pending={loaded ? undefined : "1"}
       src={`${origin}/m/${asset.id}?thumb=1`}
+      onLoad={() => setLoaded(true)}
       onError={() => hide(true)}
     />
   ) : (

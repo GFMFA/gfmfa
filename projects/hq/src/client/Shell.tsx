@@ -8,7 +8,7 @@ import { onDemand, Page } from "./Page.tsx";
 import { Avatar } from "./Profiles.tsx";
 import { useLocation } from "./router.ts";
 import { SpaceIcon, SpacePage, Spaces } from "./Spaces.tsx";
-import { type Summary, spacePath, VisibleSpaces } from "./scope.ts";
+import { CurrentMember, type Summary, spacePath, VisibleSpaces } from "./scope.ts";
 import { deviceStorage, useSession } from "./session.ts";
 import "./shell.css";
 import "./controls.css";
@@ -191,7 +191,7 @@ export default function Shell({
               <span className="personal-avatar" aria-hidden="true">
                 <Avatar id={me.avatar} name={display} />
               </span>
-              <span>{display}</span>
+              <span className="personal-name">{display}</span>
             </span>
           </a>
         </div>
@@ -206,7 +206,9 @@ export default function Shell({
         <Rail path={path} spaces={spaces} />
         <main className="panel sheet">
           <FirstLoad opened={navigation?.responseEnd ?? null}>
-            <VisibleSpaces.Provider value={spaces}>{content()}</VisibleSpaces.Provider>
+            <CurrentMember.Provider value={me}>
+              <VisibleSpaces.Provider value={spaces}>{content()}</VisibleSpaces.Provider>
+            </CurrentMember.Provider>
           </FirstLoad>
         </main>
       </div>

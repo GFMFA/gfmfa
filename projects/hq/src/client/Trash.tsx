@@ -1,7 +1,31 @@
 import { useState } from "react";
 import { call, useLoad, useTask } from "./api.ts";
 import { Confirm, ErrorText, Loading } from "./Controls.tsx";
+import { Glyph } from "./Folders.tsx";
 import type { Summary } from "./scope.ts";
+
+function KindGlyph({ kind }: { kind: "post" | "entry" | "folder" | "file" }) {
+  if (kind === "folder" || kind === "file") return <Glyph folder={kind === "folder"} />;
+  return (
+    <svg
+      className="glyph trash-glyph"
+      aria-hidden="true"
+      width="17"
+      height="17"
+      viewBox="0 0 18 18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.35"
+      strokeLinejoin="round"
+    >
+      {kind === "post" ? (
+        <path d="M4 2.5h10v13H4zM6.5 6h5M6.5 9h5M6.5 12h3" />
+      ) : (
+        <path d="M3 4h12v8.5H7.5L4 15v-2.5H3z" />
+      )}
+    </svg>
+  );
+}
 
 export default function Trash({ space }: { space: Summary }) {
   const list = useLoad("bin", { space: space.id });
@@ -10,29 +34,46 @@ export default function Trash({ space }: { space: Summary }) {
     !space.archived && list.data?.find((row) => !row.restriction && row.removal === pending);
   const task = useTask();
   return (
-    <section className="stack">
-      <div className="row">
-        <a href="?tab=manage">管理</a> / <h3>回收站</h3>
+    <section className="space-trash">
+      <div className="location">
+        <nav className="crumbs row wrap" aria-label="当前位置">
+          <a href="?tab=manage">管理</a>
+          <span>
+            <span aria-hidden="true">/</span>
+            <span aria-current="page">回收站</span>
+          </span>
+        </nav>
       </div>
-      {space.archived && <p>空间已归档。取消归档后可恢复或永久删除内容。</p>}
+      {space.archived && (
+        <p className="frozen" role="status">
+          空间已归档。取消归档后可恢复或永久删除内容。
+        </p>
+      )}
       {!list.data && !list.error && <Loading />}
       <ErrorText message={list.error || task.error} retry={list.reload} />
       {list.data?.map((row) => (
         <fieldset
           key={row.id}
-          className="list-row row wrap"
+          className="list-row row wrap trash-row"
           aria-label={[row.context, row.label].filter(Boolean).join(" · ")}
         >
-          <div className="grow">
-            <strong>{row.label}</strong>
-            {row.context && <div>{row.context}</div>}
-            <div>
-              <small>将于 {new Date(row.expires).toLocaleString("zh-CN")} 永久删除</small>
+          <div className="trash-item grow">
+            <KindGlyph kind={row.kind} />
+            <div className="trash-details">
+              <strong>{row.label}</strong>
+              {row.context && <div className="trash-context">{row.context}</div>}
+              <small className="trash-expiry">
+                将于{" "}
+                <time className="time" dateTime={new Date(row.expires).toISOString()}>
+                  {new Date(row.expires).toLocaleString("zh-CN")}
+                </time>{" "}
+                永久删除
+              </small>
+              {row.restriction && <small className="trash-restriction">{row.restriction}</small>}
             </div>
-            {row.restriction && <small>{row.restriction}</small>}
           </div>
           {!space.archived && !row.restriction && (
-            <>
+            <div className="row trash-actions">
               <button
                 className="link"
                 type="button"
@@ -49,14 +90,17 @@ export default function Trash({ space }: { space: Summary }) {
               <button type="button" className="warn" onClick={() => set(row.removal)}>
                 永久删除
               </button>
-            </>
+            </div>
           )}
         </fieldset>
       ))}
       {list.data?.length === 0 && (
-        <div>
-          <span>回收站为空。</span> <a href="?tab=posts">返回帖子</a>
-        </div>
+        <p className="empty">
+          回收站为空。
+          <a className="link" href="?tab=manage">
+            返回管理
+          </a>
+        </p>
       )}
       {chosen && (
         <Confirm

@@ -371,6 +371,9 @@ function Writing(props: Props & { restart: () => void }) {
               picture={files.picture}
               space={space}
               links={links.items}
+              post={post}
+              edit={edit}
+              replyTo={props.replyTo}
             />
           </Insert>
         )}

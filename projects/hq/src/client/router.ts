@@ -108,11 +108,11 @@ export function classifyTransition(from: URL, to: URL): TransitionKind {
 function runWithTransition(kind: TransitionKind, version: number, commit: () => void) {
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const start = document.startViewTransition?.bind(document);
+  activeTransition?.skipTransition();
   if (kind === "none" || reduced || !start) {
     if (version === navVersion) commit();
     return;
   }
-  activeTransition?.skipTransition();
   document.documentElement.dataset.transition = kind;
   const transition = start(() => {
     if (version === navVersion) flushSync(commit);

@@ -280,7 +280,7 @@ details[open] > summary {
 @media (max-width: 767px) {
   .rail,
   .context,
-  .personal-avatar {
+  .personal-name {
     display: none;
   }
   :root[data-transition] .rail {
@@ -294,10 +294,12 @@ details[open] > summary {
     border-bottom: 1px solid var(--line);
   }
   .top .frame {
-    --destination-edge: clamp(-5px, 14px - 5vw, -2px);
+    --location-edge: -2px;
+    --destination-edge: clamp(-4px, 12px - 4vw, -2px);
     margin-inline: var(--mobile-outer);
-    padding: 5px calc(var(--mobile-inset) + 1px + var(--mobile-sheet-x));
-    gap: clamp(4px, 6vw - 16px, 10px);
+    padding: 2px var(--mobile-inset);
+    min-height: 48px;
+    gap: clamp(4px, 4vw - 8px, 10px);
     font-size: 13px;
     border-inline-color: var(--line);
   }
@@ -316,30 +318,53 @@ details[open] > summary {
     min-width: 44px;
     justify-content: center;
   }
+  .top .attention {
+    margin-inline-start: auto;
+  }
   @media (max-width: 359px) {
     .top .attention,
-    .top .members,
-    .top .personal {
+    .top .members {
       min-width: 0;
     }
   }
   .top .brand {
     flex: none;
-    max-width: 30vw;
+    max-width: 34vw;
     font-size: 14px;
     gap: 6px;
   }
   .top .personal {
-    max-width: clamp(44px, 100vw - 290px, 120px);
+    width: 44px;
+    min-width: 44px;
+    max-width: 44px;
+    margin-inline-end: -8px;
   }
   .personal .cap {
-    padding-inline: clamp(4px, 6vw - 16px, 8px);
+    padding: 0;
+    background: transparent;
+    border: 0;
+  }
+  .top .personal-avatar .portrait {
+    width: 28px;
+    height: 28px;
+    font-size: 13px;
+  }
+  .personal[aria-current] .personal-avatar .portrait {
+    border-color: var(--link);
+    box-shadow: 0 0 0 1px var(--selected-border);
+  }
+  .personal:is(:active, [data-touch]) .cap {
+    background: transparent;
+    border-color: transparent;
+  }
+  .personal:is(:active, [data-touch]) .personal-avatar .portrait {
+    border-color: var(--accent);
   }
   .phone {
     display: flex;
     align-items: center;
-    min-width: 50px;
-    gap: clamp(4px, 6vw - 15px, 7px);
+    min-width: 44px;
+    gap: clamp(4px, 4vw - 10px, 6px);
     padding: 0;
     border: 0;
     font-size: 13px;
@@ -348,7 +373,7 @@ details[open] > summary {
   .phone::before {
     content: "";
     flex: none;
-    height: 16px;
+    height: 15px;
     border-left: 1px solid var(--edge);
     margin-right: 3px;
   }
@@ -357,7 +382,7 @@ details[open] > summary {
   }
   .sheet {
     border-radius: 3px;
-    padding: 14px var(--mobile-sheet-x) 22px;
+    padding: 10px var(--mobile-sheet-x) 20px;
   }
 }
 @media (max-width: 767px), (pointer: coarse) {
@@ -438,6 +463,14 @@ legend {
 @media (max-width: 767px), (pointer: coarse) {
   .space-title {
     min-height: 44px;
+    gap: 4px 8px;
+  }
+  .space-title h2 {
+    font-size: 20px;
+  }
+  .space-title .link,
+  .space-index .list-row .link {
+    min-width: 44px;
   }
 }
 .glyph {
@@ -503,7 +536,22 @@ legend {
 .empty {
   font-size: 13px;
   color: var(--muted);
-  padding: 14px 0;
+  padding: 16px 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.empty :where(a.link, button.link) {
+  font-size: 13px;
+  text-decoration: none;
+  padding-inline: 2px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .empty :where(a.link, button.link):hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
 }
 .byline {
   font-size: 13px;
@@ -528,4 +576,66 @@ legend {
 }
 .picker .compact {
   width: auto;
+}
+/* Shared level-2 Space sub-page header & breadcrumb grammar (Drive, Trash, etc.) */
+.location {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-block: 14px;
+}
+.crumbs {
+  font-size: 14px;
+  font-weight: 600;
+  gap: 6px 9px;
+  margin-right: auto;
+  min-width: 0;
+}
+.location .crumbs > span {
+  display: inline-flex;
+  gap: 9px;
+  align-items: center;
+  color: var(--muted);
+}
+.location .crumbs > span > [aria-current] {
+  color: var(--text);
+}
+.location .crumbs a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  color: var(--text);
+  text-decoration: none;
+}
+.location .crumbs > :not(:last-child) a,
+.location .crumbs > a:not(:last-child) {
+  color: var(--muted);
+  font-weight: 400;
+}
+@media (hover: hover) and (pointer: fine) {
+  .location .crumbs a:hover {
+    color: var(--selected);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .location {
+    padding-block: 8px;
+  }
+  .crumbs {
+    gap: 4px 6px;
+  }
+  .location .crumbs > span {
+    gap: 6px;
+  }
+  .location .crumbs a {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .location .crumbs > a:first-child {
+    padding-inline: 8px 4px;
+    margin-inline: -8px -8px;
+  }
 }

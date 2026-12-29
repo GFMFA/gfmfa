@@ -399,6 +399,9 @@ dialog:has(.compose) {
     padding-top: 2px;
     gap: 2px;
   }
+  .arrange-list :where(button) {
+    width: 44px;
+  }
 }
 @container (max-width: 560px) {
   .draft-actions {
@@ -475,16 +478,56 @@ dialog:has(.compose) {
 
 dialog:has(.draft-reading) {
   width: min(720px, calc(100vw - 24px));
+  padding: 18px 24px 20px;
 }
-.draft-reading .photos:has(> :only-child) {
-  grid-template-columns: minmax(0, 1fr);
-  max-width: 608px;
+dialog:has(.draft-reading) > h2 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
-.draft-reading .photos:has(> :only-child) img {
-  object-fit: contain;
+.draft-reading {
+  container-type: inline-size;
 }
-.draft-reading > .row:last-child {
-  margin-top: 16px;
+.draft-preview-bar {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--rule);
+  font-size: 13px;
+  color: var(--secondary);
+}
+.draft-preview-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.draft-preview-title strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.draft-entry {
+  padding-top: 16px;
+}
+.draft-reading h1 + .draft-entry {
+  padding-top: 4px;
+}
+.draft-byline {
+  color: var(--text);
+}
+.reply-target-preview {
+  display: inline-block;
+  color: var(--muted);
+  font-size: 13px;
+}
+.draft-preview-footer {
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid var(--rule);
+}
+@media (max-width: 767px) {
+  dialog:has(.draft-reading) {
+    padding: 14px 16px 16px;
+  }
 }
 @media (max-width: 359px) {
   .draft-insert :where(button) > svg {

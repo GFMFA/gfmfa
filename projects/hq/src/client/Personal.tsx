@@ -153,13 +153,32 @@ function Mine({ spaces }: { spaces: Summary[] }) {
   const glide = glideHandlers("a.post-link");
   useReturnScroll(!!list.data);
   return (
-    <section>
+    <section className="my-posts">
+      <div className="row post-head">
+        <a href="/me">
+          <svg
+            aria-hidden="true"
+            width="16"
+            height="16"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          >
+            <path d="M10 3 5 8l5 5" />
+          </svg>
+          个人资料
+        </a>
+      </div>
       <h2>我的帖子</h2>
       {!list.data && !list.error && <Loading />}
       <ErrorText message={list.error} retry={list.reload} />
       {list.data?.length === 0 && (
         <p className="empty">
-          还没有发表过帖子。<a href="/">前往广场</a>
+          还没有发表过帖子。
+          <a className="link" href="/">
+            前往广场
+          </a>
         </p>
       )}
       {list.data && list.data.length > 0 && (

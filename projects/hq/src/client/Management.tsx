@@ -391,7 +391,7 @@ function OverviewPanel({ space, me, update }: Props) {
             已用空间　<span className="time">{fileSize(room.bytes)}</span>
           </p>
         )}
-        <a className="end" href="?tab=manage&trash=1">
+        <a className="end link" href="?tab=manage&trash=1">
           回收站
         </a>
       </div>

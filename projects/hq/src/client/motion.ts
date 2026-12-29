@@ -1,4 +1,4 @@
-import type { FocusEvent, PointerEvent } from "react";
+import type { FocusEvent, MouseEvent, PointerEvent } from "react";
 
 export function glideHandlers(selector: string, options: { skip?: string } = {}) {
   function update(container: HTMLElement, target: EventTarget | null) {
@@ -23,8 +23,12 @@ export function glideHandlers(selector: string, options: { skip?: string } = {})
     container.style.setProperty("--glide-visible", "1");
     if (entering) {
       container.dataset.glide = "snap";
+      // Wait for one painted frame in snap mode so ::before fades in at the target
+      // coordinates instead of transitioning from (0, 0).
       requestAnimationFrame(() => {
-        if (container.dataset.glide === "snap") container.dataset.glide = "move";
+        requestAnimationFrame(() => {
+          if (container.dataset.glide === "snap") container.dataset.glide = "move";
+        });
       });
     }
   }
@@ -33,6 +37,9 @@ export function glideHandlers(selector: string, options: { skip?: string } = {})
       if (event.pointerType !== "touch") update(event.currentTarget, event.target);
     },
     onPointerLeave(event: PointerEvent<HTMLElement>) {
+      update(event.currentTarget, null);
+    },
+    onClick(event: MouseEvent<HTMLElement>) {
       update(event.currentTarget, null);
     },
     onFocus(event: FocusEvent<HTMLElement>) {

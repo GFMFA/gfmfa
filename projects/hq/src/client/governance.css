@@ -211,6 +211,47 @@
 .space-storage p.muted {
   font-size: 13px;
 }
+.space-trash .list-row {
+  padding-block: 14px;
+  gap: 10px 16px;
+}
+.trash-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.trash-item > .glyph {
+  margin-top: 3px;
+  color: var(--muted);
+}
+.trash-item > .folder-glyph {
+  color: var(--link);
+}
+.trash-details {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.trash-details strong {
+  font-size: 15px;
+  font-weight: 550;
+}
+.trash-context {
+  font-size: 13px;
+  color: var(--secondary);
+}
+.trash-expiry,
+.trash-restriction {
+  display: block;
+}
+.trash-actions {
+  gap: 6px;
+  margin-inline-start: auto;
+}
+.trash-actions button {
+  font-size: 13px;
+}
 .participants {
   border-top: 1px solid var(--rule);
   padding-block-start: 16px;
@@ -318,6 +359,8 @@
 @media (max-width: 767px), (pointer: coarse) {
   :is(.organization, .space-management) a {
     font-size: 13px;
+    min-width: 44px;
+    justify-content: center;
   }
   .organization nav a,
   .invitation-copy button {

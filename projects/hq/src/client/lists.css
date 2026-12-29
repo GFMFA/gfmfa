@@ -76,15 +76,26 @@ strong.subject {
 }
 @container (max-width: 560px) {
   .post-link {
-    gap: 12px;
-    padding-block: 13px;
-    min-height: 74px;
+    gap: 10px;
+    padding-block: 11px;
+    min-height: 66px;
   }
   .subject {
     font-size: 15px;
+    line-height: 1.48;
   }
   .post-info {
-    gap: 3px 11px;
+    gap: 2px 10px;
+    margin-top: 4px;
+  }
+  .post-author {
+    font-size: 12.5px;
+    gap: 5px;
+  }
+  .post-author .portrait {
+    width: 18px;
+    height: 18px;
+    font-size: 10px;
   }
   .post-photo {
     width: 64px;

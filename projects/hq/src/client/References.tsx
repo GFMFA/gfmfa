@@ -64,7 +64,7 @@ export function Browse({
         <div className="picker">
           {list.data?.items.map((item) => (
             <div className="row list-row" key={item.id}>
-              <Glyph folder={item.kind === "folder"} />
+              <Glyph folder={item.kind === "folder"} image={item.mime?.startsWith("image/")} />
               {item.kind === "folder" ? (
                 <button className="grow" type="button" onClick={() => open(item.id)}>
                   {item.name}
@@ -157,7 +157,7 @@ export function Link({
   const source = space && space.id !== current ? space : undefined;
   return (
     <span className="chip row">
-      {item && <Glyph folder={item.kind === "folder"} />}
+      {item && <Glyph folder={item.kind === "folder"} image={item.mime?.startsWith("image/")} />}
       <span>
         <span>{item?.name ?? (items ? "此内容不可用" : "正在读取")}</span>
         {source && (

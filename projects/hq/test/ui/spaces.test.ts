@@ -278,17 +278,18 @@ test("the mobile top bar names the open Space before and after switching", async
   assert.match(await picker.innerText(), /广场/);
 });
 
-// Coherent mobile framing: header and elevated reading sheet share one optical left axis.
+// Coherent mobile framing: header aligns to the elevated sheet's outer edge like desktop.
 test("the mobile identity follows the reading margin without shrinking navigation targets", async (t) => {
   const { env, page, messages } = await visit(t, true);
   await session(page, env.ORIGIN, await bootstrap(env, messages));
   await page.goto(env.ORIGIN);
   const bar = page.getByRole("banner");
+  const sheet = await page.getByRole("main").boundingBox();
   const heading = await page.getByRole("heading", { name: "广场" }).boundingBox();
   const home = await bar.getByRole("link", { name: "样例 HQ" }).boundingBox();
-  assert.ok(heading && home);
-  assert.ok(Math.abs(heading.x - home.x) < 1.5, JSON.stringify({ heading, home }));
-  assert.ok(heading.x > 16, JSON.stringify(heading));
+  assert.ok(sheet && heading && home);
+  assert.ok(Math.abs(sheet.x - home.x) < 1.5, JSON.stringify({ sheet, home }));
+  assert.ok(heading.x > sheet.x && heading.x > 16, JSON.stringify({ sheet, heading }));
   // Architectural registration marks stay visible around the sheet on mobile.
   const marks = page.locator(".workspace .points i");
   assert.equal(await marks.count(), 4);

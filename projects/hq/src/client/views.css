@@ -40,13 +40,6 @@
 .photos:empty {
   display: none;
 }
-.reading article .photos:has(> :only-child) {
-  grid-template-columns: minmax(0, 1fr);
-  max-width: 608px;
-}
-.reading article .photos:has(> :only-child) img {
-  object-fit: contain;
-}
 .object-footer {
   font-size: 13px;
   padding: 8px 10px;
@@ -347,7 +340,7 @@
 }
 .chips,
 .files {
-  margin-top: 12px;
+  margin-top: 10px;
 }
 .files {
   display: grid;
@@ -384,4 +377,53 @@
 }
 .object-card:has(> .picture:focus-visible) {
   border-color: var(--link);
+}
+:is(.reading article, .draft-entry) .photos {
+  margin-top: 12px;
+  gap: 12px;
+}
+:is(.reading article, .draft-entry) .photos:has(> :only-child) {
+  display: flex;
+  max-width: min(100%, 580px);
+}
+:is(.reading article, .draft-entry) .photos:has(> :only-child) > .object-card {
+  width: fit-content;
+  min-width: min(100%, 240px);
+  max-width: 100%;
+}
+:is(.reading article, .draft-entry) .photos:has(> :only-child) .picture {
+  aspect-ratio: auto;
+  min-height: 120px;
+}
+:is(.reading article, .draft-entry)
+  .photos:has(> :only-child)
+  .picture:has(> .thumb-placeholder, > .muted, > small, > img[data-pending="1"]) {
+  aspect-ratio: 4 / 3;
+  width: min(100%, 420px);
+}
+:is(.reading article, .draft-entry)
+  .photos:has(> :only-child)
+  .picture
+  > img:not([data-pending="1"]) {
+  position: static;
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 460px;
+  object-fit: contain;
+}
+@container (max-width: 559.99px) {
+  :is(.reading article, .draft-entry) .photos {
+    margin-top: 10px;
+  }
+  :is(.reading article, .draft-entry) .photos:has(> :only-child) > .object-card {
+    width: 100%;
+  }
+  :is(.reading article, .draft-entry)
+    .photos:has(> :only-child)
+    .picture
+    > img:not([data-pending="1"]) {
+    max-height: 420px;
+  }
 }

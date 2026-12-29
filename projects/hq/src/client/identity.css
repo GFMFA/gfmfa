@@ -45,6 +45,9 @@ form.admission {
   font-variant-numeric: tabular-nums;
 }
 
+.my-posts > h2 {
+  margin: 12px 0 8px;
+}
 .identity-head a {
   font-size: 14px;
   text-decoration: none;

@@ -10,6 +10,7 @@ import { arrive, OrderMenu, usePostPage, usePostPath, views } from "./Navigation
 import { Composer } from "./Page.tsx";
 import { Byline } from "./Profiles.tsx";
 import { ReactionPicker, Responses } from "./Responses.tsx";
+import { syncLocation } from "./router.ts";
 import { type Summary, spacePath } from "./scope.ts";
 import { restoreScroll } from "./session.ts";
 import { stamp } from "./stamp.ts";
@@ -155,6 +156,7 @@ function useJumps(
     const url = new URL(location.href);
     url.searchParams.set("target", start);
     history.replaceState(history.state, "", url);
+    syncLocation();
     const first = document.getElementById(`entry-${start}`);
     if (!first) return;
     pending.current = undefined;

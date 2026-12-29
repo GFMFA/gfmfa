@@ -24,40 +24,9 @@
   padding: 0;
   width: 36px;
 }
-.location {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding-block: 14px;
-}
-.crumbs {
-  font-size: 14px;
-  font-weight: 600;
-  gap: 6px 9px;
-  margin-right: auto;
-  min-width: 0;
-}
-.crumbs span {
-  display: flex;
-  gap: 9px;
-  align-items: center;
-  color: var(--muted);
-}
-.crumbs a,
 .drive-name {
   color: var(--text);
   text-decoration: none;
-}
-.crumbs a {
-  display: flex;
-  align-items: center;
-  min-height: 34px;
-}
-.crumbs > :not(:last-child) a,
-.crumbs > a:not(:last-child) {
-  color: var(--muted);
-  font-weight: 400;
 }
 .create-folder {
   font-size: 13px;
@@ -200,13 +169,9 @@
     border-color: var(--selected-border);
     background: var(--selection);
   }
-  .crumbs a:hover {
-    text-decoration: underline;
-  }
 }
 @media (max-width: 767px), (pointer: coarse) {
-  .drive-name > .row,
-  .crumbs a {
+  .drive-name > .row {
     min-height: 44px;
   }
   .drive-item .more,
@@ -215,9 +180,6 @@
   }
   .drive-grid .drive-file .drive-name > .row {
     padding-right: 44px;
-  }
-  .location {
-    padding-block: 9px;
   }
 }
 @container (max-width: 560px) {

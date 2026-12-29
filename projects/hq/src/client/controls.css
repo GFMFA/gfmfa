@@ -28,18 +28,21 @@ dialog:where(.panel) {
   line-height: 1.72;
   text-wrap: pretty;
 }
-dialog button.end:has(+ .primary) {
+dialog button.end:has(+ .primary),
+.draft-preview-close {
   border-color: var(--edge);
   color: var(--secondary);
   padding-inline: 12px;
 }
 button.irreversible:enabled {
-  color: light-dark(white, #ffeff0);
-  border-color: light-dark(#81212e, rgb(243 131 143 / 0.49));
-  background: linear-gradient(
+  --primary-bg: linear-gradient(
     light-dark(#ad2a39, rgb(180 56 69 / 0.44)),
     light-dark(#8d1c29, rgb(160 33 48 / 0.34))
   );
+  --primary-border: light-dark(#81212e, rgb(243 131 143 / 0.49));
+  color: light-dark(white, #ffeff0);
+  border-color: var(--primary-border);
+  background: var(--primary-bg);
 }
 @media (max-width: 430px) {
   dialog:where(.panel):has(.decision, .decision-subject, .review-roster, .convert-roster) {
@@ -176,14 +179,85 @@ dialog h2 {
 }
 @media (max-width: 767px), (pointer: coarse) {
   .switch > i {
-    inset-block: 5px;
+    inset-block: 6px;
   }
   .switch button {
-    padding-inline: 12px;
+    padding-inline: 11px;
+    font-size: 13.5px;
   }
   .tools {
-    padding-block: 4px;
-    margin-top: 6px;
+    padding-block: 2px;
+    margin-top: 2px;
+  }
+  .order > button {
+    position: relative;
+    isolation: isolate;
+    --press-fill: transparent;
+  }
+  .order > button::before {
+    content: "";
+    position: absolute;
+    inset: 6px -4px;
+    z-index: -1;
+    border-radius: 3px;
+    pointer-events: none;
+  }
+  .order > button:is(:active, [data-touch])::before {
+    background: var(--selection);
+  }
+  :where(
+    dialog button.end:has(+ .primary),
+    .draft-preview-close,
+    .action-set button,
+    .space-actions button,
+    .sign-outs button,
+    .organization button.destructive
+  ) {
+    position: relative;
+    isolation: isolate;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding-block: 0;
+    border-color: transparent;
+    background: transparent;
+    --press-fill: transparent;
+  }
+  :where(
+    dialog button.end:has(+ .primary),
+    .draft-preview-close,
+    .action-set button,
+    .space-actions button,
+    .sign-outs button,
+    .organization button.destructive
+  )::before {
+    content: "";
+    position: absolute;
+    inset: 6px 0;
+    z-index: -1;
+    border-radius: 3px;
+    border: 1px solid var(--edge);
+    pointer-events: none;
+  }
+  :where(
+    dialog button.end:has(+ .primary),
+    .draft-preview-close,
+    .action-set button,
+    .space-actions button,
+    .sign-outs button,
+    .organization button.destructive
+  ):disabled::before {
+    background: var(--subtle);
+  }
+  :where(
+    dialog button.end:has(+ .primary),
+    .draft-preview-close,
+    .action-set button,
+    .space-actions button,
+    .sign-outs button,
+    .organization button.destructive
+  ):enabled:is(:active, [data-touch])::before {
+    background: var(--selection);
   }
 }
 
@@ -293,7 +367,7 @@ dialog h2 {
 }
 @media (max-width: 767px), (pointer: coarse) {
   .switch button::before {
-    inset-block: 4px;
+    inset-block: 6px;
   }
 }
 .row-hit::before {

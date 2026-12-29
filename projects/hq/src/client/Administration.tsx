@@ -369,7 +369,10 @@ function Orphans() {
       <ErrorText message={list.error} retry={list.reload} />
       {!list.data.length && (
         <p className="empty">
-          当前没有需要处置的无成员空间。<a href="?section=members">查看成员</a>
+          当前没有需要处置的无成员空间。
+          <a className="link" href="?section=members">
+            查看成员
+          </a>
         </p>
       )}
       {list.data.map((row) => (

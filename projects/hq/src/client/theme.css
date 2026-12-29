@@ -35,9 +35,9 @@
   --motion-base: 155ms;
   --ease-crisp: cubic-bezier(0.2, 0.9, 0.25, 1);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --mobile-outer: clamp(5px, 1.8vw, 8px);
-  --mobile-inset: clamp(6px, 2.2vw, 10px);
-  --mobile-sheet-x: clamp(10px, 3vw, 14px);
+  --mobile-outer: clamp(4px, 1.5vw, 7px);
+  --mobile-inset: clamp(6px, 2vw, 9px);
+  --mobile-sheet-x: clamp(11px, 3.2vw, 14px);
   --title: "Songti SC", STSong, "Noto Serif SC", "Source Han Serif SC", SimSun, Georgia, serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font:
@@ -157,17 +157,20 @@ label :where(input:not([type="checkbox"], [type="radio"]), textarea, select) {
   margin-inline-start: auto;
 }
 .primary {
-  padding: 5px 14px;
-  font-weight: 600;
-  background: linear-gradient(
+  --primary-bg: linear-gradient(
     light-dark(#1e4ec2, rgb(64 114 218 / 0.36)),
     light-dark(#1740a6, rgb(42 80 168 / 0.28))
   );
-  color: light-dark(white, #eef4ff);
-  border: 1px solid light-dark(#123386, rgb(124 168 255 / 0.48));
-  box-shadow:
+  --primary-border: light-dark(#123386, rgb(124 168 255 / 0.48));
+  --primary-shadow:
     inset 0 1px 0 light-dark(rgb(255 255 255 / 0.22), rgb(220 235 255 / 0.16)),
     0 1px 2px rgb(0 0 0 / 0.16);
+  padding: 5px 14px;
+  font-weight: 600;
+  background: var(--primary-bg);
+  color: light-dark(white, #eef4ff);
+  border: 1px solid var(--primary-border);
+  box-shadow: var(--primary-shadow);
 }
 button:disabled,
 input:disabled {
@@ -418,6 +421,41 @@ button:enabled:is(:active, [data-touch]),
   .admission .primary,
   :where(input:not([type="checkbox"], [type="radio"]), select, textarea) {
     min-height: 44px;
+  }
+  /* Decouple visual chrome (32 px painted box) from >= 44 px touch hit target. */
+  button.primary:not(.admission .primary) {
+    position: relative;
+    isolation: isolate;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding-block: 0;
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+  }
+  button.primary:not(.admission .primary)::before {
+    content: "";
+    position: absolute;
+    inset: 6px 0;
+    z-index: -1;
+    border-radius: 3px;
+    background: var(--primary-bg);
+    border: 1px solid var(--primary-border);
+    box-shadow: var(--primary-shadow);
+    pointer-events: none;
+  }
+  button.primary:not(.admission .primary):disabled::before {
+    background: var(--subtle);
+    border-color: var(--edge);
+    box-shadow: none;
+  }
+  button.primary:not(.admission .primary):enabled:is(:active, [data-touch]) {
+    background-color: transparent;
+    filter: none;
+  }
+  button.primary:not(.admission .primary):enabled:is(:active, [data-touch])::before {
+    filter: brightness(0.96);
   }
   input,
   textarea,
