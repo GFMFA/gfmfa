@@ -1,10 +1,10 @@
 import { useRef } from "react";
 import { call, useLoad, useTask } from "./api.ts";
 import { ErrorText, Loading } from "./Controls.tsx";
-import { stamp } from "./PostList.tsx";
 import { historicalName } from "./Profiles.tsx";
 import { type Summary, spacePath } from "./scope.ts";
 import { useReturnScroll } from "./session.ts";
+import { stamp } from "./stamp.ts";
 
 function MarkRead({
   post,

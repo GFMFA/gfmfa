@@ -8,11 +8,11 @@ import { ErrorText, Loading, Switch, Unavailable } from "./Controls.tsx";
 import { EntryPreview, ReadContext } from "./Inline.tsx";
 import { arrive, OrderMenu, usePostPage, usePostPath, views } from "./Navigation.tsx";
 import { Composer } from "./Page.tsx";
-import { stamp } from "./PostList.tsx";
 import { Byline } from "./Profiles.tsx";
 import { ReactionPicker, Responses } from "./Responses.tsx";
 import { type Summary, spacePath } from "./scope.ts";
 import { restoreScroll } from "./session.ts";
+import { stamp } from "./stamp.ts";
 import { Checklist, Versions } from "./Versions.tsx";
 import Visuals from "./Visuals.tsx";
 

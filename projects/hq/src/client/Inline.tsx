@@ -4,12 +4,21 @@ import type { Calls } from "../http.ts";
 import { Popover } from "./Controls.tsx";
 import { historicalName } from "./Profiles.tsx";
 
+export const DraftLabels = createContext<Map<string, string> | null>(null);
+
 export const ReadContext = createContext<
   (Pick<Calls["readPost"]["output"], "targets" | "bylines"> & { jump: (id: string) => void }) | null
 >(null);
 
 export function Token({ item }: { item: Extract<Inline, { kind: "citation" | "mention" }> }) {
   const reading = useContext(ReadContext);
+  const labels = useContext(DraftLabels);
+  if (labels)
+    return (
+      <span className="semantic">
+        {labels.get(item.kind === "mention" ? item.member : item.entry) ?? "此内容不可用"}
+      </span>
+    );
   if (!reading) return "此内容不可用";
   if (item.kind === "mention") {
     const member = reading.bylines[item.member];

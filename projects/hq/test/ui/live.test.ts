@@ -447,7 +447,7 @@ test("archiving a Space leaves a new Post draft visible and copyable", async (t)
   await page.goto(`${env.ORIGIN}/s/${room.id}`);
   await page.getByRole("button", { name: "发新帖" }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("标题").fill("展览记录");
+  await dialog.getByRole("textbox", { name: /^标题/ }).fill("展览记录");
   await dialog.getByRole("textbox", { name: "正文", exact: true }).fill("请保留原稿");
   await archive(env, lead, { ...room, archive: true });
   await page.clock.fastForward(30000);

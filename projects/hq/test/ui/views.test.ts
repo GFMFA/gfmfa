@@ -175,7 +175,9 @@ test("Gallery opens photo capture and a retried upload keeps its explicit source
   await page.goto(`${env.ORIGIN}/?post=${head.post}&view=gallery`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("写回复").click();
+  await button("撰写方式").click();
   assert.equal(await button("传图附来源").getAttribute("aria-pressed"), "true");
+  await button("撰写方式").click();
   await page
     .getByLabel("添加图片", { exact: true })
     .setInputFiles({ name: "午后.png", mimeType: "image/png", buffer: Buffer.from(png) });
@@ -300,6 +302,7 @@ test("the author edits a paired caption and link and the earlier values remain i
   await page.goto(env.ORIGIN);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("发新帖").click();
+  await button("撰写方式").click();
   await button("传图附来源").click();
   await page
     .getByLabel("添加图片", { exact: true })
@@ -361,6 +364,7 @@ test("the citation picker in Gallery can reach a text-only reply", async (t) => 
   await page.goto(`${env.ORIGIN}/?post=${root.post}&view=gallery`);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("写回复").click();
+  await button("撰写方式").click();
   await button("常规撰写").click();
   await button("# 帖内引用").click();
   await button("引用 #2").click();

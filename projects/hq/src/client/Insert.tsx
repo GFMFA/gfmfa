@@ -1,12 +1,12 @@
 import type { EditorView } from "prosemirror-view";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import type { Entry } from "../records.ts";
 import { call, useLoad } from "./api.ts";
-import { Dialog, ErrorText } from "./Controls.tsx";
+import { Dialog, ErrorText, MoreIcon, Popover } from "./Controls.tsx";
+import { useReturnToWriting } from "./draft.ts";
 import { format, insert, relabel, tokens } from "./editor.ts";
 import { Picker } from "./Picker.tsx";
 
-type Candidate = Pick<Entry, "id" | "seq" | "summary">;
 type Trigger = "" | "@" | "#" | "link";
 
 export function DraftTargets({
@@ -124,125 +124,172 @@ function Web({
   );
 }
 
+type References = Options & { entries: Entry[]; replyingTo?: string };
+
 function Citations({
   post,
   before,
-  close,
-  cite,
-}: {
-  post: string;
-  before?: number;
-  close: () => void;
-  cite: (entry: Candidate) => void;
-}) {
+  entries,
+  replyingTo,
+  editor,
+  setPicker,
+}: References & { post: string }) {
   const list = useLoad("citations", { id: post, before });
+  const available = (list.data ?? entries).toSorted((a, b) => b.seq - a.seq);
+  const addressed = available.findIndex((row) => row.id === replyingTo);
+  if (addressed > 0) available.unshift(...available.splice(addressed, 1));
   return (
     <>
       <ErrorText message={list.error} retry={list.reload} />
-      <div className="picker panel">
-        {list.data?.map((row) => (
-          <button
-            type="button"
-            key={row.id}
-            aria-label={`引用 #${row.seq}`}
-            onClick={() => cite(row)}
-          >
-            #{row.seq}　{row.summary}
-          </button>
-        ))}
-        {list.data?.length === 0 && <p>没有可引用的内容。</p>}
-        <button type="button" onClick={close}>
-          取消
+      {available.map((row) => (
+        <button
+          type="button"
+          key={row.id}
+          className="citation-option"
+          aria-label={`引用 #${row.seq}`}
+          onClick={() => {
+            setPicker("");
+            if (editor.current)
+              insert(editor.current, { kind: "citation", entry: row.id }, `#${row.seq}`, true);
+          }}
+        >
+          <span>#{row.seq}</span>
+          <span>{row.summary}</span>
         </button>
-      </div>
+      ))}
+      {!available.length && !list.error && (
+        <span>{list.data ? "没有可引用的内容。" : "正在读取引用…"}</span>
+      )}
     </>
   );
 }
 
-function citation({ editor, picker, setPicker }: Options) {
-  return (entry: Candidate) => {
-    setPicker("");
-    if (editor.current)
-      insert(
-        editor.current,
-        { kind: "citation", entry: entry.id },
-        `#${entry.seq}`,
-        picker === "#",
-      );
-  };
+const formats = [
+  ["bold", "加粗", "M6 10h5.5a3.3 3.3 0 1 0 0-6.6H6v13.2h6a3.3 3.3 0 0 0 0-6.6h-1"],
+  ["italic", "斜体", "M9 3.5h7M4 16.5h7M12 3.5l-4 13"],
+  ["strike", "删除线", "M14 6C13 2 6 2 6 6c0 3 3 3 5 4M3 10h14M6 14c1 4 9 3 8-1"],
+  ["code", "行内代码", "M6 6l-4 4 4 4M14 6l4 4-4 4M12 3 8 17"],
+  ["heading", "小标题", "M4 4v12M4 10h12M16 4v12"],
+  ["quote", "引用段落", "M4 5h5v5l-4 5m-1-5V5m0 5h5m3-5h5v5l-4 5m-1-5V5m0 5h5"],
+  ["bullet", "无序列表", "M3 5h.5M3 10h.5M3 15h.5M7 5h10M7 10h10M7 15h10"],
+  ["ordered", "有序列表", "M2 4l1.5-1v5M2 12q3-2 3 1l-3 3h3M9 6h8M9 14h8"],
+  ["check", "清单", "M16 10v6H4V4h8M8 9l2.5 2.5L17 5"],
+  ["codeBlock", "代码段", ""],
+  ["paragraph", "普通段落", ""],
+] as const;
+
+function Formatting({ editor, styles }: Pick<Options, "editor"> & { styles: string }) {
+  const active = styles.split(" ");
+  function tool([name, label, icon]: (typeof formats)[number], menu: boolean) {
+    const mark = ["bold", "italic", "strike", "code"].includes(name);
+    return (
+      <button
+        key={name}
+        aria-label={label}
+        title={label}
+        type="button"
+        aria-pressed={active.includes(name)}
+        disabled={mark ? ["check", "codeBlock"].includes(active[0]) : active[0] === "cell"}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={(event) => {
+          event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+          if (editor.current) format(editor.current, name);
+        }}
+      >
+        {menu ? (
+          label
+        ) : (
+          <svg
+            width="18"
+            height="18"
+            aria-hidden="true"
+            viewBox="0 0 20 20"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={name === "bold" ? 2.4 : 1.65}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d={icon} />
+          </svg>
+        )}
+      </button>
+    );
+  }
+  return (
+    <>
+      {formats.slice(0, 3).map((item) => tool(item, false))}
+      <span className="format-wide">{formats.slice(3, 9).map((item) => tool(item, false))}</span>
+      <Popover className="more" label="更多格式" caption={<MoreIcon />}>
+        <span className="extra-formats">{formats.slice(3, 9).map((item) => tool(item, true))}</span>
+        {formats.slice(9).map((item) => tool(item, true))}
+      </Popover>
+    </>
+  );
 }
 
-type References = Options & { entries: Entry[]; replyingTo?: string };
-
-function QuickCitations({ entries, replyingTo, ...options }: References) {
-  const cite = citation(options);
-  const addressed = entries.find((row) => row.id === replyingTo);
-  const quick = addressed
-    ? [addressed, ...entries.filter((row) => row !== addressed).slice(-2)]
-    : entries.slice(-3);
-  return quick.map((row) => (
-    <button
-      type="button"
-      className="quick-citation"
-      key={row.id}
-      aria-label={`快速引用 #${row.seq}`}
-      onClick={() => cite(row)}
-    >
-      <span className="cap">#{row.seq}</span>
-    </button>
-  ));
-}
-
-export function Insert(options: References & { privateSpace?: string }) {
+export function Insert(
+  options: References & { privateSpace?: string; styles: string; children: ReactNode },
+) {
   const { editor, picker, setPicker, post, before } = options;
-  const close = () => setPicker("");
-  const cite = citation(options);
+  useReturnToWriting(editor, picker === "@" || picker === "link");
+  const close = useCallback(() => {
+    setPicker("");
+    editor.current?.focus();
+  }, [editor, setPicker]);
+  const plain = /^(check|codeBlock)\b/.test(options.styles);
   return (
     <>
       <div className="row wrap format-tools">
-        <select
-          aria-label="文字格式"
-          value=""
-          onChange={(e) => {
-            if (editor.current) {
-              format(editor.current, e.target.value);
-              editor.current.focus();
-            }
-          }}
+        <Formatting editor={editor} styles={options.styles} />
+        <span aria-hidden="true" className="divider" />
+        <button
+          type="button"
+          disabled={plain}
+          aria-label="@ 提及成员"
+          title="提及成员"
+          onClick={() => setPicker("@")}
         >
-          <option value="" disabled>
-            格式
-          </option>
-          <optgroup label="文字">
-            <option value="bold">加粗</option>
-            <option value="italic">斜体</option>
-            <option value="strike">删除线</option>
-            <option value="code">行内代码</option>
-          </optgroup>
-          <optgroup label="段落样式">
-            <option value="paragraph">普通段落</option>
-            <option value="heading">小标题</option>
-            <option value="quote">引用段落</option>
-            <option value="bullet">无序列表</option>
-            <option value="ordered">有序列表</option>
-            <option value="check">清单</option>
-            <option value="codeBlock">代码段</option>
-          </optgroup>
-        </select>
-        <button type="button" onClick={() => setPicker("@")}>
-          @ 提及成员
+          @
         </button>
-        <button type="button" onClick={() => setPicker("link")}>
-          网页链接
+        <button
+          type="button"
+          disabled={plain}
+          aria-label="网页链接"
+          title="网页链接"
+          onClick={() => setPicker("link")}
+        >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 20 20"
+            width="18"
+            height="18"
+            stroke="currentColor"
+            fill="none"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+          >
+            <path d="M8 6l2-2a4.24 4.24 0 0 1 6 6l-2 2M12 14l-2 2a4.24 4.24 0 1 1-6-6l2-2M7.5 12.5l5-5" />
+          </svg>
         </button>
-        {post && before !== 1 && (
-          <fieldset className="row wrap target" aria-label="帖内引用">
-            <button type="button" onClick={() => setPicker("#")}>
-              # 帖内引用
-            </button>
-            <QuickCitations {...options} />
+        {post && before !== 1 && !plain && (
+          <fieldset className="target" aria-label="帖内引用">
+            <Popover
+              className="more"
+              label="# 帖内引用"
+              caption={<span title="帖内引用">#</span>}
+              open={picker === "#"}
+              onOpenChange={(show) => {
+                if (show) setPicker("#");
+                else if (picker === "#") setPicker("");
+              }}
+              onEscape={close}
+            >
+              {picker === "#" && <Citations {...options} post={post} />}
+            </Popover>
           </fieldset>
         )}
+        {options.children}
       </div>
       {picker === "@" && (
         <Mention
@@ -253,9 +300,6 @@ export function Insert(options: References & { privateSpace?: string }) {
             if (editor.current) insert(editor.current, { kind: "mention", member }, `@${name}`);
           }}
         />
-      )}
-      {post && picker === "#" && (
-        <Citations post={post} before={before} close={close} cite={cite} />
       )}
       {picker === "link" && (
         <Web

@@ -1,11 +1,13 @@
 import type { EditorView } from "prosemirror-view";
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Prose } from "../content.ts";
 import { reference } from "../projections.ts";
 import type { Entry } from "../records.ts";
+import { Arrange } from "./Arrange.tsx";
 import { useAttachments } from "./Attachments.tsx";
 import { call, HttpError, useLoad, useTask } from "./api.ts";
-import { Confirm, ErrorText, Switch } from "./Controls.tsx";
+import { Confirm, ErrorText, Popover } from "./Controls.tsx";
+import { DraftPreview } from "./DraftPreview.tsx";
 import { type Destination, text, useDraft } from "./draft.ts";
 import { createEditor } from "./editor.ts";
 import { ReadContext } from "./Inline.tsx";
@@ -57,7 +59,7 @@ function Passage({
 }: {
   part: Prose;
   passages: ReturnType<typeof useDraft>["passages"];
-  picker: (key: "@" | "#") => void;
+  picker: (key: "@" | "#" | "") => void;
   post?: string;
   frozen: boolean;
   number: number;
@@ -66,9 +68,15 @@ function Passage({
   const [initial] = useState(part);
   useLayoutEffect(() => {
     if (!host.current) return;
-    const view = createEditor(host.current, initial, passages.changed, (trigger) => {
-      if (trigger === "@" || post) picker(trigger);
-    });
+    const view = createEditor(
+      host.current,
+      initial,
+      passages.changed,
+      (trigger) => {
+        if (trigger === "@" || post) picker(trigger);
+      },
+      passages.selection,
+    );
     const release = passages.attach(initial.id, view);
     const detach = keepCaretVisible(view);
     return () => {
@@ -156,7 +164,7 @@ function Contents({
   draft: ReturnType<typeof useDraft>;
   current: string;
   post?: string;
-  setPicker: (key: "@" | "#") => void;
+  setPicker: (key: "@" | "#" | "") => void;
   frozen: boolean;
   links?: ResolvedLinks;
   files: ReturnType<typeof useAttachments>;
@@ -164,7 +172,20 @@ function Contents({
   const { passages, uploads } = draft;
   let passage = 0;
   return (
-    <div className="draft-body">
+    <div
+      className="draft-body"
+      onPasteCapture={(event) => {
+        if (frozen || !(event.target instanceof HTMLElement) || !event.target.isContentEditable)
+          return;
+        const images = Array.from(event.clipboardData.files).filter((file) =>
+          file.type.startsWith("image/"),
+        );
+        if (!images.length) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void files.add(images);
+      }}
+    >
       {draft.visible.map((part) => {
         if (text(part))
           return (
@@ -228,11 +249,77 @@ function ReplyOnAnotherPage({ post, id }: { post: string; id: string }) {
 function ReplyContext({ edit, replyTo, entries }: Props) {
   const reading = useContext(ReadContext);
   if (edit) return <span className="pin">编辑 #{edit.seq}</span>;
-  if (!replyTo) return <span className="pin">写回复</span>;
+  if (!replyTo) return null;
   const target = entries?.find((row) => row.id === replyTo.id) ?? reading?.targets[replyTo.id];
   if (target && reading)
     return <ReplyCaption target={target} author={reading.bylines[target.author]} />;
   return <ReplyOnAnotherPage post={replyTo.post} id={replyTo.id} />;
+}
+
+function AttachmentPicker({
+  mode,
+  select,
+  children,
+}: {
+  mode: "regular" | "photos";
+  select: (key: "regular" | "photos") => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className="row draft-add">
+      {children}
+      <Popover label="撰写方式" caption="" className="link choose-kind">
+        {(["regular", "photos"] as const).map((key) => {
+          const label = key === "regular" ? "常规撰写" : "传图附来源";
+          return (
+            <button
+              type="button"
+              key={key}
+              aria-label={label}
+              aria-pressed={key === mode}
+              onClick={(event) => {
+                select(key);
+                event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+              }}
+            >
+              {label}
+              <small>{key === "regular" ? "添加任意文件" : "只选图片，展开来源网址"}</small>
+            </button>
+          );
+        })}
+      </Popover>
+    </div>
+  );
+}
+
+function DraftNotice({
+  draft,
+  frozen,
+  post,
+}: {
+  draft: ReturnType<typeof useDraft>;
+  frozen: boolean;
+  post?: string;
+}) {
+  if (frozen)
+    return (
+      <small role="status">
+        {!post && "空间已归档，暂时不能发布。"}
+        {!draft.saveError && "草稿已留在本机。"}
+        {!!draft.uploads.length && "复制草稿只复制文字，附件请另存。"}
+      </small>
+    );
+  if (!draft.discard) return null;
+  return (
+    <div className="row">
+      <small role="status">
+        已移除{draft.discard.upload ? `「${draft.discard.upload.name}」` : "网盘链接"}
+      </small>
+      <button className="link" type="button" onClick={draft.restore}>
+        撤销移除
+      </button>
+    </div>
+  );
 }
 
 function Writing(props: Props & { restart: () => void }) {
@@ -252,6 +339,7 @@ function Writing(props: Props & { restart: () => void }) {
   const frozen = locked || !!conflict;
   const [mode, select] = useState<"regular" | "photos">(photos ? "photos" : "regular");
   const [browse, pick] = useState(false);
+  const [arranging, arrange] = useState(false);
   const ids = draft.visible.flatMap((part) =>
     "type" in part && reference(part) ? [part.data.target] : [],
   );
@@ -264,6 +352,8 @@ function Writing(props: Props & { restart: () => void }) {
     photos: mode === "photos",
     rows: uploads,
     change: draft.updateFiles,
+    removed: draft.discard?.part.id,
+    remove: draft.remove,
   });
   const [picker, setPicker] = useState<"" | "@" | "#" | "link">("");
   const task = useTask();
@@ -300,16 +390,6 @@ function Writing(props: Props & { restart: () => void }) {
         </label>
       )}
       {!frozen && (
-        <div className="row wrap">
-          <Switch
-            name="撰写方式"
-            items={{ regular: "常规撰写", photos: "传图附来源" }}
-            select={select}
-            active={mode}
-          />
-        </div>
-      )}
-      {!frozen && mode === "regular" && (
         <Insert
           post={post}
           privateSpace={space.private ? space.id : undefined}
@@ -317,8 +397,25 @@ function Writing(props: Props & { restart: () => void }) {
           entries={entries}
           replyingTo={props.replyTo?.id}
           editor={editor}
+          styles={draft.styles}
           picker={picker}
           setPicker={setPicker}
+        >
+          <DraftPreview
+            draft={draft}
+            disabled={pending || draft.written + ids.length + uploads.length === 0}
+            picture={files.picture}
+            space={space}
+            links={links.items}
+          />
+        </Insert>
+      )}
+      {arranging && !frozen && (
+        <Arrange
+          draft={draft}
+          picture={files.picture}
+          links={links.items}
+          close={() => arrange(false)}
         />
       )}
       <Contents
@@ -330,6 +427,7 @@ function Writing(props: Props & { restart: () => void }) {
         links={links.items}
         files={files}
       />
+      <DraftNotice draft={draft} frozen={frozen} post={post} />
       <ErrorText message={links.error} retry={links.refresh} />
       {links.items && Object.values(links.items).some((item) => item.space !== space.id) && (
         <small>链接不会授予访问权限。</small>
@@ -345,21 +443,38 @@ function Writing(props: Props & { restart: () => void }) {
           close={() => pick(false)}
         />
       )}
-      {frozen && (
-        <small role="status">
-          {!post && "空间已归档，暂时不能发布。"}
-          {!saveError && "草稿已留在本机。"}
-          {!!uploads.length && "复制草稿只复制文字，附件请另存。"}
-        </small>
-      )}
       <ErrorText message={conflict ? saveError : task.error || saveError} />
       <div className="row wrap draft-footer">
         {!frozen && (
           <div className="row wrap draft-insert">
-            {files.choose}
-            <button type="button" className="link" onClick={() => pick(true)}>
-              插入网盘链接
+            <AttachmentPicker mode={mode} select={select}>
+              {files.choose}
+            </AttachmentPicker>
+            <button
+              type="button"
+              className="link"
+              aria-label="插入网盘链接"
+              onClick={() => pick(true)}
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 18 18"
+                width="16"
+                height="16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.55"
+                strokeLinejoin="round"
+              >
+                <path d="M2 10l2-6h10l2 6v4H2zm0 0h14M12 12h2" />
+              </svg>
+              网盘链接
             </button>
+            {draft.written + ids.length + uploads.length > 1 && (
+              <button type="button" className="link" onClick={() => arrange(true)}>
+                调整顺序
+              </button>
+            )}
           </div>
         )}
         <div className="row wrap draft-actions">

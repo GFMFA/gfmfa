@@ -99,7 +99,8 @@ test("reopening an unsent reply identifies who was mentioned and which reply was
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const editor = page.getByRole("textbox", { name: "正文", exact: true });
   await button("写回复").click();
-  await button("快速引用 #2").click();
+  await button("# 帖内引用").click();
+  await button("引用 #2").click();
   await button("@ 提及成员").click();
   await page.getByRole("dialog").getByRole("button", { name: /李文/ }).click();
   await button("取消").click();
@@ -214,7 +215,8 @@ test("resuming a mixed reply keeps typing and quick citations in the passage bei
   await button("写回复").click();
   await fields.first().waitFor();
   await page.keyboard.insertText("花瓶");
-  await button("快速引用 #1").click();
+  await button("# 帖内引用").click();
+  await button("引用 #1").click();
   assert.match(await fields.first().innerText(), /门边放花瓶\s*#1/);
   assert.equal(await fields.last().innerText(), "走道留空。");
   await capture(page, "resumed-caret");
@@ -264,12 +266,14 @@ test("a direct reply keeps its author and sentence separate from quick citations
     label && label.y >= 0 && action && action.y + action.height <= 410,
     JSON.stringify({ label, action }),
   );
-  await form.getByRole("button", { name: "快速引用 #3", exact: true }).tap();
+  await form.getByRole("button", { name: "# 帖内引用" }).tap();
+  await form.getByRole("button", { name: "引用 #3", exact: true }).tap();
   assert.match(await editor.innerText(), /#3/);
   await page.keyboard.insertText("请对照 ");
+  await form.getByRole("button", { name: "# 帖内引用" }).tap();
   await form
     .getByRole("group", { name: "帖内引用" })
-    .getByRole("button", { name: "快速引用 #12" })
+    .getByRole("button", { name: "引用 #12" })
     .tap();
   await page.keyboard.insertText(" 的宽度。");
   assert.match(await editor.innerText(), /请对照\s*#12\s*的宽度。/);

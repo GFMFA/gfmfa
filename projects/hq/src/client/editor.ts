@@ -179,7 +179,8 @@ export function createEditor(
   host: HTMLElement,
   initial: Prose | undefined,
   changed: () => void,
-  trigger: (key: "@" | "#") => void,
+  trigger: (key: "@" | "#" | "") => void,
+  selection: (view: EditorView) => void,
 ) {
   const doc = initial?.data.length ? schema.node("doc", null, initial.data.map(toNode)) : undefined;
   const state = EditorState.create({
@@ -202,8 +203,11 @@ export function createEditor(
   });
   return new EditorView(host, {
     state,
+    scrollThreshold: { top: 56, bottom: 12, left: 0, right: 0 },
+    scrollMargin: { top: 64, bottom: 20, left: 0, right: 0 },
     dispatchTransaction(this: EditorView, transaction) {
       this.updateState(this.state.apply(transaction));
+      selection(this);
       if (transaction.docChanged && transaction.getMeta("addToHistory") !== false) changed();
     },
     handleTextInput(view, from, _to, text) {
@@ -216,7 +220,8 @@ export function createEditor(
         trigger(text);
         return true;
       }
-      if (text === "#") trigger(text);
+      if (node.nodeBefore?.text?.endsWith("#")) trigger("");
+      else if (text === "#") trigger(text);
       return false;
     },
     handleDOMEvents: {
@@ -268,7 +273,20 @@ export function relabel(
   if (tr.docChanged) view.dispatch(tr.setMeta("addToHistory", false));
 }
 
+export function activeStyles({ state }: EditorView) {
+  const { from, to, empty, $from } = state.selection;
+  const names = Object.values(schema.marks)
+    .filter((mark) =>
+      empty
+        ? mark.isInSet(state.storedMarks ?? $from.marks())
+        : state.doc.rangeHasMark(from, to, mark),
+    )
+    .map((mark) => mark.name);
+  return [$from.parent.type.name, ...names].join(" ");
+}
+
 export function format(view: EditorView, style: string) {
+  if (view.state.selection.$from.parent.type.name === style) style = "paragraph";
   const mark = schema.marks[style];
   const command = mark ? toggleMark(mark) : setBlockType(schema.nodes[style]);
   command(view.state, view.dispatch);
@@ -303,6 +321,29 @@ function lineData(row: PMNode): ProseLine {
     kind: kind === "quote" || kind === "bullet" || kind === "ordered" ? kind : "paragraph",
     content: content(row),
   };
+}
+
+// A file is a sibling of prose. Keep a selection intact and insert after it.
+// A table is indivisible, even when the caret is inside a cell.
+export function splitAtCaret(view: EditorView) {
+  const {
+    doc,
+    selection: { $to },
+    tr,
+  } = view.state;
+  const at =
+    $to.depth > 1
+      ? $to.after(1)
+      : !$to.parentOffset
+        ? $to.before(1)
+        : $to.parentOffset === $to.parent.content.size
+          ? $to.after(1)
+          : $to.pos;
+  if (!at) return "before";
+  if (at === doc.content.size) return "after";
+  const following = doc.cut(at).children.map(lineData);
+  view.dispatch(tr.delete(at, doc.content.size).setMeta("addToHistory", false));
+  return following;
 }
 
 export function readEditor(view: EditorView, id: string): Prose {

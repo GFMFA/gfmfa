@@ -181,7 +181,13 @@ export function Popover({
   caption,
   className,
   preview = false,
+  open,
+  onOpenChange,
+  onEscape,
 }: {
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  onEscape?: () => void;
   preview?: boolean;
   label: string;
   children: ReactNode;
@@ -191,6 +197,9 @@ export function Popover({
   const id = useId();
   const ref = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (open !== undefined) panel.current?.togglePopover(open);
+  }, [open]);
   useLayoutEffect(() => {
     const trigger = ref.current;
     const menu = panel.current;
@@ -210,7 +219,8 @@ export function Popover({
       if (e.key === "Escape" && menu?.matches(":popover-open")) {
         e.preventDefault();
         menu.hidePopover();
-        trigger?.focus();
+        if (onEscape) onEscape();
+        else trigger?.focus();
       }
     }
     let leave: number | undefined;
@@ -232,7 +242,9 @@ export function Popover({
           if (!menu?.contains(document.activeElement)) menu?.hidePopover();
         }, 180);
     }
+    const resize = new ResizeObserver(place);
     function unwatch() {
+      resize.disconnect();
       window.removeEventListener("scroll", place, true);
       window.removeEventListener("resize", place);
       window.removeEventListener("keydown", key);
@@ -240,6 +252,7 @@ export function Popover({
     function watch() {
       if (!menu?.matches(":popover-open")) return unwatch();
       place();
+      resize.observe(menu);
       window.addEventListener("scroll", place, true);
       window.addEventListener("resize", place);
       window.addEventListener("keydown", key);
@@ -251,6 +264,7 @@ export function Popover({
       menu.addEventListener("pointerleave", hide);
     }
     menu.addEventListener("toggle", watch);
+    watch();
     return () => {
       keep();
       trigger.removeEventListener("pointerenter", show);
@@ -260,7 +274,7 @@ export function Popover({
       menu.removeEventListener("toggle", watch);
       unwatch();
     };
-  }, [preview]);
+  }, [preview, onEscape]);
   return (
     <>
       <button
@@ -274,7 +288,13 @@ export function Popover({
         {caption ?? label}
         {!preview && <span aria-hidden="true" className="chevron" />}
       </button>
-      <span id={id} ref={panel} className="panel popover" popover="auto">
+      <span
+        id={id}
+        ref={panel}
+        className="panel popover"
+        popover="auto"
+        onToggle={(e) => onOpenChange?.(e.newState === "open")}
+      >
         {children}
       </span>
     </>

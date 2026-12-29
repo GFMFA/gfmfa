@@ -3,9 +3,9 @@ import type { Calls } from "../http.ts";
 import { type Photo, pictures, reference, sources } from "../projections.ts";
 import type { DriveItem, Entry } from "../records.ts";
 import { Glyph } from "./Folders.tsx";
-import { stamp } from "./PostList.tsx";
 import { Byline } from "./Profiles.tsx";
 import { spacePath } from "./scope.ts";
+import { stamp } from "./stamp.ts";
 import { Thumb, Viewer } from "./Viewer.tsx";
 import "./views.css";
 

@@ -100,6 +100,7 @@ test("a locked reply copies the author's writing offline without stale Drive det
   await button("插入网盘链接").tap();
   await page.getByLabel("所在空间").selectOption({ value: source.id });
   await button("插入未公开的样片").tap();
+  await button("撰写方式").tap();
   await button("传图附来源").tap();
   await page.getByLabel("添加图片", { exact: true }).setInputFiles({
     name: "门口.png",

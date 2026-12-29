@@ -7,6 +7,7 @@ import { Composer } from "./Page.tsx";
 import { historicalName } from "./Profiles.tsx";
 import { type Summary, spacePath } from "./scope.ts";
 import { useReturnScroll } from "./session.ts";
+import { stamp } from "./stamp.ts";
 import { Thumb } from "./Viewer.tsx";
 
 export function NewPostDialog({
@@ -44,25 +45,6 @@ export function NewPost({ space, me }: { space: Summary; me: string }) {
       )}
       {open && <NewPostDialog space={space} me={me} close={() => setOpen(false)} />}
     </>
-  );
-}
-
-export function stamp(time: number) {
-  const date = new Date(time);
-  const now = new Date();
-  const hours = [date.getHours(), date.getMinutes()]
-    .map((n) => String(n).padStart(2, "0"))
-    .join(":");
-  if (date.toDateString() === now.toDateString()) return `今天 ${hours}`;
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  if (date.toDateString() === yesterday.toDateString()) return `昨天 ${hours}`;
-  return (
-    (now.getFullYear() === date.getFullYear() ? "" : `${date.getFullYear()} 年 `) +
-    (date.getMonth() + 1) +
-    " 月 " +
-    date.getDate() +
-    " 日"
   );
 }
 

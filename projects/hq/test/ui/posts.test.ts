@@ -16,7 +16,7 @@ test("a Member creates a Post then writes an inline reply and returns to the lis
   await button("发新帖").click();
   const dialog = page.getByRole("dialog", { name: "发新帖" });
   const title = "展签排版确认";
-  await dialog.getByLabel("标题").fill(title);
+  await dialog.getByRole("textbox", { name: /^标题/ }).fill(title);
   const editor = page.getByRole("textbox", { name: "正文", exact: true });
   await editor.fill("展签放在作品右侧，正文请对齐第一行。");
   await capture(page, "compose-light");
@@ -145,7 +145,8 @@ test("replying to one Entry keeps multiple citations and a mention inline", asyn
     .first()
     .click();
   await page.keyboard.insertText(" 和 ");
-  await page.getByRole("button", { name: "快速引用 #2" }).click();
+  await page.getByRole("button", { name: "# 帖内引用" }).click();
+  await page.getByRole("button", { name: "引用 #2", exact: true }).click();
   await page.getByRole("button", { name: "网页链接" }).click();
   await page.getByLabel("网址").fill("https://example.org/art");
   await page.getByRole("button", { name: "插入链接" }).click();
@@ -251,7 +252,7 @@ test("checking and editing create comparable versions including the opening titl
   await button("已编辑").waitFor();
   await button("主帖操作").click();
   await button("编辑").click();
-  await page.getByLabel("标题").fill("今日开幕");
+  await page.getByRole("textbox", { name: /^标题/ }).fill("今日开幕");
   await button("保存修改").click();
   await page.getByRole("heading", { name: "今日开幕" }).waitFor();
   await session(page, env.ORIGIN, orgAdmin);

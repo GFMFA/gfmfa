@@ -1,13 +1,13 @@
 import { Selection } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Prose } from "../content.ts";
 import type { Asset } from "../handles.ts";
 import { prose, reference, sourceParagraphs } from "../projections.ts";
 import type { DriveItem, Entry } from "../records.ts";
 import { attached, type DraftFile, existingFiles, type Part } from "./Attachments.tsx";
 import { HttpError } from "./api.ts";
-import { copyText, readEditor } from "./editor.ts";
+import { activeStyles, copyText, readEditor, splitAtCaret } from "./editor.ts";
 import { pointer, type ResolvedLinks, type useDriveLinks } from "./References.tsx";
 import { type Summary, spacePath } from "./scope.ts";
 import { canSave, deviceStorage, forgetPost } from "./session.ts";
@@ -97,6 +97,12 @@ function useInitialDraft({ me, space, post, shared, edit, replyTo, assets = {} }
         assets,
       ).map((p) => p.id),
     );
+    // A dedicated source paragraph belongs to its photos. Retain its position
+    // without keeping a second editable copy of links the author may remove.
+    draft.parts = draft.parts.map((part) => {
+      if ("sourceGroup" in part) sources.add(part.id);
+      return sources.has(part.id) ? { id: part.id, sourceGroup: true } : part;
+    });
     const tail = draft.parts.findLast((p) => !sources.has(p.id));
     if (!tail || !text(tail)) draft.parts.push(empty());
     return { draft, sources };
@@ -137,6 +143,16 @@ function copyDraft(
   return lines.filter((row) => row.trim()).join("\n");
 }
 
+// The native dialog restores focus to its trigger on close. Put the caret
+// back after that cleanup and before the next keystroke.
+export function useReturnToWriting(editor: RefObject<EditorView | null>, open: boolean) {
+  const wasOpen = useRef(open);
+  useLayoutEffect(() => {
+    if (wasOpen.current && !open) editor.current?.focus();
+    wasOpen.current = open;
+  }, [editor, open]);
+}
+
 export function useDraft(destination: Destination) {
   const { space, post, assets = {} } = destination;
   const { draft, key, sources } = useInitialDraft(destination);
@@ -147,9 +163,29 @@ export function useDraft(destination: Destination) {
   const [title, setTitle] = useState(draft.title);
   const [saveError, setSaveError] = useState("");
   const write = useRef<() => void>(() => {});
+  const [discard, remember] = useState<{ part: Part; at: number; upload?: DraftFile }>();
+  const [written, count] = useState(0);
+  const countPassages = useCallback(() => {
+    count(
+      [...views.current.values()].filter((view) => {
+        const { doc } = view.state;
+        return (
+          doc.childCount !== 1 || doc.firstChild?.type.name !== "paragraph" || doc.content.size > 2
+        );
+      }).length,
+    );
+  }, []);
+
+  const [styles, setStyles] = useState("paragraph");
   const passages = useMemo(
     () => ({
-      changed: () => write.current(),
+      changed: () => {
+        countPassages();
+        write.current();
+      },
+      selection(view: EditorView) {
+        if (view === editor.current) setStyles(activeStyles(view));
+      },
       attach(id: string, view: EditorView) {
         views.current.set(id, view);
         editor.current = view;
@@ -158,9 +194,10 @@ export function useDraft(destination: Destination) {
       at: (id: string) => views.current.get(id),
       focus(id: string) {
         editor.current = views.current.get(id) ?? null;
+        if (editor.current) setStyles(activeStyles(editor.current));
       },
     }),
-    [],
+    [countPassages],
   );
   const removed = useRef(false);
   function change(next: Part[]) {
@@ -168,11 +205,54 @@ export function useDraft(destination: Destination) {
     setParts(next);
     write.current();
   }
+  const continuation = useRef("");
+  useLayoutEffect(() => {
+    countPassages();
+    if (!editor.current || editor.current.isDestroyed) {
+      const last = parts.findLast((part) => views.current.has(part.id));
+      editor.current = last ? (views.current.get(last.id) ?? null) : null;
+    }
+    const view = views.current.get(continuation.current);
+    if (!view) return;
+    continuation.current = "";
+    editor.current = view;
+    view.dispatch(view.state.tr.setSelection(Selection.atStart(view.state.doc)).scrollIntoView());
+    view.focus();
+  }, [parts, countPassages]);
+
   function append(incoming: Part[]) {
-    const ordered = current(draft.parts, views.current);
-    const last = ordered.at(-1);
-    const tail = last && blank(last) ? ordered.pop() : undefined;
-    change([...ordered, ...incoming, tail ?? empty()]);
+    const ordered = draft.parts.slice();
+    const view = editor.current;
+    const index = ordered.findIndex((part) => view && views.current.get(part.id) === view);
+    if (!view || index === -1) return;
+    const split = splitAtCaret(view);
+    const at = split === "before" ? index : index + 1;
+    const next = ordered[at];
+    const rest =
+      typeof split !== "string"
+        ? { ...empty(), data: split }
+        : next && text(next) && !sources.has(next.id)
+          ? next
+          : empty();
+    continuation.current = rest.id;
+    ordered.splice(at, 0, ...incoming, ...(rest === next ? [] : [rest]));
+    change(ordered);
+  }
+
+  function sequence() {
+    return current(draft.parts, views.current).filter(
+      (part) => !sources.has(part.id) && !blank(part),
+    );
+  }
+
+  function reorder(ids: string[]) {
+    const next = current(draft.parts, views.current);
+    const byId = new Map(next.map((part) => [part.id, part]));
+    const arranged = ids.flatMap((id) => byId.get(id) ?? []);
+    const tail = arranged.at(-1);
+    if (!tail || !text(tail)) arranged.push(empty());
+    remember(undefined);
+    change([...arranged, ...next.filter((part) => sources.has(part.id))]);
   }
 
   function forget() {
@@ -190,10 +270,18 @@ export function useDraft(destination: Destination) {
       for (const [id, view] of views.current) {
         if (editor.current === view) draft.caret = { id, position: view.state.selection.head };
       }
-      const saved = deviceStorage(() => {
-        localStorage.setItem(key, JSON.stringify(draft));
-        return true;
-      });
+      const save = (value: Draft) =>
+        deviceStorage(() => {
+          localStorage.setItem(key, JSON.stringify(value));
+          return true;
+        });
+      const saved =
+        save(draft) ||
+        (draft.uploads.some((file) => file.preview) &&
+          save({
+            ...draft,
+            uploads: draft.uploads.map((file) => ({ ...file, preview: undefined })),
+          }));
       setSaveError(saved ? "" : "本机无法保存草稿，请先复制正文。");
     };
     const queue = () => {
@@ -234,6 +322,26 @@ export function useDraft(destination: Destination) {
     if (added.length) append(added.map((row) => ({ id: row.id, upload: true })));
     else write.current();
   }
+  function remove(id: string) {
+    const at = draft.parts.findIndex((part) => part.id === id);
+    if (at < 0) return;
+    const upload = draft.uploads.find((row) => row.id === id);
+    remember({ part: draft.parts[at], at, upload });
+    if (upload) updateFiles(draft.uploads.filter((file) => file !== upload));
+    change(draft.parts.filter((part) => part.id !== id));
+  }
+  function restore() {
+    if (!discard) return;
+    const { part, at, upload } = discard;
+    if (upload) {
+      draft.uploads = [...draft.uploads, upload];
+      update(draft.uploads);
+    }
+    const next = draft.parts.slice();
+    next.splice(at, 0, part);
+    change(next);
+    remember(undefined);
+  }
   function rename(value: string) {
     draft.title = value;
     setTitle(value);
@@ -266,6 +374,10 @@ export function useDraft(destination: Destination) {
     views,
     editor,
     passages,
+    written,
+    sequence,
+    reorder,
+    styles,
     title,
     rename,
     saveError,
@@ -275,7 +387,9 @@ export function useDraft(destination: Destination) {
     blocks,
     forget,
     visible: parts.filter((part) => !sources.has(part.id)),
-    remove: (id: string) => change(parts.filter((p) => p.id !== id)),
+    remove,
+    discard,
+    restore,
     copy,
   };
 }

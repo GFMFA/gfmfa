@@ -19,9 +19,10 @@ type Props = {
   links: Record<string, DriveItem>;
   assets: Record<string, Asset>;
   render?: (block: Prose) => ReactNode;
+  draftPicture?: (id: string) => ReactNode;
 };
 
-export function Blocks({ blocks, space, assets, links, render, entry }: Props) {
+export function Blocks({ blocks, space, assets, links, render, entry, draftPicture }: Props) {
   const reading = useContext(ReadContext);
   const [selected, open] = useState("");
   const files = pictures(blocks, assets, {}).map((file) => ({
@@ -41,23 +42,34 @@ export function Blocks({ blocks, space, assets, links, render, entry }: Props) {
     if (photo)
       return (
         <figure key={block.id}>
-          <Frame asset={photo} open={() => open(asset.id)} />
+          {draftPicture ? (
+            <div className="picture">{draftPicture(block.id)}</div>
+          ) : (
+            <Frame asset={photo} open={() => open(asset.id)} />
+          )}
           <figcaption className="photo-note">
             <p>{photo.caption || photo.name}</p>
             {photo.source && <Host source={photo.source} picture={photo.name} />}
-            <Copy asset={photo} current={space} compact />
+            {!draftPicture && <Copy asset={photo} current={space} compact />}
           </figcaption>
         </figure>
       );
     return (
       <fieldset key={block.id} aria-label={asset.name} className="file-row row wrap">
-        <button type="button" className="chip row" onClick={() => open(asset.id)}>
-          <Glyph folder={false} />
-          {asset.name}
-        </button>
+        {draftPicture ? (
+          <span className="chip row">
+            <Glyph folder={false} />
+            {asset.name}
+          </span>
+        ) : (
+          <button type="button" className="chip row" onClick={() => open(asset.id)}>
+            <Glyph folder={false} />
+            {asset.name}
+          </button>
+        )}
         {block.data.caption && <small>{block.data.caption}</small>}
         <small className="end">{fileSize(asset.bytes)}</small>
-        <Copy asset={asset} current={space} />
+        {!draftPicture && <Copy asset={asset} current={space} />}
       </fieldset>
     );
   }

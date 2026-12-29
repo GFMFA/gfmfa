@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import type { Attachment, Block, Inline, Prose } from "../content.ts";
 import type { Asset } from "../handles.ts";
 import { attachment, sourceParagraphs } from "../projections.ts";
@@ -15,6 +15,7 @@ export interface DraftFile {
   name: string;
   bytes: number;
   image: boolean;
+  preview?: string;
   caption: string;
   source: string;
   request?: Input;
@@ -59,7 +60,7 @@ export function existingFiles(blocks: Block[], assets: Record<string, Asset>) {
 }
 
 // A pending file occupies its final position before it has a usable handle.
-export type Part = Block | { id: string; upload: true };
+export type Part = Block | { id: string; upload: true } | { id: string; sourceGroup: true };
 export function attached(
   files: DraftFile[],
   originals: Part[],
@@ -96,24 +97,40 @@ export function attached(
     };
     parts.push(links);
   }
-  const labels = sourceParagraphs(
-    originals.filter((row) => "type" in row),
-    assets,
-  );
   const replacements = new Map(parts.map((part) => [part.id, part]));
   const result: Block[] = [];
   for (const item of originals) {
     const updated = replacements.get(item.id);
     if (updated) result.push(updated);
-    else if (
-      "type" in item &&
-      !(attachment(item) && assets[item.data.handle]) &&
-      !labels.some((label) => label.id === item.id)
-    )
-      result.push(item);
+    else if ("type" in item && !(attachment(item) && assets[item.data.handle])) result.push(item);
     replacements.delete(item.id);
   }
   return result.concat([...replacements.values()]);
+}
+
+// Keep a small, disposable copy with this device's draft. A staged upload
+// doesn't grant media access until the member publishes it.
+async function thumbnail(file: File) {
+  const image = await createImageBitmap(file);
+  try {
+    const shrink = Math.min(1, 384 / Math.max(image.width, image.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.width * shrink));
+    canvas.height = Math.max(1, Math.round(image.height * shrink));
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const url = canvas.toDataURL("image/webp", 0.76);
+    if (url.length < 64000) return url;
+  } finally {
+    image.close();
+  }
+}
+
+function Picture({ src, name }: { src: string; name: string }) {
+  const [failed, fail] = useState(false);
+  if (failed) return <small role="status">无法预览图片</small>;
+  return <img width="68" height="56" src={src} alt={name} onError={() => fail(true)} />;
 }
 
 function LocalPreview({ file }: { file: File }) {
@@ -123,7 +140,7 @@ function LocalPreview({ file }: { file: File }) {
     set(src);
     return () => URL.revokeObjectURL(src);
   }, [file]);
-  return url ? <img width="68" height="56" src={url} alt="" /> : null;
+  return url ? <Picture src={url} name={file.name} key={url} /> : null;
 }
 
 interface Props {
@@ -133,15 +150,33 @@ interface Props {
   photos: boolean;
   frozen: boolean;
   rows: DraftFile[];
+  removed?: string;
+  remove: (id: string) => void;
   change: (rows: DraftFile[]) => void;
 }
 
-export function useAttachments({ assets, space, post, photos, frozen, rows, change }: Props) {
+export function useAttachments({
+  assets,
+  space,
+  post,
+  photos,
+  frozen,
+  rows,
+  change,
+  removed,
+  remove,
+}: Props) {
+  const [withSource, expand] = useState<string[]>([]);
   const input = useRef<HTMLInputElement>(null);
   const originals = useRef(new Map<string, File>());
   const sending = useRef(new Set<string>());
   const [, render] = useReducer((n) => n + 1, 0);
   const current = useRef(rows);
+  useLayoutEffect(() => {
+    current.current = rows;
+    for (const id of originals.current.keys())
+      if (id !== removed && !rows.some((item) => item.id === id)) originals.current.delete(id);
+  }, [rows, removed]);
   function update(next: DraftFile[]) {
     current.current = next;
     change(next);
@@ -163,6 +198,14 @@ export function useAttachments({ assets, space, post, photos, frozen, rows, chan
         throw new Error("文件不匹配，请重新选择原文件。");
       }
       originals.current.set(row.id, file);
+      if (row.image && !row.preview) {
+        void thumbnail(file).then(
+          (preview) => {
+            if (preview) patch(row.id, { preview });
+          },
+          () => {}, // Decode failures must not interrupt an upload.
+        );
+      }
       const request: Input = {
         id: row.id,
         batch: row.id,
@@ -196,6 +239,7 @@ export function useAttachments({ assets, space, post, photos, frozen, rows, chan
       caption: "",
       offset: 0,
     }));
+    for (const [i, row] of batch.entries()) originals.current.set(row.id, files[i]);
     update([...current.current, ...batch]);
     for (const [i, row] of batch.entries()) {
       if (current.current.some((r) => r.id === row.id)) await transfer(row, files[i]);
@@ -217,86 +261,123 @@ export function useAttachments({ assets, space, post, photos, frozen, rows, chan
         }}
       />
       <button className="link" type="button" onClick={() => input.current?.click()}>
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 18 18"
+          width="16"
+          height="16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.55"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M15.5 8l-7 7a4.2 4.2 0 0 1-6-6L9 2.5a3 3 0 0 1 4.2 4.2L7 13a1.65 1.65 0 0 1-2.3-2.3l5.5-5.5" />
+        </svg>
         {photos ? "添加图片" : "添加附件"}
       </button>
     </div>
   );
+  function picture(row: DraftFile) {
+    const file = originals.current.get(row.id);
+    if (file) return <LocalPreview file={file} />;
+    if (row.handle && assets[row.handle]) return <Thumb asset={assets[row.handle]} />;
+    if (row.preview && /^data:image\/(webp|png);base64,/.test(row.preview))
+      return <Picture src={row.preview} name={row.name} />;
+    return <small>暂无预览</small>;
+  }
+
   function preview(row: DraftFile) {
     const busy = sending.current.has(row.id);
     const file = originals.current.get(row.id);
     return (
       <div key={row.id} className="draft-file">
-        <div className="row wrap">
-          {row.image && file && <LocalPreview file={file} />}
-          {row.image && !file && row.handle && assets[row.handle] && (
-            <Thumb asset={assets[row.handle]} />
-          )}
-          <span className="grow">{row.name}</span>
-          {!row.handle && <small>{Math.floor((row.offset * 100) / row.bytes) || 0}%</small>}
-          {!frozen &&
-            !row.handle &&
-            !busy &&
-            (file ? (
-              <button type="button" className="link" onClick={() => void transfer(row, file)}>
-                重试上传
+        {row.image && <div className="draft-photo">{picture(row)}</div>}
+        <div className="draft-details">
+          <div className="row wrap">
+            <span className="grow">{row.name}</span>
+            {!row.handle && <small>{Math.floor((row.offset * 100) / row.bytes) || 0}%</small>}
+            {!frozen &&
+              !row.handle &&
+              !busy &&
+              (file ? (
+                <button type="button" className="link" onClick={() => void transfer(row, file)}>
+                  重试上传
+                </button>
+              ) : (
+                <label>
+                  继续上传
+                  <input
+                    type="file"
+                    aria-label={`重新选择${row.name}`}
+                    onChange={(e) => {
+                      const file = e.currentTarget.files?.[0];
+                      e.currentTarget.value = "";
+                      if (file) void transfer(row, file);
+                    }}
+                  />
+                </label>
+              ))}
+            {!frozen && (
+              <button
+                type="button"
+                aria-label={`移除${row.name}`}
+                title="移除"
+                onClick={() => remove(row.id)}
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 16 16"
+                  width="16"
+                  height="16"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                >
+                  <path d="M3 3l10 10M3 13L13 3" />
+                </svg>
               </button>
-            ) : (
-              <label>
-                继续上传
-                <input
-                  type="file"
-                  aria-label={`重新选择${row.name}`}
-                  onChange={(e) => {
-                    const file = e.currentTarget.files?.[0];
-                    e.currentTarget.value = "";
-                    if (file) void transfer(row, file);
-                  }}
-                />
-              </label>
-            ))}
-          {!frozen && (
-            <button
-              type="button"
-              aria-label={`移除${row.name}`}
-              onClick={() => {
-                originals.current.delete(row.id);
-                update(current.current.filter((item) => item.id !== row.id));
-              }}
-            >
-              移除
-            </button>
+            )}
+          </div>
+          {!row.handle && (
+            <progress max={row.bytes || 1} value={row.offset} aria-label={row.name} />
           )}
-        </div>
-        {!row.handle && <progress max={row.bytes || 1} value={row.offset} aria-label={row.name} />}
-        <ErrorText message={row.error} />
-        <div className="row wrap">
-          <label className="grow">
-            {row.image ? "图片说明" : "附件说明"}
-            <input
-              maxLength={1000}
-              placeholder="选填"
-              readOnly={frozen}
-              value={row.caption}
-              onChange={(e) => patch(row.id, { caption: e.target.value })}
-            />
-          </label>
-          {row.image && !row.inline && (photos || row.group || row.source) && (
-            <label className="grow">
-              来源网址
+          <ErrorText message={row.error} />
+          <input
+            maxLength={1000}
+            aria-label={row.image ? "图片说明" : "附件说明"}
+            placeholder={row.image ? "图片说明（选填）" : "附件说明（选填）"}
+            readOnly={frozen}
+            value={row.caption}
+            onChange={(e) => patch(row.id, { caption: e.target.value })}
+          />
+          {row.image &&
+            !row.inline &&
+            (photos || row.group || row.source || withSource.includes(row.id) ? (
               <input
+                aria-label="来源网址"
                 type="url"
                 inputMode="url"
                 maxLength={4096}
-                placeholder="https://"
+                placeholder="来源网址（选填）"
                 readOnly={frozen}
                 value={row.source}
                 onChange={(e) => patch(row.id, { source: e.target.value })}
               />
-            </label>
-          )}
+            ) : (
+              !frozen && (
+                <button
+                  type="button"
+                  className="link source-action"
+                  onClick={() => expand([...withSource, row.id])}
+                >
+                  添加来源
+                </button>
+              )
+            ))}
         </div>
       </div>
     );
   }
-  return { choose, preview };
+  return { choose, preview, add, picture };
 }
