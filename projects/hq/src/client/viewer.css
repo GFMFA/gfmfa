@@ -124,7 +124,13 @@ dialog:has(.viewer.lightbox)::backdrop {
   border-radius: 3px;
   color: #d6deeb;
   font-size: 13px;
-  animation: enter 140ms 180ms backwards;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: enter 140ms ease-out 180ms backwards;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    visibility: hidden;
+    animation: stalled 0s 180ms forwards;
+  }
 }
 .image-loading + img {
   visibility: hidden;
@@ -133,6 +139,7 @@ dialog:has(.viewer.lightbox)::backdrop {
   --secondary: #dde4f0;
   --muted: #a6b2c3;
   --link: #98bcff;
+  --selected: #cfe0ff;
   --edge: rgb(220 232 255 / 0.15);
   --subtle: #10141a;
   --selection: rgb(124 168 255 / 0.16);

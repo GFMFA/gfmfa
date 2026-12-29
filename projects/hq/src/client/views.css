@@ -106,7 +106,6 @@
   font-size: 13px;
   text-decoration: none;
   border-radius: 2px;
-  transition: background-color 120ms ease;
 }
 .drive-reference {
   display: inline-flex;

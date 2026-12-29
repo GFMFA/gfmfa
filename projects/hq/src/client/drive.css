@@ -113,9 +113,11 @@
   border: 1px solid var(--line);
   border-radius: 3px;
   gap: 0;
-  transition:
-    background-color 120ms ease,
-    border-color 120ms ease;
+  @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease;
+  }
 }
 .drive-grid .drive-folder {
   min-height: 50px;
