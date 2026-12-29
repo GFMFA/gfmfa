@@ -2,7 +2,7 @@ import type { Env } from "../../cloudflare.config.ts";
 import { deliver, pinFor } from "../admission.ts";
 import { type Change, transact } from "../database.ts";
 import { reconcile } from "../ledger.ts";
-import { endSessions, resetSpaces, revokeIssued } from "../members.ts";
+import { endSessions, resetIdentity, resetSpaces, revokeIssued } from "../members.ts";
 import { opaque, same } from "../secrets.ts";
 import { gate, healthyLedger, seal } from "./control.ts";
 import { OperatorError } from "./error.ts";
@@ -88,16 +88,7 @@ export async function completeOperatorRecovery(env: Env, input: Request & { code
           email,
         ),
       );
-      if (old.avatar) tx.forget("handle", old.avatar);
-      tx.forget("member", member);
-      tx.put("member", {
-        ...old,
-        email,
-        avatar: undefined,
-        contacts: "",
-        bio: "",
-        activation: tx.revision + 1,
-      });
+      resetIdentity(tx, old, { email, activation: tx.revision + 1 });
       await resetSpaces(tx, operator, member);
       tx.effects.push({ kind: "rebind", subject: member, reset: true });
       tx.audit(operator, "operator-recovery", member);

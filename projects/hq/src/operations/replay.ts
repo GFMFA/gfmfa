@@ -1,6 +1,7 @@
 import type { Env } from "../../cloudflare.config.ts";
 import { type Change, transact } from "../database.ts";
 import type { Effect } from "../ledger.ts";
+import { resetIdentity } from "../members.ts";
 import { scrubSpace } from "../scope.ts";
 import { scrub, scrubItems } from "../trash.ts";
 import { OperatorError } from "./error.ts";
@@ -66,17 +67,13 @@ async function replayRebind(
   if (!member) return;
   // An opaque non-address cannot receive a code. Only verified account
   // recovery can replace the binding omitted by the revocation ledger.
-  member.email = `unbound:${target}`;
+  const email = `unbound:${target}`;
   if (effect.reset) {
-    if (member.avatar) tx.forget("handle", member.avatar);
-    member.avatar = undefined;
-    member.contacts = "";
-    member.bio = "";
-    member.activation = revision;
-    await clearScopes(tx, target);
+    resetIdentity(tx, member, { email, activation: revision });
+    return clearScopes(tx, target);
   }
   tx.forget("member", target);
-  tx.put("member", member);
+  tx.put("member", { ...member, email });
 }
 
 async function replayPrivate(
@@ -115,18 +112,7 @@ async function replayDeactivate(tx: Change, effect: Extract<Effect, { kind: "dea
   const target = effect.subject;
 
   const member = await tx.get("member", target);
-  if (member) {
-    if (member.avatar) tx.forget("handle", member.avatar);
-    tx.forget("member", target);
-    tx.put("member", {
-      ...member,
-      avatar: undefined,
-      active: false,
-      orgAdmin: false,
-      bio: "",
-      contacts: "",
-    });
-  }
+  if (member) resetIdentity(tx, member);
   await clearScopes(tx, target);
 }
 

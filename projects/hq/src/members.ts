@@ -1,6 +1,7 @@
 import type { Env } from "../cloudflare.config.ts";
 import { actor } from "./admission.ts";
 import { type Change, requireThat, transact } from "./database.ts";
+import type { Member } from "./records.ts";
 import { orphan } from "./scope.ts";
 import { opaque } from "./secrets.ts";
 
@@ -132,6 +133,24 @@ export async function resetSpaces(tx: Change, by: string, id: string) {
   }
 }
 
+// Both live revocation and replay erase the same personal details. Only
+// recovery of the sole Org Admin keeps that role through the reset.
+export function resetIdentity(
+  tx: Change,
+  member: Member,
+  recovery?: Pick<Member, "email" | "activation">,
+) {
+  if (member.avatar) tx.forget("handle", member.avatar);
+  tx.forget("member", member.id);
+  tx.put("member", {
+    ...member,
+    avatar: undefined,
+    bio: "",
+    contacts: "",
+    ...(recovery ?? { active: false, orgAdmin: false }),
+  });
+}
+
 export async function deactivate(env: Env, token: string, { id }: { id: string }) {
   return transact(env, async (tx) => deactivateBy(tx, await actor(tx, token), id));
 }
@@ -152,16 +171,7 @@ export async function deactivateBy(tx: Change, me: { id: string; orgAdmin: boole
     ),
   );
   await revokeIssued(tx, me.id, id);
-  if (member.avatar) tx.forget("handle", member.avatar);
-  tx.forget("member", id);
-  tx.put("member", {
-    ...member,
-    active: false,
-    orgAdmin: false,
-    avatar: undefined,
-    bio: "",
-    contacts: "",
-  });
+  resetIdentity(tx, member);
   tx.effects.push({ kind: "deactivate", subject: id });
   await resetSpaces(tx, me.id, id);
   tx.audit(me.id, "deactivate", id);
