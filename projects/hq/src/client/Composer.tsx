@@ -277,7 +277,7 @@ export default function Composer(props: Props) {
           write.current();
         }}
       />
-      {browse && (
+      {browse && !frozen && (
         <Browse
           current={space.id}
           choose={(part) => {
@@ -287,7 +287,12 @@ export default function Composer(props: Props) {
           close={() => pick(false)}
         />
       )}
-      {frozen && <small>草稿已留在本机。</small>}
+      {frozen && (
+        <small role="status">
+          {!post && "空间已归档，暂时不能发布。"}
+          {!saveError && "草稿已留在本机。"}
+        </small>
+      )}
       <ErrorText message={task.error || saveError} />
       <Submission
         close={close}

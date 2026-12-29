@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { folder } from "../../src/drive.ts";
 import { publish } from "../../src/posts.ts";
 import { createSpace } from "../../src/spaces.ts";
+import { trash } from "../../src/trash.ts";
 import { opening, prose } from "../post-data.ts";
 import { app, google, png, stored, upload } from "../provider.ts";
 import { bootstrap } from "../site.ts";
@@ -427,4 +428,21 @@ test("a lost publication response lets an unchanged photo and source retry once"
   await button("发送回复").waitFor({ state: "detached" });
   await page.getByRole("link", { name: /light.example.org/ }).waitFor();
   assert.equal(await button("预览暖光.png").count(), 1);
+});
+
+// #107 and ADR 0019: a missing group anchor represents structure only in Discussion.
+test("switching to Table ignores the unavailable anchor of a live reply group", async (t) => {
+  const { env, page, messages } = await visit(t);
+  const member = await bootstrap(env, messages);
+  const { post } = await publish(env, member, opening("尺寸确认"));
+  const anchor = await publish(env, member, { ...opening("临时意见"), post });
+  await publish(env, member, { ...opening("保留的回复"), post, replyTo: anchor.entry });
+  await trash(env, member, { kind: "entry", id: anchor.entry });
+  await session(page, env.ORIGIN, member);
+  await page.goto(`${env.ORIGIN}/?post=${post}&order=grouped`);
+  await page.getByText("#2 · 此内容不可用", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "表格", exact: true }).click();
+  await page.getByRole("button", { name: "回到 #3", exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "回到 #2", exact: true }).count(), 0);
+  await page.getByText("保留的回复", { exact: true }).waitFor();
 });

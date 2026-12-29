@@ -4,7 +4,7 @@ import { home } from "../../src/admission.ts";
 import { folder, organize } from "../../src/drive.ts";
 import { deactivate, forceSignOut } from "../../src/members.ts";
 import { lock, publish, react } from "../../src/posts.ts";
-import { createSpace, manager, membership } from "../../src/spaces.ts";
+import { archive, createSpace, manager, membership } from "../../src/spaces.ts";
 import { erase, eraseItem, restore, trash } from "../../src/trash.ts";
 import { opening } from "../post-data.ts";
 import { app, google, png, stored, upload } from "../provider.ts";
@@ -525,4 +525,55 @@ test("a remote lock dismisses the previous lock confirmation without offering Tr
   assert.equal(await page.getByRole("dialog").count(), 0);
   await button("帖子操作").click();
   await button("解锁帖子").waitFor();
+});
+
+// #107: keep access to one's unsent words after a Space is archived.
+test("archiving a Space leaves a new Post draft visible and copyable", async (t) => {
+  const setup = await visit(t, true);
+  const { page, env, messages } = setup;
+  const lead = await bootstrap(env, messages);
+  const writer = await colleague(setup, lead);
+  const room = await createSpace(env, lead, { name: "已完成的方案" });
+  await session(page, env.ORIGIN, writer);
+  await page.clock.install();
+  await page
+    .context()
+    .grantPermissions(["clipboard-read", "clipboard-write"], { origin: env.ORIGIN });
+  await page.goto(`${env.ORIGIN}/s/${room.id}`);
+  await page.getByRole("button", { name: "发新帖" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("标题").fill("展览记录");
+  await dialog.getByRole("textbox", { name: "正文", exact: true }).fill("请保留原稿");
+  await archive(env, lead, { ...room, archive: true });
+  await page.clock.fastForward(30000);
+  await page.getByText("已归档", { exact: true }).waitFor();
+  assert.equal(await dialog.count(), 1);
+  assert.equal(await dialog.getByRole("button", { name: "发布帖子" }).count(), 0);
+  await dialog.getByRole("button", { name: "复制草稿" }).click();
+  await page.getByRole("button", { name: "已复制", exact: true }).waitFor();
+  assert.deepEqual((await page.evaluate(() => navigator.clipboard.readText())).split(/\r?\n/), [
+    "展览记录",
+    "请保留原稿",
+  ]);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.getByRole("button", { name: "发新帖" }).count(), 0);
+});
+
+// #107: the Space itself remains readable after a steward erases a Post.
+test("active Post lists drop erased titles at the foreground check", async (t) => {
+  const setup = await visit(t);
+  const { env, messages, page } = setup;
+  const lead = await bootstrap(env, messages);
+  const reader = await colleague(setup, lead);
+  const { post } = await publish(env, reader, { ...opening("不再可用"), title: "过时的名单" });
+  await publish(env, lead, opening("明天见"));
+  await session(page, env.ORIGIN, reader);
+  await page.clock.install();
+  await page.goto(env.ORIGIN);
+  const title = page.getByRole("link", { name: /过时的名单/ });
+  await title.waitFor();
+  await erase(env, lead, { kind: "post", id: post, fromTrash: false, confirm: true });
+  await page.clock.fastForward(30000);
+  await title.waitFor({ state: "detached" });
+  await page.getByRole("link", { name: /明天见/ }).waitFor();
 });

@@ -271,7 +271,7 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
                 </a>
               )}
               <div className="row drive-actions">
-                {!space.archived && <NewPost space={space} item={item} me={me} />}
+                <NewPost space={space} item={item} me={me} />
                 {file && <Copy asset={file} current={space} />}
                 {!space.archived && (
                   <Tools

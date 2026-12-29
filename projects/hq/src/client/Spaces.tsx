@@ -197,7 +197,7 @@ export function SpacePage({
         <small>{space.private ? "私密" : "全员可见"}</small>
         {space.archived && <strong className="cap">已归档</strong>}
         <Follow space={space} update={update} />
-        {tab === "posts" && !space.archived && <NewPost space={space} me={me} />}
+        {tab === "posts" && <NewPost space={space} me={me} />}
       </div>
       <div className="tools row wrap">
         <Switch name="空间" items={modes} active={tab} select={select} />

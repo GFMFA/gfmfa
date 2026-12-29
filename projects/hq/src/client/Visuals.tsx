@@ -47,7 +47,9 @@ type Props = {
 };
 export default function Visuals({ reading, table, jump, filter, search }: Props) {
   const [selected, view] = useState("");
-  const { replies, assets, links, bylines } = reading;
+  const { assets, links, bylines } = reading;
+  // A pending view change can still carry the previous discussion's group anchors.
+  const replies = reading.replies.filter((row) => !row.unavailable);
   const files = replies.flatMap((row) =>
     pictures(row.blocks, assets, links).map((photo) => ({
       ...photo,

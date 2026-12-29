@@ -62,7 +62,9 @@ export function useLoad<K extends keyof Calls>(name: K, input: Calls[K]["input"]
   const [refresh, setRefresh] = useState(0);
   const reload = useCallback(() => setRefresh((v) => v + 1), []);
   useEffect(() => {
-    if (!["drive", "directory", "roster", "activity", "bin"].includes(name)) return;
+    // Reading and unread counts have their own refresh paths. Disclosure and
+    // membership confirmations must retain the decision the Member actually saw.
+    if (["readPost", "unread", "copyPlan", "selection"].includes(name)) return;
     window.addEventListener("hq-refresh", reload);
     return () => window.removeEventListener("hq-refresh", reload);
   }, [name, reload]);

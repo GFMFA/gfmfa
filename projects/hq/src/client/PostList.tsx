@@ -11,9 +11,15 @@ export function NewPost({ space, me, item }: { space: Summary; me: string; item?
   const close = () => setOpen(false);
   return (
     <>
-      <button type="button" className={item ? "link" : "primary end"} onClick={() => setOpen(true)}>
-        {item ? "分享到帖子" : "发新帖"}
-      </button>
+      {!space.archived && (
+        <button
+          type="button"
+          className={item ? "link" : "primary end"}
+          onClick={() => setOpen(true)}
+        >
+          {item ? "分享到帖子" : "发新帖"}
+        </button>
+      )}
       {open && (
         <Dialog title="发新帖" close={close}>
           <Suspense>
