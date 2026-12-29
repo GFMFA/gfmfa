@@ -1,5 +1,5 @@
-import { isAttachment } from "./content.ts";
 import { type Change, requireThat } from "./database.ts";
+import { attachment as isAttachment } from "./projections.ts";
 import type { Entry, Handle, Member } from "./records.ts";
 import { access } from "./scope.ts";
 

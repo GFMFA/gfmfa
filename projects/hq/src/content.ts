@@ -1,5 +1,10 @@
 import { z } from "zod";
 import { requireThat } from "./database.ts";
+import {
+  attachment as isAttachment,
+  prose as isProse,
+  reference as isReference,
+} from "./projections.ts";
 
 const text = z.strictObject({
   kind: z.literal("text"),
@@ -65,12 +70,6 @@ const schema = z.discriminatedUnion("type", [prose, attachment, reference]);
 export type Prose = z.output<typeof prose>;
 export type Attachment = z.output<typeof attachment>;
 export type Reference = z.output<typeof reference>;
-export function isAttachment(block: Block): block is Attachment {
-  return block.type === "attachment" && block.schemaVersion === 1;
-}
-export function isReference(block: Block): block is Reference {
-  return block.type === "reference" && block.schemaVersion === 1;
-}
 function known(block: Block) {
   return isProse(block) || isAttachment(block) || isReference(block);
 }
@@ -79,9 +78,6 @@ export type Block =
   | Attachment
   | Reference
   | { id: string; type: string; schemaVersion: number; data: unknown; handles?: string[] };
-export function isProse(block: Block): block is Prose {
-  return block.type === "prose" && block.schemaVersion === 1;
-}
 export type ProseLine = z.output<typeof proseLine>;
 export type Inline = z.output<typeof inline>;
 

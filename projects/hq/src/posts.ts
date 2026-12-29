@@ -1,12 +1,13 @@
 import type { Env } from "../cloudflare.config.ts";
 import { signal } from "./activity.ts";
 import { actor } from "./admission.ts";
-import { type Block, body, elements, firstLine, isReference } from "./content.ts";
+import { type Block, body, elements, firstLine } from "./content.ts";
 import { type Change, requireThat, transact } from "./database.ts";
 import { resolveItems } from "./drive.ts";
 import { assets, claimAttachments } from "./handles.ts";
 import { checksum } from "./ledger.ts";
 import { page, type Query } from "./page.ts";
+import { reference as isReference } from "./projections.ts";
 import type { Entry, Member } from "./records.ts";
 import { access, canRead, writable } from "./scope.ts";
 import { opaque } from "./secrets.ts";

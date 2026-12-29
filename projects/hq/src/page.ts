@@ -1,7 +1,8 @@
-import { elements, isReference } from "./content.ts";
+import { elements } from "./content.ts";
 import { type Change, requireThat } from "./database.ts";
 import { resolveItems } from "./drive.ts";
 import { assets } from "./handles.ts";
+import { reference as isReference } from "./projections.ts";
 import { discussion, type Link, type Order, type Position } from "./reading.ts";
 import type { Entry, Member, Post } from "./records.ts";
 import { digest, same } from "./secrets.ts";

@@ -62,7 +62,7 @@ function verified(env: Env, result: { proof?: string; session?: string }) {
   return { proof: result.proof, name: [env.ORG_SHORT_NAME, "HQ"].filter(Boolean).join(" ") };
 }
 
-const member = z.strictObject({ id: z.uuid() });
+const byId = z.strictObject({ id: z.uuid() });
 const pin = z.string().regex(/^\d{6}$/);
 const spaceName = z.string().trim().min(1).max(56);
 const description = z.string().max(280).optional();
@@ -71,7 +71,7 @@ const document = z.strictObject({
   title: z.string().trim().max(200).optional(),
   blocks: z.array(z.unknown()),
 });
-const target = member.extend({ kind: z.enum(["post", "entry"]) });
+const target = byId.extend({ kind: z.enum(["post", "entry"]) });
 const group = z.array(z.uuid());
 const destination = z.strictObject({ space: space.shape.id, parent: z.uuid().optional() });
 const upload = destination.extend({
@@ -84,7 +84,7 @@ const upload = destination.extend({
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
 });
 const copyTarget = destination.extend({ handle: z.uuid() });
-const reading = member.extend({
+const reading = byId.extend({
   view: z.enum(["discussion", "gallery", "table"]).optional(),
   filter: z.string().max(128).optional(),
   order: z.enum(["oldest", "newest", "grouped"]).optional(),
@@ -106,7 +106,7 @@ const actions = {
   links: action(z.strictObject({ ids: group }), links),
   folder: action(destination.extend({ name: z.string().trim().min(1).max(240) }), folder),
   organize: action(
-    member.extend({
+    byId.extend({
       name: z.string().trim().min(1).max(240),
       version: z.int().positive(),
       parent: z.uuid().optional(),
@@ -119,11 +119,11 @@ const actions = {
   begin: action(upload, begin),
   resume: action(upload, resume),
   trashItem: action(
-    member.extend({ version: z.int().positive(), reason: z.string().max(160).optional() }),
+    byId.extend({ version: z.int().positive(), reason: z.string().max(160).optional() }),
     trashItem,
   ),
   eraseItem: action(
-    member.extend({
+    byId.extend({
       version: z.int().optional(),
       removal: z.uuid().optional(),
       fromTrash: z.boolean(),
@@ -147,21 +147,21 @@ const actions = {
     changes,
   ),
   home: action(z.strictObject({}), home),
-  pin: action(member.extend({ pinned: z.boolean() }), pinPost),
+  pin: action(byId.extend({ pinned: z.boolean() }), pinPost),
   lock: action(
-    member.extend({ locked: z.boolean(), reason: z.string().trim().max(160).optional() }),
+    byId.extend({ locked: z.boolean(), reason: z.string().trim().max(160).optional() }),
     lock,
   ),
   bin: action(z.strictObject({ space: space.shape.id }), bin),
   trash: action(target.extend({ reason: z.string().trim().max(160).optional() }), trash),
-  restore: action(member.extend({ removal: z.uuid() }), restore),
+  restore: action(byId.extend({ removal: z.uuid() }), restore),
   erase: action(
     target.extend({ removal: z.uuid().optional(), confirm: z.boolean(), fromTrash: z.boolean() }),
     erase,
   ),
-  history: action(member, history),
+  history: action(byId, history),
   revise: action(document.extend({ id: z.uuid(), version: z.int().positive() }), revise),
-  react: action(member.extend({ symbol: z.string().max(4), active: z.boolean() }), react),
+  react: action(byId.extend({ symbol: z.string().max(4), active: z.boolean() }), react),
   unread: action(z.strictObject({}), unread),
   activity: action(z.strictObject({}), activity),
   acknowledge: action(z.strictObject({ post: z.uuid(), through: z.int() }), acknowledge),
@@ -179,7 +179,7 @@ const actions = {
     publish,
   ),
   readPost: action(reading, readPost),
-  citations: action(member.extend({ before: z.int().positive().optional() }), citations),
+  citations: action(byId.extend({ before: z.int().positive().optional() }), citations),
   overview: action(space, overview),
   editSpace: action(
     space.extend({ name: spaceName, description, version: z.int().positive() }),
@@ -198,13 +198,13 @@ const actions = {
   startChange: action(z.strictObject({ email }), startChange),
   changeEmail: action(z.strictObject({ oldCode: pin, newCode: pin }), changeEmail),
   roster: action(z.strictObject({}), roster),
-  correctName: action(member.extend({ realName: z.string().trim().min(1).max(64) }), correctName),
-  setOrgAdmin: action(member.extend({ orgAdmin: z.boolean() }), setOrgAdmin),
-  deactivate: action(member, deactivate),
-  reactivate: action(member, reactivate),
-  forceSignOut: action(member, forceSignOut),
-  startRecovery: action(member.extend({ email, confirmed: z.boolean() }), startRecovery),
-  finishRecovery: action(member.extend({ code: z.string().regex(/^\d{6}$/) }), finishRecovery),
+  correctName: action(byId.extend({ realName: z.string().trim().min(1).max(64) }), correctName),
+  setOrgAdmin: action(byId.extend({ orgAdmin: z.boolean() }), setOrgAdmin),
+  deactivate: action(byId, deactivate),
+  reactivate: action(byId, reactivate),
+  forceSignOut: action(byId, forceSignOut),
+  startRecovery: action(byId.extend({ email, confirmed: z.boolean() }), startRecovery),
+  finishRecovery: action(byId.extend({ code: z.string().regex(/^\d{6}$/) }), finishRecovery),
   directory: action(z.strictObject({ query: z.string().max(128).optional() }), directory),
   editProfile: action(
     z.strictObject({
