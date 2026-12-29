@@ -3,7 +3,14 @@ import { transact } from "../database.ts";
 import { checksum, type Head, reconcile } from "../ledger.ts";
 import { opaque } from "../secrets.ts";
 import { expireTrash } from "../trash.ts";
-import { decode, type Manifest, readPart, type Snapshot, verifyCounts } from "./backup.ts";
+import {
+  decode,
+  type Manifest,
+  readPart,
+  retirePriorSnapshots,
+  type Snapshot,
+  verifyCounts,
+} from "./backup.ts";
 import { closed, gate, healthyLedger, pause, seal } from "./control.ts";
 import { OperatorError } from "./error.ts";
 import { replay } from "./replay.ts";
@@ -215,6 +222,7 @@ async function finish(
       .first();
     if (!exists) throw new OperatorError("Missing expiry evidence. Check for competing writers.");
   }
+  await retirePriorSnapshots(env, epoch);
   const current = await gate(env);
   if (missing) {
     const changed = await env.DB.prepare(

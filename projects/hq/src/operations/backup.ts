@@ -274,6 +274,29 @@ export async function snapshot(env: Env, time = Date.now(), daily = false) {
   return { id: info.id, key, hash, at: time, cutoff: Number(info.cutoff) };
 }
 
+// A replacement database or an earlier bookmark cannot name every online
+// snapshot. Register the prior generation for cleanup while writers are fenced.
+export async function retirePriorSnapshots(env: Env, epoch: number) {
+  let cursor: string | undefined;
+  do {
+    const page = await env.VAULT.list({ prefix: "snapshots/", delimiter: "/", cursor });
+    const ids = page.delimitedPrefixes.flatMap((prefix) => {
+      const match = /^snapshots\/([a-f0-9-]{36})\/$/.exec(prefix);
+      return match ? [match[1]] : [];
+    });
+    if (ids.length) {
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO snapshots(id,at,cutoff,state)
+        SELECT value,0,0,'retired' FROM json_each(?)
+        WHERE EXISTS (SELECT 1 FROM gate WHERE id=1 AND closed=1 AND epoch=?)`,
+      )
+        .bind(JSON.stringify(ids), epoch)
+        .run();
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+}
+
 export async function retire(env: Env) {
   const { results } = await env.DB.prepare("SELECT id FROM snapshots WHERE state='retired'").all<{
     id: string;

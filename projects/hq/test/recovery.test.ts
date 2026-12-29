@@ -12,7 +12,7 @@ import { inspectLedger } from "../src/ledger.ts";
 import { deactivate, reactivate, setAdmin } from "../src/members.ts";
 import { completeOperatorRecovery, startOperatorRecovery } from "../src/operations/account.ts";
 import { audit } from "../src/operations/audit.ts";
-import { snapshot } from "../src/operations/backup.ts";
+import { snapshot, snapshots } from "../src/operations/backup.ts";
 import { pause, reopen } from "../src/operations/control.ts";
 import { checkpoint, restoreSnapshot } from "../src/operations/recovery.ts";
 import { lock, publish } from "../src/posts.ts";
@@ -362,4 +362,30 @@ test("replay releases inherited Trash on all descendants moved out before purge"
     kept.items.map((row) => row.name),
     ["图.png"],
   );
+});
+
+// #107: replacing D1 does not transfer ownership of old backup objects to a different operator.
+// https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#r2bucket
+test("online exports from a replaced database retire after the first clean recovery point", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 1) });
+  const source = await site();
+  const { env, messages } = source;
+  const first = await bootstrap(env, messages);
+  const { post } = await publish(env, first, opening("需彻底删除的资料"));
+  const original = await snapshot(env);
+  assert.ok(original);
+  const saved = await (await env.VAULT.get(original.key))?.json<{ parts: { key: string }[] }>();
+  assert.ok(saved);
+  const target = await isolated(source);
+  await restoreSnapshot(target.env, original, target.boundary);
+  await reopen(target.env);
+  const restored = await login(target, env.OWNER);
+  await erase(target.env, restored, { kind: "post", id: post, confirm: true, fromTrash: false });
+  t.mock.timers.tick(900000);
+  await worker.scheduled({ scheduledTime: Date.now() }, target.env);
+  assert.equal((await snapshots(target.env)).length, 1);
+  for (const key of [original.key, ...saved.parts.map((p) => p.key)]) {
+    assert.equal(await target.env.VAULT.head(key), null);
+  }
+  assert.equal((await inspectLedger(target.env)).committed.at(-1)?.effects[0].subject, post);
 });
