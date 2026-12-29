@@ -1,10 +1,22 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
+import type { Locator } from "playwright";
 import { publish } from "../../src/posts.ts";
 import { opening } from "../post-data.ts";
 import { google, png } from "../provider.ts";
 import { bootstrap } from "../site.ts";
 import { capture, session, visit } from "./browser.ts";
+
+async function weightOf(target: Locator, phrase: string) {
+  return target.evaluate((container, text) => {
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.textContent?.includes(text) && node.parentElement)
+        return Number(getComputedStyle(node.parentElement).fontWeight);
+    }
+    throw Error(`Missing text: ${text}`);
+  }, phrase);
+}
 
 const photo = { name: "清晨的渡口.png", mimeType: "image/png", buffer: Buffer.from(png) };
 
@@ -44,23 +56,24 @@ test("a selection and Markdown give the same bold result, with visible state and
   const { page, button, body } = await writing(t);
   await body.fill("渡口");
   await page.keyboard.press("Control+a");
+  const normal = await weightOf(body, "渡口");
   const bold = button("加粗");
   await bold.waitFor({ timeout: 2500 });
   await bold.click();
-  assert.equal(await body.locator("strong").innerText(), "渡口");
+  assert.ok((await weightOf(body, "渡口")) > normal);
   assert.equal(await bold.getAttribute("aria-pressed"), "true");
   await page.keyboard.press("Control+z");
-  assert.equal(await body.locator("strong").count(), 0);
+  assert.equal(await weightOf(body, "渡口"), normal);
   assert.equal(await bold.getAttribute("aria-pressed"), "false");
   await page.keyboard.press("End");
   await page.keyboard.type("**");
   await page.keyboard.insertText("清晨");
   await page.keyboard.type("**");
-  assert.equal(await body.locator("strong").innerText(), "清晨");
+  assert.ok((await weightOf(body, "清晨")) > normal);
   await button("发送回复").click();
   const message = page.getByRole("article").filter({ hasText: "渡口清晨" });
-  await message.getByText("清晨", { exact: true }).waitFor();
-  assert.equal(await message.locator("strong").filter({ hasText: "清晨" }).count(), 1);
+  await message.waitFor();
+  assert.ok((await weightOf(message, "清晨")) > (await weightOf(message, "渡口")));
 });
 
 test("a heading shortcut in a reply leaves no picker open, and citation dismissal returns to writing", async (t) => {
@@ -147,7 +160,7 @@ test("a gallery reply keeps full writing tools and its text when choosing attach
   assert.equal(await button("传图附来源").getAttribute("aria-pressed"), "true");
   await button("常规撰写").tap();
   await button("添加附件").waitFor();
-  assert.equal(await body.locator("strong").innerText(), "听潮");
+  assert.ok((await weightOf(body, "听潮")) >= 600);
   await button("# 帖内引用").waitFor();
 });
 
@@ -346,4 +359,169 @@ test("the last line of a long post stays visible together with formatting tools"
     line && bold && bold.y >= 0 && bold.y + bold.height < line.y && line.y + line.height <= 510,
     JSON.stringify({ line, bold }),
   );
+});
+
+test("mentions and citations moved intact to the other side of an inserted image stay readable", async (t) => {
+  const { page, button, body } = await writing(t);
+  google(t);
+  await body.click();
+  await page.keyboard.insertText("交给");
+  await button("@ 提及成员").click();
+  await page.getByRole("dialog").getByRole("button", { name: /李文/ }).click();
+  await button("# 帖内引用").click();
+  await button("引用 #1").click();
+  const beforeCaret = () =>
+    body.evaluate((el) => {
+      const selection = window.getSelection()?.getRangeAt(0).cloneRange();
+      selection?.setStart(el, 0);
+      return selection?.toString();
+    });
+  for (let i = 0; i < 8 && (await beforeCaret()) !== "交给"; i++)
+    await page.keyboard.press("ArrowLeft");
+  assert.equal(await beforeCaret(), "交给");
+  const picked = page.waitForEvent("filechooser");
+  await button("添加附件").click();
+  await (await picked).setFiles(photo);
+  const next = page.getByRole("textbox", { name: "正文 2", exact: true });
+  await next.waitFor();
+  assert.match(await next.innerText(), /@李文\s*#1/);
+  await button("预览").click();
+  assert.match(
+    await page.getByRole("dialog", { name: "预览", exact: true }).innerText(),
+    /@李文\s*#1/,
+  );
+});
+
+test("a reply awaiting confirmation cannot accept edits that would disappear on success", async (t) => {
+  const { page, body, button } = await writing(t);
+  const pending = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route(
+    "**/api/publish",
+    async (route) => {
+      const response = await route.fetch();
+      pending.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  try {
+    await body.fill("请用第二版。");
+    await button("发送回复").click();
+    await pending.promise;
+    assert.equal(await body.isEditable(), false);
+    assert.equal(await button("取消").isEnabled(), false);
+    assert.equal(await page.getByRole("button", { name: /正在发送|发送中/ }).isEnabled(), false);
+  } finally {
+    release.resolve();
+  }
+  const reply = page.getByRole("article").filter({ hasText: "请用第二版。" });
+  await reply.waitFor();
+  assert.equal(await reply.count(), 1);
+});
+
+test("plain text formatting cannot silently erase a member from the paragraph", async (t) => {
+  const { page, body, button } = await writing(t);
+  await button("@ 提及成员").click();
+  await page.getByRole("dialog").getByRole("button", { name: /李文/ }).click();
+  await page.keyboard.insertText(" 一起去。");
+  assert.equal(await button("清单").isEnabled(), false);
+  await button("更多格式").click();
+  assert.equal(await button("代码段").isEnabled(), false);
+  await page.keyboard.press("Escape");
+  await body.click();
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.type("[ ] ");
+  assert.match(await body.innerText(), /@李文/);
+  await button("发送回复").click();
+  const reply = page.getByRole("article").filter({ hasText: "一起去。" });
+  await reply.getByText("@李文", { exact: true }).waitFor();
+});
+
+test("a PNG without a filename extension is still a picture in preview and discussion", async (t) => {
+  const { page, button } = await writing(t);
+  google(t);
+  await page
+    .getByLabel("添加附件", { exact: true })
+    .setInputFiles({ ...photo, name: "摆渡", mimeType: "application/octet-stream" });
+  await page.getByRole("button", { name: "发送回复", disabled: false }).waitFor();
+  await page.getByLabel("图片说明", { exact: true }).waitFor({ timeout: 2000 });
+  await page.getByLabel("图片说明", { exact: true }).fill("对岸");
+  await button("预览").click();
+  await page.getByRole("dialog").getByRole("figure").getByText("对岸").waitFor();
+  await button("继续编辑").click();
+  await button("发送回复").click();
+  await page.getByRole("article").getByRole("figure").getByText("对岸").waitFor();
+});
+
+test("undo respects text preceding another picture added after the removal", async (t) => {
+  const { page, button, body } = await writing(t);
+  google(t);
+  await body.fill("这是第一张。");
+  await page.getByLabel("添加附件", { exact: true }).setInputFiles(photo);
+  await page.getByRole("button", { name: "发送回复", disabled: false }).waitFor();
+  await page.getByRole("textbox", { name: "正文 2", exact: true }).fill("已经靠岸。");
+  await button("移除清晨的渡口.png").click();
+  await body.click();
+  await page.keyboard.press("Control+a");
+  await page.keyboard.insertText("这是第一张。");
+  for (let step = 0; step < 3; step++) await page.keyboard.press("ArrowLeft");
+  const choose = page.waitForEvent("filechooser");
+  await button("添加附件").click();
+  await (await choose).setFiles({ ...photo, name: "开头.png" });
+  await page.getByRole("button", { name: "发送回复", disabled: false }).waitFor();
+  await button("撤销移除").click();
+  await button("预览").click();
+  const preview = page.getByRole("dialog", { name: "预览", exact: true });
+  assert.match(
+    await preview.innerText(),
+    /这是第.*开头\.png.*一张。.*清晨的渡口\.png.*已经靠岸。/s,
+  );
+});
+
+test("the title of a new post reads like the published title in preview", async (t) => {
+  const { page, button, body } = await writing(t, true);
+  await button("取消").tap();
+  await page.getByRole("link", { name: "帖子", exact: true }).tap();
+  await button("发新帖").tap();
+  const title = "去江边，录一段雾里的汽笛";
+  await page.getByRole("textbox", { name: /^标题/ }).fill(title);
+  await body.fill("我们在北岸见。");
+  await button("预览").tap();
+  const heading = page.getByRole("heading", { name: title, exact: true });
+  const font = () =>
+    heading.evaluate((el) => [getComputedStyle(el).fontSize, getComputedStyle(el).fontFamily]);
+  const seen = await font();
+  await button("继续编辑").tap();
+  await button("发布帖子").tap();
+  await page.getByRole("article").getByText("我们在北岸见。").waitFor({ timeout: 4000 });
+  assert.deepEqual(seen, await font());
+});
+
+test("dismissing the draft outside its preview returns to the caret", async (t) => {
+  const { page, body, button } = await writing(t);
+  await body.fill("第二班船");
+  await button("预览").click();
+  const preview = page.getByRole("dialog", { name: "预览", exact: true });
+  await preview.waitFor();
+  await page.mouse.click(4, 4);
+  await preview.waitFor({ state: "hidden", timeout: 2000 });
+  await page.keyboard.insertText("靠岸");
+  assert.equal(await body.innerText(), "第二班船靠岸");
+});
+
+test("a whole selection matches the current paragraph format on a phone", async (t) => {
+  const { page, body, button } = await writing(t, true);
+  await body.fill("雨里的码头");
+  await page.keyboard.press("Control+a");
+  await button("更多格式").tap();
+  await button("小标题").tap();
+  const heading = body.getByRole("heading", { name: "雨里的码头" });
+  await heading.waitFor();
+  await button("更多格式").tap();
+  assert.equal(await button("小标题").getAttribute("aria-pressed"), "true");
+  await button("小标题").tap();
+  assert.equal(await heading.count(), 0);
+  assert.equal(await body.innerText(), "雨里的码头");
 });

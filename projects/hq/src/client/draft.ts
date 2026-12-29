@@ -1,3 +1,4 @@
+import type { Node as EditorDocument } from "prosemirror-model";
 import { Selection } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -7,10 +8,18 @@ import { prose, reference, sourceParagraphs } from "../projections.ts";
 import type { DriveItem, Entry } from "../records.ts";
 import { attached, type DraftFile, existingFiles, type Part } from "./Attachments.tsx";
 import { HttpError } from "./api.ts";
-import { activeStyles, copyText, readEditor, splitAtCaret } from "./editor.ts";
+import {
+  activeStyles,
+  blankParagraph,
+  copyText,
+  type EditorStyles,
+  readEditor,
+  splitAtCaret,
+} from "./editor.ts";
 import { pointer, type ResolvedLinks, type useDriveLinks } from "./References.tsx";
-import { type Summary, spacePath } from "./scope.ts";
+import type { Summary } from "./scope.ts";
 import { canSave, deviceStorage, forgetPost } from "./session.ts";
+import { driveHref } from "./Viewer.tsx";
 
 export interface Destination {
   space: Summary;
@@ -132,12 +141,7 @@ function copyDraft(
     else if (file) lines.push(file.name, file.caption, file.source);
     else if ("type" in part && reference(part)) {
       const item = links?.[part.data.target];
-      if (item) {
-        const target = item.kind === "folder" ? "folder" : "item";
-        lines.push(
-          `${item.name} ${location.origin}${spacePath(item.space)}?tab=drive&${target}=${item.id}`,
-        );
-      } else lines.push("此内容不可用");
+      lines.push(item ? `${item.name} ${location.origin}${driveHref(item)}` : "此内容不可用");
     }
   }
   return lines.filter((row) => row.trim()).join("\n");
@@ -163,20 +167,30 @@ export function useDraft(destination: Destination) {
   const [title, setTitle] = useState(draft.title);
   const [saveError, setSaveError] = useState("");
   const write = useRef<() => void>(() => {});
-  const [discard, remember] = useState<{ part: Part; at: number; upload?: DraftFile }>();
+  const [discard, remember] = useState<{ part: Part; before?: string; upload?: DraftFile }>();
   const [written, count] = useState(0);
   const countPassages = useCallback(() => {
-    count(
-      [...views.current.values()].filter((view) => {
-        const { doc } = view.state;
-        return (
-          doc.childCount !== 1 || doc.firstChild?.type.name !== "paragraph" || doc.content.size > 2
-        );
-      }).length,
-    );
+    count([...views.current.values()].filter((view) => !blankParagraph(view.state.doc)).length);
   }, []);
 
-  const [styles, setStyles] = useState("paragraph");
+  // Keep resolved labels in memory across a split. Only stable identifiers belong in storage.
+  const continuation = useRef<{ id: string; doc?: EditorDocument } | null>(null);
+  const [styles, setStyles] = useState<EditorStyles>({
+    block: "paragraph",
+    marks: [],
+    hasTargets: false,
+  });
+  const syncStyles = useCallback((view: EditorView) => {
+    const next = activeStyles(view);
+    setStyles((prev) =>
+      prev.block === next.block &&
+      prev.hasTargets === next.hasTargets &&
+      prev.marks.length === next.marks.length &&
+      prev.marks.every((name, i) => name === next.marks[i])
+        ? prev
+        : next,
+    );
+  }, []);
   const passages = useMemo(
     () => ({
       changed: () => {
@@ -184,7 +198,7 @@ export function useDraft(destination: Destination) {
         write.current();
       },
       selection(view: EditorView) {
-        if (view === editor.current) setStyles(activeStyles(view));
+        if (view === editor.current) syncStyles(view);
       },
       attach(id: string, view: EditorView) {
         views.current.set(id, view);
@@ -192,29 +206,32 @@ export function useDraft(destination: Destination) {
         return () => views.current.delete(id);
       },
       at: (id: string) => views.current.get(id),
+      initial: (id: string) =>
+        continuation.current?.id === id ? continuation.current.doc : undefined,
       focus(id: string) {
         editor.current = views.current.get(id) ?? null;
-        if (editor.current) setStyles(activeStyles(editor.current));
+        if (editor.current) syncStyles(editor.current);
       },
     }),
-    [countPassages],
+    [countPassages, syncStyles],
   );
   const removed = useRef(false);
+  const active = useRef(true);
   function change(next: Part[]) {
     draft.parts = next;
     setParts(next);
     write.current();
   }
-  const continuation = useRef("");
   useLayoutEffect(() => {
     countPassages();
     if (!editor.current || editor.current.isDestroyed) {
       const last = parts.findLast((part) => views.current.has(part.id));
       editor.current = last ? (views.current.get(last.id) ?? null) : null;
     }
-    const view = views.current.get(continuation.current);
+    if (!continuation.current) return;
+    const view = views.current.get(continuation.current.id);
     if (!view) return;
-    continuation.current = "";
+    continuation.current = null;
     editor.current = view;
     view.dispatch(view.state.tr.setSelection(Selection.atStart(view.state.doc)).scrollIntoView());
     view.focus();
@@ -230,11 +247,11 @@ export function useDraft(destination: Destination) {
     const next = ordered[at];
     const rest =
       typeof split !== "string"
-        ? { ...empty(), data: split }
+        ? { ...empty(), data: split.data }
         : next && text(next) && !sources.has(next.id)
           ? next
           : empty();
-    continuation.current = rest.id;
+    continuation.current = { id: rest.id, doc: typeof split === "string" ? undefined : split.doc };
     ordered.splice(at, 0, ...incoming, ...(rest === next ? [] : [rest]));
     change(ordered);
   }
@@ -261,6 +278,7 @@ export function useDraft(destination: Destination) {
   }
 
   useLayoutEffect(() => {
+    active.current = true;
     let timeout: number | undefined;
     const flush = () => {
       window.clearTimeout(timeout);
@@ -307,6 +325,7 @@ export function useDraft(destination: Destination) {
       target.scrollIntoView({ block: "nearest" });
     }
     return () => {
+      active.current = false;
       window.removeEventListener("pagehide", flush);
       flush();
       // A pending upload may finish after another editor has reopened this draft.
@@ -326,19 +345,20 @@ export function useDraft(destination: Destination) {
     const at = draft.parts.findIndex((part) => part.id === id);
     if (at < 0) return;
     const upload = draft.uploads.find((row) => row.id === id);
-    remember({ part: draft.parts[at], at, upload });
+    remember({ part: draft.parts[at], before: draft.parts[at + 1]?.id, upload });
     if (upload) updateFiles(draft.uploads.filter((file) => file !== upload));
     change(draft.parts.filter((part) => part.id !== id));
   }
   function restore() {
     if (!discard) return;
-    const { part, at, upload } = discard;
+    const { part, before, upload } = discard;
     if (upload) {
       draft.uploads = [...draft.uploads, upload];
       update(draft.uploads);
     }
     const next = draft.parts.slice();
-    next.splice(at, 0, part);
+    const index = next.findIndex((item) => item.id === before);
+    next.splice(index < 0 ? next.length : index, 0, part);
     change(next);
     remember(undefined);
   }
@@ -372,6 +392,7 @@ export function useDraft(destination: Destination) {
     operation: draft.operation,
     version: draft.version,
     views,
+    active,
     editor,
     passages,
     written,

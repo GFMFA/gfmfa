@@ -569,3 +569,26 @@ test("the reply relation leads to the original Entry without an inline citation"
   await page.locator("article:focus").getByText("开头多留两秒钟。", { exact: true }).waitFor();
   assert.match(await page.getByRole("button", { name: "视图内排列" }).innerText(), /最新在前/);
 });
+
+test("continuing a list with Enter and leaving it at a blank item preserves the result", async (t) => {
+  const { page, env, messages } = await visit(t);
+  await session(page, env.ORIGIN, await bootstrap(env, messages));
+  await page.goto(env.ORIGIN);
+  await page.getByRole("button", { name: "发新帖" }).click();
+  const editor = page.getByRole("textbox", { name: "正文", exact: true });
+  await editor.click();
+  await page.keyboard.type("- ");
+  for (const item of ["带上录音笔", "换一对电池"]) {
+    await page.keyboard.insertText(item);
+    await page.keyboard.press("Enter");
+  }
+  await page.keyboard.press("Enter");
+  await page.keyboard.insertText("七点集合。");
+  await page.getByRole("button", { name: "发布帖子" }).click();
+  const article = page.getByRole("article");
+  await article.getByText("七点集合。", { exact: true }).waitFor();
+  assert.deepEqual(await article.getByRole("listitem").allTextContents(), [
+    "带上录音笔",
+    "换一对电池",
+  ]);
+});

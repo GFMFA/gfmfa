@@ -4,8 +4,8 @@ import { bounded } from "./bounded.ts";
 import { Refusal, requireThat, transact } from "./database.ts";
 import { request as driveRequest, thumbnail } from "./google.ts";
 import { resolveHandle } from "./handles.ts";
+import { mediaType } from "./media-type.ts";
 import { opaque } from "./secrets.ts";
-import { mediaType } from "./signature.ts";
 
 export async function mediaCode(env: Env, session: string) {
   return transact(env, async (tx) => {

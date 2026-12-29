@@ -1,5 +1,5 @@
 import { marked, type Token, type Tokens } from "marked";
-import { baseKeymap, setBlockType, toggleMark } from "prosemirror-commands";
+import { baseKeymap, setBlockType, splitBlockAs, toggleMark } from "prosemirror-commands";
 import { history, redo, undo } from "prosemirror-history";
 import {
   InputRule,
@@ -66,12 +66,33 @@ const schema = new Schema({
 
 function styled(expression: RegExp, format: Format) {
   return new InputRule(expression, (state, match, start, end) => {
+    if (match[1].includes("\ufffc")) return null;
     const mark = schema.marks[format];
     const tr = state.tr.insertText(match[1], start, end);
     return tr.addMark(start, start + match[1].length, mark.create()).removeStoredMark(mark);
   });
 }
 
+// Checklists and code contain plain text only. Converting one paragraph
+// must never silently discard a mention, link or citation in that paragraph.
+function containsTargets({ doc, selection: { from, to } }: EditorState) {
+  let found = false;
+  doc.nodesBetween(from, to, (node) => {
+    if (!node.isTextblock) return !found;
+    found ||= node.children.some((child) => child.type === schema.nodes.token);
+    return false;
+  });
+  return found;
+}
+
+function plainLine(pattern: RegExp, kind: "check" | "codeBlock") {
+  return new InputRule(pattern, (state, match, start, end) => {
+    if (containsTargets(state) || state.selection.$from.parent.type === schema.nodes.cell)
+      return null;
+    const attrs = kind === "check" ? { checked: match[1] !== " " } : null;
+    return state.tr.delete(start, end).setBlockType(start, start, schema.nodes[kind], attrs);
+  });
+}
 const shortcuts = inputRules({
   rules: [
     textblockTypeInputRule(/^(#{1,6})\s$/, schema.nodes.heading, (m: RegExpMatchArray) => ({
@@ -80,10 +101,8 @@ const shortcuts = inputRules({
     textblockTypeInputRule(/^>\s$/, schema.nodes.quote),
     textblockTypeInputRule(/^[-*+]\s$/, schema.nodes.bullet),
     textblockTypeInputRule(/^\d+\.\s$/, schema.nodes.ordered),
-    textblockTypeInputRule(/^\[([xX ])\]\s$/, schema.nodes.check, (m: RegExpMatchArray) => ({
-      checked: m[1] !== " ",
-    })),
-    textblockTypeInputRule(/^`{3}$/, schema.nodes.codeBlock),
+    plainLine(/^\[([xX ])\]\s$/, "check"),
+    plainLine(/^`{3}$/, "codeBlock"),
     styled(/\*\*([^*]+)\*\*$/, "bold"),
     styled(/_([^_]+)_$/, "italic"),
     styled(/~~([^~]+)~~$/, "strike"),
@@ -181,8 +200,8 @@ export function createEditor(
   changed: () => void,
   trigger: (key: "@" | "#" | "") => void,
   selection: (view: EditorView) => void,
+  doc = initial?.data.length ? schema.node("doc", null, initial.data.map(toNode)) : undefined,
 ) {
-  const doc = initial?.data.length ? schema.node("doc", null, initial.data.map(toNode)) : undefined;
   const state = EditorState.create({
     schema,
     doc,
@@ -194,6 +213,12 @@ export function createEditor(
         "Mod-y": redo,
         "Shift-Mod-z": redo,
         Backspace: undoInputRule,
+        Enter(state, dispatch) {
+          const { parent } = state.selection.$from;
+          if (!["bullet", "ordered", "check"].includes(parent.type.name)) return false;
+          if (!parent.content.size) return setBlockType(schema.nodes.paragraph)(state, dispatch);
+          return splitBlockAs((node) => ({ type: node.type }))(state, dispatch);
+        },
         "Mod-b": toggleMark(schema.marks.bold),
         "Mod-i": toggleMark(schema.marks.italic),
         "Mod-`": toggleMark(schema.marks.code),
@@ -212,7 +237,7 @@ export function createEditor(
     },
     handleTextInput(view, from, _to, text) {
       const node = view.state.doc.resolve(from);
-      if (node.parent.type.spec.code || node.parent.type.name === "check") return false;
+      if (plainTextOnly(node.parent.type.name)) return false;
       if (
         text === "@" &&
         (!node.parentOffset || !/[A-Za-z0-9]/.test(node.nodeBefore?.text?.at(-1) ?? ""))
@@ -273,6 +298,30 @@ export function relabel(
   if (tr.docChanged) view.dispatch(tr.setMeta("addToHistory", false));
 }
 
+export function blankParagraph(doc: PMNode) {
+  return (
+    doc.childCount === 1 &&
+    doc.firstChild?.type === schema.nodes.paragraph &&
+    doc.firstChild.content.size === 0
+  );
+}
+
+export function plainTextOnly(block: string) {
+  return block === "check" || block === "codeBlock";
+}
+
+function blockStyle({ doc, selection: { from, to, $from, $to } }: EditorState) {
+  if ($from.parent.isTextblock && $from.sameParent($to)) return $from.parent.type.name;
+  let block: string | undefined;
+  doc.nodesBetween(from, to, (node) => {
+    if (!node.isTextblock) return;
+    block ??= node.type.name;
+    if (block !== node.type.name) block = "";
+    return false;
+  });
+  return block ?? "";
+}
+
 export function activeStyles({ state }: EditorView) {
   const { from, to, empty, $from } = state.selection;
   const names = Object.values(schema.marks)
@@ -282,11 +331,14 @@ export function activeStyles({ state }: EditorView) {
         : state.doc.rangeHasMark(from, to, mark),
     )
     .map((mark) => mark.name);
-  return [$from.parent.type.name, ...names].join(" ");
+  return { block: blockStyle(state), marks: names, hasTargets: containsTargets(state) };
 }
 
+export type EditorStyles = ReturnType<typeof activeStyles>;
+
 export function format(view: EditorView, style: string) {
-  if (view.state.selection.$from.parent.type.name === style) style = "paragraph";
+  if (plainTextOnly(style) && containsTargets(view.state)) return;
+  if (blockStyle(view.state) === style) style = "paragraph";
   const mark = schema.marks[style];
   const command = mark ? toggleMark(mark) : setBlockType(schema.nodes[style]);
   command(view.state, view.dispatch);
@@ -341,9 +393,9 @@ export function splitAtCaret(view: EditorView) {
           : $to.pos;
   if (!at) return "before";
   if (at === doc.content.size) return "after";
-  const following = doc.cut(at).children.map(lineData);
+  const following = doc.cut(at);
   view.dispatch(tr.delete(at, doc.content.size).setMeta("addToHistory", false));
-  return following;
+  return { doc: following, data: following.children.map(lineData) };
 }
 
 export function readEditor(view: EditorView, id: string): Prose {

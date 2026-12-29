@@ -9,7 +9,7 @@ import { call, HttpError, useLoad, useTask } from "./api.ts";
 import { Confirm, ErrorText, Popover } from "./Controls.tsx";
 import { DraftPreview } from "./DraftPreview.tsx";
 import { type Destination, text, useDraft } from "./draft.ts";
-import { createEditor } from "./editor.ts";
+import { blankParagraph, createEditor } from "./editor.ts";
 import { ReadContext } from "./Inline.tsx";
 import { DraftTargets, Insert } from "./Insert.tsx";
 import { historicalName } from "./Profiles.tsx";
@@ -76,6 +76,7 @@ function Passage({
         if (trigger === "@" || post) picker(trigger);
       },
       passages.selection,
+      passages.initial(initial.id),
     );
     const release = passages.attach(initial.id, view);
     const detach = keepCaretVisible(view);
@@ -93,11 +94,7 @@ function Passage({
         role: "textbox",
         "aria-multiline": "true",
         "aria-readonly": String(frozen),
-        "data-empty": String(
-          doc.childCount === 1 &&
-            doc.firstChild?.type.name === "paragraph" &&
-            doc.firstChild.content.size === 0,
-        ),
+        "data-empty": String(blankParagraph(doc)),
         "aria-placeholder": number === 1 ? "正文" : "继续写…",
         "aria-label": number === 1 ? "正文" : `正文 ${number}`,
       }),
@@ -136,6 +133,7 @@ async function save(
       if (error instanceof HttpError && error.status === 409) refresh?.();
       throw error;
     }
+    if (!draft.active.current) return;
     forget();
     sent(edit.post, edit.id);
     return;
@@ -148,6 +146,7 @@ async function save(
     blocks,
     replyTo: replyTo?.id,
   });
+  if (!draft.active.current) return;
   forget();
   sent(result.post, result.entry);
 }
@@ -366,139 +365,143 @@ function Writing(props: Props & { restart: () => void }) {
   return (
     <form
       className={post ? "stack reply-box" : "stack compose"}
+      aria-busy={task.busy}
       onSubmit={(event) => {
         event.preventDefault();
         submit();
       }}
     >
-      {conflict && (
-        <p role="alert" className="error">
-          已发布第 {edit.version} 版，本机草稿基于第 {draft.version} 版。
-        </p>
-      )}
-      {post && edit?.seq !== 1 ? (
-        <ReplyContext {...props} />
-      ) : (
-        <label>
-          标题 <small>选填</small>
-          <input
-            readOnly={frozen}
-            maxLength={200}
-            value={title}
-            onChange={(e) => draft.rename(e.target.value)}
-          />
-        </label>
-      )}
-      {!frozen && (
-        <Insert
-          post={post}
-          privateSpace={space.private ? space.id : undefined}
-          before={edit?.seq}
-          entries={entries}
-          replyingTo={props.replyTo?.id}
-          editor={editor}
-          styles={draft.styles}
-          picker={picker}
-          setPicker={setPicker}
-        >
-          <DraftPreview
-            draft={draft}
-            disabled={pending || draft.written + ids.length + uploads.length === 0}
-            picture={files.picture}
-            space={space}
-            links={links.items}
-          />
-        </Insert>
-      )}
-      {arranging && !frozen && (
-        <Arrange
-          draft={draft}
-          picture={files.picture}
-          links={links.items}
-          close={() => arrange(false)}
-        />
-      )}
-      <Contents
-        draft={draft}
-        current={space.id}
-        post={post}
-        setPicker={setPicker}
-        frozen={frozen}
-        links={links.items}
-        files={files}
-      />
-      <DraftNotice draft={draft} frozen={frozen} post={post} />
-      <ErrorText message={links.error} retry={links.refresh} />
-      {links.items && Object.values(links.items).some((item) => item.space !== space.id) && (
-        <small>链接不会授予访问权限。</small>
-      )}
-      <DraftTargets views={views} post={post} before={edit?.seq} />
-      {browse && !frozen && (
-        <Browse
-          current={space.id}
-          choose={(part) => {
-            draft.append([part]);
-            pick(false);
-          }}
-          close={() => pick(false)}
-        />
-      )}
-      <ErrorText message={conflict ? saveError : task.error || saveError} />
-      <div className="row wrap draft-footer">
-        {!frozen && (
-          <div className="row wrap draft-insert">
-            <AttachmentPicker mode={mode} select={select}>
-              {files.choose}
-            </AttachmentPicker>
-            <button
-              type="button"
-              className="link"
-              aria-label="插入网盘链接"
-              onClick={() => pick(true)}
-            >
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 18 18"
-                width="16"
-                height="16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.55"
-                strokeLinejoin="round"
-              >
-                <path d="M2 10l2-6h10l2 6v4H2zm0 0h14M12 12h2" />
-              </svg>
-              网盘链接
-            </button>
-            {draft.written + ids.length + uploads.length > 1 && (
-              <button type="button" className="link" onClick={() => arrange(true)}>
-                调整顺序
-              </button>
-            )}
-          </div>
+      <fieldset className="draft-fields" disabled={task.busy}>
+        {conflict && (
+          <p role="alert" className="error">
+            已发布第 {edit.version} 版，本机草稿基于第 {draft.version} 版。
+          </p>
         )}
-        <div className="row wrap draft-actions">
-          <span className="draft-audience">
-            <strong>{space.name}</strong> · {space.private ? "仅空间成员可见" : "全员可见"}
-          </span>
-          <Submission
-            close={close}
-            edit={edit}
+        {post && edit?.seq !== 1 ? (
+          <ReplyContext {...props} />
+        ) : (
+          <label>
+            标题 <small>选填</small>
+            <input
+              readOnly={frozen}
+              maxLength={200}
+              value={title}
+              onChange={(e) => draft.rename(e.target.value)}
+            />
+          </label>
+        )}
+        {!frozen && (
+          <Insert
             post={post}
-            frozen={frozen}
-            busy={task.busy || pending}
-            copy={() => draft.copy(links.resolve)}
-            restart={
-              conflict && !locked
-                ? () => {
-                    forget();
-                    props.restart();
-                  }
-                : undefined
-            }
+            privateSpace={space.private ? space.id : undefined}
+            before={edit?.seq}
+            entries={entries}
+            replyingTo={props.replyTo?.id}
+            editor={editor}
+            styles={draft.styles}
+            picker={picker}
+            setPicker={setPicker}
+          >
+            <DraftPreview
+              draft={draft}
+              disabled={pending || draft.written + ids.length + uploads.length === 0}
+              picture={files.picture}
+              space={space}
+              links={links.items}
+            />
+          </Insert>
+        )}
+        {arranging && !frozen && (
+          <Arrange
+            draft={draft}
+            picture={files.picture}
+            links={links.items}
+            close={() => arrange(false)}
           />
+        )}
+        <Contents
+          draft={draft}
+          current={space.id}
+          post={post}
+          setPicker={setPicker}
+          frozen={frozen || task.busy}
+          links={links.items}
+          files={files}
+        />
+        <DraftNotice draft={draft} frozen={frozen} post={post} />
+        <ErrorText message={links.error} retry={links.refresh} />
+        {links.items && Object.values(links.items).some((item) => item.space !== space.id) && (
+          <small>链接不会授予访问权限。</small>
+        )}
+        <DraftTargets views={views} post={post} before={edit?.seq} />
+        {browse && !frozen && (
+          <Browse
+            current={space.id}
+            choose={(part) => {
+              draft.append([part]);
+              pick(false);
+            }}
+            close={() => pick(false)}
+          />
+        )}
+        <ErrorText message={conflict ? saveError : task.error || saveError} />
+        <div className="row wrap draft-footer">
+          {!frozen && (
+            <div className="row wrap draft-insert">
+              <AttachmentPicker mode={mode} select={select}>
+                {files.choose}
+              </AttachmentPicker>
+              <button
+                type="button"
+                className="link"
+                aria-label="插入网盘链接"
+                onClick={() => pick(true)}
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 18 18"
+                  width="16"
+                  height="16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.55"
+                  strokeLinejoin="round"
+                >
+                  <path d="M2 10l2-6h10l2 6v4H2zm0 0h14M12 12h2" />
+                </svg>
+                网盘链接
+              </button>
+              {draft.written + ids.length + uploads.length > 1 && (
+                <button type="button" className="link" onClick={() => arrange(true)}>
+                  调整顺序
+                </button>
+              )}
+            </div>
+          )}
+          <div className="row wrap draft-actions">
+            <span className="draft-audience">
+              <strong>{space.name}</strong> · {space.private ? "仅空间成员可见" : "全员可见"}
+            </span>
+            <Submission
+              close={close}
+              edit={edit}
+              post={post}
+              frozen={frozen}
+              busy={pending}
+              sending={task.busy}
+              copy={() => draft.copy(links.resolve)}
+              restart={
+                conflict && !locked
+                  ? () => {
+                      forget();
+                      props.restart();
+                    }
+                  : undefined
+              }
+            />
+          </div>
         </div>
-      </div>
+      </fieldset>
     </form>
   );
 }
@@ -509,10 +512,12 @@ function Submission({
   post,
   frozen,
   busy,
+  sending,
   copy,
   restart,
 }: Pick<Props, "close" | "edit" | "post" | "frozen"> & {
   busy: boolean;
+  sending: boolean;
   copy: () => Promise<string | undefined>;
   restart?: () => void;
 }) {
@@ -565,7 +570,15 @@ function Submission({
         </button>
       ) : (
         <button type="submit" className="primary" disabled={busy}>
-          {edit ? "保存修改" : post ? "发送回复" : "发布帖子"}
+          {sending
+            ? edit
+              ? "正在保存…"
+              : "正在发送…"
+            : edit
+              ? "保存修改"
+              : post
+                ? "发送回复"
+                : "发布帖子"}
         </button>
       )}
     </div>

@@ -28,7 +28,10 @@ dialog:has(.compose) {
   width: min(740px, calc(100% - 32px));
   max-height: calc(100dvh - 32px);
 }
-.reply-box > :first-child:not(.format-tools) {
+.draft-fields {
+  display: contents;
+}
+.reply-box > .draft-fields > :first-child:not(.format-tools) {
   margin-top: 12px;
 }
 .reply-context {
@@ -95,6 +98,15 @@ dialog:has(.compose) {
 .format-tools :where(button):has(+ :popover-open) {
   color: var(--selected);
   background: var(--selection);
+}
+:is(.format-tools, .format-wide) > button[aria-pressed="true"] {
+  position: relative;
+  &::after {
+    content: "";
+    position: absolute;
+    inset: auto 25% 3px;
+    border-bottom: 2px solid currentColor;
+  }
 }
 .format-tools :where(.format-wide, .extra-formats) {
   display: contents;
@@ -173,25 +185,15 @@ dialog:has(.compose) {
 .draft-body .ProseMirror {
   min-height: 36px;
   position: relative;
-  padding-block: 4px;
+  margin-inline: -5px;
+  padding: 4px 5px;
   font: inherit;
   line-height: 1.82;
-  outline: none;
+  border-radius: 2px;
   scroll-margin-block: 22px;
 }
 .draft-body .ProseMirror p + p {
   margin-top: 0.6em;
-}
-.draft-body .ProseMirror:focus-visible::after {
-  content: "";
-  pointer-events: none;
-  position: absolute;
-  inset: 4px auto 4px calc(-1 * var(--inset));
-  width: 2px;
-  background: var(--link);
-}
-.compose .draft-body .ProseMirror:focus-visible::after {
-  left: -10px;
 }
 .draft-body > :only-child .ProseMirror {
   min-height: 156px;
@@ -374,6 +376,20 @@ dialog:has(.compose) {
 }
 .draft-add :where(button)[aria-pressed="true"] {
   background: var(--selection);
+}
+:is(.format-tools, .draft-add) .popover button[aria-pressed] {
+  position: relative;
+  padding-inline-end: 32px;
+}
+:is(.format-tools, .draft-add) .popover button[aria-pressed="true"]::after {
+  content: "✓";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 10px;
+  display: grid;
+  place-items: center;
+  color: var(--selected);
+  font-size: 16px;
 }
 @media (max-width: 767px), (pointer: coarse) {
   .compose,

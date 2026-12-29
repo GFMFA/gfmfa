@@ -59,13 +59,13 @@ export function DraftPreview({
         id: file.handle,
         name: file.name,
         bytes: file.bytes,
-        mime: file.image ? "image/*" : "application/octet-stream",
+        mime: file.mime ?? (file.image ? "image/*" : "application/octet-stream"),
       };
   }
   return (
-    <Dialog title="预览" close={close}>
+    <Dialog title="预览" dismissOnOutside close={close}>
       <div className="draft-reading">
-        {draft.title && <h3>{draft.title}</h3>}
+        {draft.title && <h1>{draft.title}</h1>}
         <DraftLabels.Provider value={labels}>
           <Blocks
             blocks={blocks}

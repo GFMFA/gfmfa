@@ -144,7 +144,7 @@ export function Dialog({
       ref={ref}
       onCancel={(event) => {
         event.preventDefault();
-        close();
+        if (!event.currentTarget.querySelector('form[aria-busy="true"]')) close();
       }}
     >
       <h2 id={id}>{title}</h2>

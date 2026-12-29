@@ -4,7 +4,7 @@ import type { Entry } from "../records.ts";
 import { call, useLoad } from "./api.ts";
 import { Dialog, ErrorText, MoreIcon, Popover } from "./Controls.tsx";
 import { useReturnToWriting } from "./draft.ts";
-import { format, insert, relabel, tokens } from "./editor.ts";
+import { type EditorStyles, format, insert, plainTextOnly, relabel, tokens } from "./editor.ts";
 import { Picker } from "./Picker.tsx";
 
 type Trigger = "" | "@" | "#" | "link";
@@ -178,18 +178,18 @@ const formats = [
   ["paragraph", "普通段落", ""],
 ] as const;
 
-function Formatting({ editor, styles }: Pick<Options, "editor"> & { styles: string }) {
-  const active = styles.split(" ");
+function Formatting({ editor, styles }: Pick<Options, "editor"> & { styles: EditorStyles }) {
   function tool([name, label, icon]: (typeof formats)[number], menu: boolean) {
     const mark = ["bold", "italic", "strike", "code"].includes(name);
+    const losesTarget = plainTextOnly(name) && styles.hasTargets;
     return (
       <button
         key={name}
         aria-label={label}
-        title={label}
+        title={losesTarget ? "这段含有提及、链接或引用，不能转为纯文本" : label}
         type="button"
-        aria-pressed={active.includes(name)}
-        disabled={mark ? ["check", "codeBlock"].includes(active[0]) : active[0] === "cell"}
+        aria-pressed={styles.block === name || styles.marks.includes(name)}
+        disabled={losesTarget || (mark ? plainTextOnly(styles.block) : styles.block === "cell")}
         onMouseDown={(event) => event.preventDefault()}
         onClick={(event) => {
           event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
@@ -229,7 +229,7 @@ function Formatting({ editor, styles }: Pick<Options, "editor"> & { styles: stri
 }
 
 export function Insert(
-  options: References & { privateSpace?: string; styles: string; children: ReactNode },
+  options: References & { privateSpace?: string; styles: EditorStyles; children: ReactNode },
 ) {
   const { editor, picker, setPicker, post, before } = options;
   useReturnToWriting(editor, picker === "@" || picker === "link");
@@ -237,7 +237,7 @@ export function Insert(
     setPicker("");
     editor.current?.focus();
   }, [editor, setPicker]);
-  const plain = /^(check|codeBlock)\b/.test(options.styles);
+  const plain = plainTextOnly(options.styles.block);
   return (
     <>
       <div className="row wrap format-tools">

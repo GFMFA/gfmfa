@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import type { Attachment, Block, Inline, Prose } from "../content.ts";
 import type { Asset } from "../handles.ts";
+import { mediaType } from "../media-type.ts";
 import { attachment, sourceParagraphs } from "../projections.ts";
 import { call } from "./api.ts";
 import { ErrorText } from "./Controls.tsx";
@@ -15,6 +16,7 @@ export interface DraftFile {
   name: string;
   bytes: number;
   image: boolean;
+  mime?: string;
   preview?: string;
   caption: string;
   source: string;
@@ -48,6 +50,7 @@ export function existingFiles(blocks: Block[], assets: Record<string, Asset>) {
         bytes: asset.bytes,
         offset: asset.bytes,
         image: asset.mime.startsWith("image/"),
+        mime: asset.mime,
         caption: caption ?? "",
         link: source ?? crypto.randomUUID(),
         inline: !!source && !paired,
@@ -189,7 +192,9 @@ export function useAttachments({
     sending.current.add(row.id);
     render();
     try {
-      const sha256 = await hash(file);
+      const [sha256, header] = await Promise.all([hash(file), file.slice(0, 64).arrayBuffer()]);
+      const mime = mediaType(new Uint8Array(header));
+      const image = mime.startsWith("image/");
       if (
         row.name !== file.name ||
         row.bytes !== file.size ||
@@ -198,7 +203,7 @@ export function useAttachments({
         throw new Error("文件不匹配，请重新选择原文件。");
       }
       originals.current.set(row.id, file);
-      if (row.image && !row.preview) {
+      if (image && !row.preview) {
         void thumbnail(file).then(
           (preview) => {
             if (preview) patch(row.id, { preview });
@@ -216,7 +221,7 @@ export function useAttachments({
         bytes: file.size,
         sha256,
       };
-      patch(row.id, { request, error: "" });
+      patch(row.id, { request, image, mime, error: "" });
       const initial = await call(row.started ? "resume" : "begin", request);
       patch(row.id, { started: true, offset: initial.offset });
       const result = await relay(file, initial, (offset) => patch(row.id, { offset }));
