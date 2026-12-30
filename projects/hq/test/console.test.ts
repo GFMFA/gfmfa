@@ -1,123 +1,118 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
-import { type Snapshot, snapshot } from "../src/operations/backup.ts";
-import { pause, reopen } from "../src/operations/control.ts";
-import { checkpoint, restoreSnapshot } from "../src/operations/recovery.ts";
-import { saveCold } from "../tools/cold.ts";
+import { home } from "../src/admission.ts";
+import worker from "../src/index.ts";
+import { createSpace } from "../src/spaces.ts";
 import { consoleCommand } from "../tools/hq.ts";
-import { bootstrap, login, site } from "./site.ts";
+import { bootstrap, codeFor, login, site } from "./site.ts";
 
-// https://developers.cloudflare.com/api/d1/methods/query/
-// https://developers.cloudflare.com/api/r2/objects/methods/get/
-// The documented token and envelopes wrap real, isolated D1 and R2 data.
-test("the console exports a current snapshot with a local-only key and verifies it offline", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "hq-console-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const file = join(dir, "backup.hqc");
-  const { env, messages } = await site();
-  await bootstrap(env, messages);
-  const before = await snapshot(env);
-  assert.ok(before);
-  const key = randomBytes(32).toString("base64");
+test("the operator CLI executes status, pause, backup, restore, sanitize, recovery, and reopen synchronously", async (t) => {
+  const source = await site();
+  const orgAdmin = await bootstrap(source.env, source.messages);
+  const memberId = (await home(source.env, orgAdmin)).me.id;
+  const priv = await createSpace(source.env, orgAdmin, { name: "内部印厂", private: true });
+  const target = await site();
+  target.env.VAULT = source.env.VAULT;
+
   const account = "ab".repeat(16);
-  const db = crypto.randomUUID();
+  const sourceDbId = crypto.randomUUID();
+  const targetDbId = crypto.randomUUID();
   const secret = `api-${crypto.randomUUID()}`;
   const base = `https://api.cloudflare.com/client/v4/accounts/${account}`;
   const prefix = `${base}/r2/buckets/sample/objects/`;
-  const vars = {
-    CLOUDFLARE_API_TOKEN: secret,
-    CLOUDFLARE_ACCOUNT_ID: account,
-    HQ_D1_ID: db,
-    HQ_R2_BUCKET: "sample",
-    HQ_COLD_KEY: key,
-  };
+
+  const dbs = new Map<string, D1Database>([
+    [sourceDbId, source.env.DB],
+    [targetDbId, target.env.DB],
+  ]);
+
+  let originStatus = 503;
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     const req = new Request(url, init);
-    const body = await req.text();
-    assert.ok(!JSON.stringify([req.url, ...req.headers, body]).includes(key));
+    if (req.url === "https://hq.test/" || req.url.startsWith("https://media.hq.test/m/")) {
+      return new Response(null, { status: originStatus });
+    }
     assert.equal(req.headers.get("Authorization"), `Bearer ${secret}`);
-    if (req.url === `${base}/d1/database/${db}/query` && req.method === "POST") {
-      const { sql, params } = JSON.parse(body);
-      const rows = await env.DB.prepare(sql)
+    const d1Match = req.url.match(
+      new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/d1/database/([^/]+)/query$`),
+    );
+    if (d1Match && req.method === "POST") {
+      const db = dbs.get(decodeURIComponent(d1Match[1]));
+      assert.ok(db);
+      const { sql, params } = (await req.json()) as { sql: string; params: unknown[] };
+      const rows = await db
+        .prepare(sql)
         .bind(...params)
         .all();
       return Response.json({ success: true, result: [rows], errors: [], messages: [] });
     }
-    if (req.url.startsWith(prefix) && req.method === "GET") {
-      const item = await env.VAULT.get(decodeURIComponent(req.url.slice(prefix.length)));
-      if (item) return new Response(await item.arrayBuffer());
+    if (req.url.startsWith(prefix)) {
+      const key = decodeURIComponent(req.url.slice(prefix.length));
+      if (req.method === "HEAD") {
+        const meta = await source.env.VAULT.head(key);
+        return new Response(null, { status: meta ? 200 : 404 });
+      }
+      if (req.method === "GET") {
+        const item = await source.env.VAULT.get(key);
+        if (!item) return new Response(null, { status: 404 });
+        return new Response(await item.arrayBuffer());
+      }
+      if (req.method === "PUT") {
+        const buf = await req.arrayBuffer();
+        await source.env.VAULT.put(key, buf);
+        return Response.json({ success: true, result: { key, size: String(buf.byteLength) } });
+      }
     }
-    throw new Error("Undocumented request");
+    throw new Error(`Unexpected request: ${req.method} ${req.url}`);
   });
-  const receipt = await consoleCommand({ action: "export", id: before.id, file }, vars);
-  assert.deepEqual(receipt, before);
-  assert.deepEqual(await consoleCommand({ action: "check", file }, { HQ_COLD_KEY: key }), before);
-  await assert.rejects(
-    consoleCommand({ action: "export", id: crypto.randomUUID(), file: join(dir, "invalid") }, vars),
-    /available/,
-  );
-});
 
-// https://developers.cloudflare.com/api/r2/objects/methods/put/
-// Stage separately from the online export. The logical restore must actually consume the staged files.
-test("the console stages a cold file under fresh keys for an isolated restore", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "hq-stage-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const file = join(dir, "copy.hqc");
-  const { env, messages } = await site();
-  await bootstrap(env, messages);
-  const before = await snapshot(env);
-  assert.ok(before);
-  const key = randomBytes(32);
-  await saveCold(
-    file,
-    key,
-    before,
-    async (name) => (await (await env.VAULT.get(name))?.text()) ?? "",
-  );
-  await pause(env, { incident: "transfer" });
-  const proof = await checkpoint(env);
-  const target = await site();
-  target.env.VAULT = env.VAULT;
-  await pause(target.env, { incident: "restore" });
-  const account = "9b".repeat(16);
-  const prefix = `https://api.cloudflare.com/client/v4/accounts/${account}/r2/buckets/sample/objects/cold/`;
-  const vars = {
-    HQ_D1_ID: crypto.randomUUID(),
-    CLOUDFLARE_API_TOKEN: "operator-token",
+  const baseVars = {
+    CLOUDFLARE_API_TOKEN: secret,
     CLOUDFLARE_ACCOUNT_ID: account,
     HQ_R2_BUCKET: "sample",
-    HQ_COLD_KEY: key.toString("base64"),
   };
-  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
-    const req = new Request(url, init);
-    if (!req.url.startsWith(prefix))
-      throw new Error("Staging must write only to the isolated cold prefix");
-    assert.equal(req.method, "PUT");
-    const name = `cold/${decodeURIComponent(req.url.slice(prefix.length))}`;
-    const data = await req.text();
-    const stored = await env.VAULT.put(name, data);
-    assert.ok(stored);
-    return Response.json({
-      success: true,
-      result: {
-        key: stored.key,
-        size: String(stored.size),
-        etag: stored.etag,
-        uploaded: stored.uploaded.toISOString(),
-      },
-      errors: [],
-      messages: [],
-    });
-  });
-  const source = await consoleCommand({ action: "stage", file }, vars);
-  assert.ok(source && "key" in source && typeof source.key === "string");
-  assert.notEqual(source.key, before.key);
-  await restoreSnapshot(target.env, source as Snapshot, proof);
-  await reopen(target.env);
-  await login(target, env.OWNER);
+  const sourceVars = { ...baseVars, HQ_D1_ID: sourceDbId };
+  const targetVars = {
+    ...baseVars,
+    HQ_D1_ID: targetDbId,
+    HQ_MAINTENANCE: "closed",
+    ORIGIN: "https://hq.test",
+    MEDIA_ORIGIN: "https://media.hq.test",
+  };
+
+  // Backup from source synchronously
+  const backupOut = await consoleCommand({ action: "backup" }, sourceVars);
+  const key = (backupOut.backup as { key: string }).key;
+  assert.match(key, /^backups\/\d{4}-\d{2}-\d{2}\.json\.gz$/);
+
+  // Restore refuses when a configured live origin does not return HTTP 503
+  await consoleCommand({ action: "pause", subject: "restore" }, targetVars);
+  originStatus = 200;
+  await assert.rejects(consoleCommand({ action: "restore", key }, targetVars), /instead of 503/);
+  originStatus = 503;
+
+  // Restore into empty paused closed target synchronously
+  const restored = await consoleCommand({ action: "restore", key }, targetVars);
+  assert.equal(restored.clearedEphemeral, true);
+  await consoleCommand({ action: "reopen" }, targetVars);
+
+  // Sole Org Admin recovery via CLI without HQ_KEY on operator machine
+  await consoleCommand({ action: "pause", subject: memberId }, targetVars);
+  const claim = {
+    operator: crypto.randomUUID(),
+    member: memberId,
+    email: "cli-recovered@example.org",
+    verified: true,
+  };
+  await consoleCommand({ ...claim, action: "start" }, targetVars);
+  await worker.scheduled({ scheduledTime: Date.now() }, target.env);
+  const code = codeFor(target.messages, claim.email);
+  const done = await consoleCommand({ ...claim, code, action: "complete" }, targetVars);
+  assert.equal(done.recovered, true);
+  await consoleCommand({ action: "reopen" }, targetVars);
+
+  const profile = await home(target.env, await login(target, claim.email));
+  assert.equal(profile.me.id, memberId);
+  assert.equal(profile.me.orgAdmin, true);
+  assert.ok(!profile.spaces.some((s) => s.id === priv.id));
 });

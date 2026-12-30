@@ -4,6 +4,14 @@ export function opaque() {
   return crypto.randomUUID();
 }
 
+export async function checksum(value: string | Uint8Array) {
+  const bytes = typeof value === "string" ? encoder.encode(value) : value;
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const hash = await crypto.subtle.digest("SHA-256", copy);
+  return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 export async function digest(key: string, ...fields: string[]) {
   const signing = await crypto.subtle.importKey(
     "raw",

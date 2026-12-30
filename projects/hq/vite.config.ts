@@ -7,7 +7,7 @@ export default defineConfig({
     client: {
       build: {
         rolldownOptions: {
-          input: { app: "index.html", pdf: "pdf.html" },
+          input: { app: "index.html" },
           output: {
             codeSplitting: {
               includeDependenciesRecursively: false,

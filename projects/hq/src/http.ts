@@ -3,7 +3,13 @@ import type { Env } from "../cloudflare.config.ts";
 import { acknowledge, activity, unread, unreadWithRevision } from "./activity.ts";
 import { home, join, requestCode, verifyCode } from "./admission.ts";
 import { copy, copyPlan } from "./copy.ts";
-import { getRevision, Refusal, requireThat } from "./database.ts";
+import {
+  getReadToken,
+  getRevision,
+  Refusal,
+  readTokensCompatible,
+  requireThat,
+} from "./database.ts";
 import { directory, editProfile, roster } from "./directory.ts";
 import { drive, folder, links, organize } from "./drive.ts";
 import { changeEmail, finishRecovery, startChange, startRecovery } from "./email.ts";
@@ -298,20 +304,24 @@ async function resolveNavScope(
   let result = initialResult;
   let scope = initialScope;
   let resultRev = getRevision(result);
-  if (resultRev > scope.revision) scope = await home(env, token);
-  // Fail closed on any reverse revision skew (including grant-then-revoke or
-  // concurrent erasure where scopeDigest still matches clientScope).
-  if (resultRev === 0 || resultRev < scope.revision) {
+  let resultToken = getReadToken(result);
+  let scopeToken = getReadToken(scope);
+  const skewed = () => resultRev === 0 || !readTokensCompatible(resultToken, scopeToken);
+  if (skewed()) {
     result = await op();
     resultRev = getRevision(result);
-    if (resultRev > scope.revision) scope = await home(env, token);
-    if (resultRev === 0 || resultRev < scope.revision) {
+    resultToken = getReadToken(result);
+    if (!readTokensCompatible(resultToken, scopeToken)) {
+      scope = await home(env, token);
+      scopeToken = getReadToken(scope);
+    }
+    if (skewed()) {
       if (scopeDigest(scope.me, scope.spaces) !== clientScope) headers.set("X-HQ-Scope", "changed");
       throw new Refusal("权限已变更，请重试。", 409);
     }
   }
   headers.set("X-HQ-Unread", String(scope.unread));
-  headers.set("X-HQ-Rev", String(scope.revision));
+  headers.set("X-HQ-Rev", String(Math.max(scope.revision, resultRev)));
   headers.set(
     "X-HQ-Scope",
     scopeDigest(scope.me, scope.spaces) === clientScope ? "match" : "changed",

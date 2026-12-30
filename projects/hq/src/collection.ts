@@ -6,51 +6,93 @@ import type { Physical } from "./records.ts";
 const quarter = 900000;
 const day = 86400000;
 
-// A handle remains live while held by an edition or a Trash root. An upload
-// which has not published yet is protected by its own lease.
-const free = `NOT EXISTS (
- SELECT 1 FROM pins JOIN snapshots s ON s.id=pins.snapshot WHERE pins.physical=current.id AND s.state!='retired'
+interface PhysicalRow {
+  id: string;
+  bytes: number;
+  sha256: string;
+  state: Physical["state"];
+  claim: number;
+  failures: number;
+  expires_at: number;
+  created_at: number;
+}
+
+function toPhysical(row: PhysicalRow): Physical {
+  return {
+    id: row.id,
+    bytes: row.bytes,
+    sha256: row.sha256,
+    state: row.state,
+    claim: row.claim,
+    failures: row.failures,
+    expires: row.expires_at,
+    created: row.created_at,
+  };
+}
+
+// Physical objects stay protected while referenced by any handle (live, edition, Trash,
+// or active draft) or an unexpired upload transfer lease.
+const UNREFERENCED_SQL = `NOT EXISTS (
+  SELECT 1 FROM handles h WHERE h.physical_id = physical_objects.id
 ) AND NOT EXISTS (
- SELECT 1 FROM current h WHERE h.kind='handle' AND h.physical=current.id
-) AND NOT EXISTS (
- SELECT 1 FROM current l WHERE l.kind='transfer' AND l.physical=current.id
- AND l.handle_ref IS NULL AND l.expires>?
+  SELECT 1 FROM upload_transfers t
+  WHERE t.physical_id = physical_objects.id AND t.handle_id IS NULL AND t.expires_at > ?
 )`;
 
 async function acquire(env: Env, time: number) {
   return transact(env, async (tx) => {
-    const candidates = await tx.list(
-      "physical",
-      `(json_extract(data,'$.state')='live' OR expires<=?)
-    AND ${free} ORDER BY since LIMIT 24`,
-      time,
-      time,
-    );
+    const { results } = await tx
+      .sql(
+        `SELECT id, bytes, sha256, state, claim, failures, expires_at, created_at
+         FROM physical_objects
+         WHERE (state = 'live' OR expires_at <= ?) AND ${UNREFERENCED_SQL}
+         ORDER BY created_at LIMIT 24`,
+        time,
+        time,
+      )
+      .all<PhysicalRow>();
     const claims: Physical[] = [];
-    for (const asset of candidates) {
-      if (asset.state === "live" || asset.state === "leased") {
-        tx.put("physical", { ...asset, state: "quarantine", expires: time + day });
-      } else {
-        const claim: Physical = {
-          ...asset,
-          state: "deleting",
-          claim: asset.claim + 1,
-          expires: time + quarter,
-        };
-        tx.put("physical", claim);
-        claims.push(claim);
-      }
+    for (const row of results) {
+      const asset = toPhysical(row);
+      const nextClaim = asset.claim + 1;
+      const nextExpires = time + quarter;
+      tx.guard(
+        `SELECT 1 FROM physical_objects
+         WHERE id = ? AND state = ? AND claim = ? AND (state = 'live' OR expires_at <= ?) AND ${UNREFERENCED_SQL}`,
+        asset.id,
+        asset.state,
+        asset.claim,
+        time,
+        time,
+      );
+      tx.writes.push(
+        tx.sql(
+          "UPDATE physical_objects SET state = 'deleting', claim = ?, expires_at = ? WHERE id = ?",
+          nextClaim,
+          nextExpires,
+          asset.id,
+        ),
+      );
+      claims.push({ ...asset, state: "deleting", claim: nextClaim, expires: nextExpires });
     }
     return claims;
   });
 }
 
 async function held(tx: Change, claim: Physical, time: number) {
-  const [asset] = await tx.list("physical", `id=? AND ${free}`, claim.id, time);
-  return asset?.state === "deleting" && asset.claim === claim.claim;
+  const row = await tx
+    .sql(
+      `SELECT 1 FROM physical_objects
+       WHERE id = ? AND state = 'deleting' AND claim = ? AND ${UNREFERENCED_SQL}`,
+      claim.id,
+      claim.claim,
+      time,
+    )
+    .first();
+  return Boolean(row);
 }
 
-async function credentialsHealthy(env: Env) {
+export async function credentialsHealthy(env: Env) {
   await capacity(env);
   const result = await request(
     env,
@@ -75,65 +117,65 @@ async function remove(env: Env, claim: Physical, time: number) {
   const absent = result?.status === 404 && (await credentialsHealthy(env).catch(() => false));
   await transact(env, async (tx) => {
     if (!(await held(tx, claim, time))) return;
+    tx.guard(
+      `SELECT 1 FROM physical_objects
+       WHERE id = ? AND state = 'deleting' AND claim = ? AND ${UNREFERENCED_SQL}`,
+      claim.id,
+      claim.claim,
+      time,
+    );
     if (result?.ok || absent) {
-      tx.put("physical", { ...claim, state: "deleted", expires: time + day, failures: 0 });
+      // Remove retired transfer rows referencing this physical object before deleting it.
+      tx.writes.push(
+        tx.sql(
+          "DELETE FROM upload_transfers WHERE physical_id = ? AND (handle_id IS NOT NULL OR expires_at <= ?)",
+          claim.id,
+          time,
+        ),
+        tx.sql("DELETE FROM physical_objects WHERE id = ?", claim.id),
+      );
       return;
     }
-    const failures = (claim.failures ?? 0) + 1;
-    tx.put("physical", {
-      ...claim,
-      failures,
-      expires: time + Math.min(day, quarter * 2 ** Math.min(failures, 7)),
-    });
-  });
-}
-
-// Edit history is a separate, live record. Old database versions serve only
-// snapshot reads and later checks for which snapshots an erasure invalidates.
-async function compact(tx: Change, time: number) {
-  const rows = await tx
-    .sql(
-      `SELECT rowid AS n FROM records
-    WHERE until IS NULL AND kind IN ('session','proof','challenge','grant','media')
-      AND expires<=?
-    UNION ALL SELECT rowid AS n FROM records WHERE until IS NOT NULL
-    AND (kind IN ('challenge','invitation','transfer') OR NOT EXISTS (
-      SELECT 1 FROM snapshots WHERE state IN ('ready','building')
-      AND cutoff>=records.since AND cutoff<records.until
-    )) LIMIT 500`,
-      time,
-    )
-    .all<{ n: number }>();
-  if (rows.results.length) {
+    const failures = claim.failures + 1;
     tx.writes.push(
       tx.sql(
-        "DELETE FROM records WHERE rowid IN (SELECT value FROM json_each(?))",
-        JSON.stringify(rows.results.map((row) => row.n)),
+        "UPDATE physical_objects SET failures = ?, expires_at = ? WHERE id = ?",
+        failures,
+        time + Math.min(day, quarter * 2 ** Math.min(failures, 7)),
+        claim.id,
       ),
     );
-  }
+  });
 }
 
 async function releaseExpired(env: Env, time: number) {
   await transact(env, async (tx) => {
-    await compact(tx, time);
-    const rows = await tx
-      .sql(
-        `SELECT id FROM current WHERE kind='handle' AND sub_kind='draft'
-   AND expires<=? LIMIT 100`,
-        time,
-      )
+    tx.writes.push(
+      tx.sql("DELETE FROM sessions WHERE expires_at <= ?", time),
+      tx.sql("DELETE FROM media_grants WHERE expires_at <= ?", time),
+      tx.sql("DELETE FROM media_sessions WHERE expires_at <= ?", time),
+      tx.sql("DELETE FROM challenges WHERE expires_at <= ?", time),
+      tx.sql("DELETE FROM identity_proofs WHERE expires_at <= ?", time),
+    );
+    const { results } = await tx
+      .sql("SELECT id FROM handles WHERE kind = 'draft' AND expires_at <= ? LIMIT 100", time)
       .all<{ id: string }>();
-    if (!rows.results.length) return;
-    const ids = JSON.stringify(rows.results.map((row) => row.id));
+    if (!results.length) return;
+    const ids = JSON.stringify(results.map((row) => row.id));
     tx.writes.push(
       tx.sql(
-        "DELETE FROM records WHERE kind='handle' AND id IN (SELECT value FROM json_each(?))",
+        `DELETE FROM upload_transfers
+         WHERE handle_id IN (
+           SELECT id FROM handles
+           WHERE id IN (SELECT value FROM json_each(?)) AND kind = 'draft' AND expires_at <= ?
+         )`,
         ids,
+        time,
       ),
       tx.sql(
-        "DELETE FROM records WHERE kind='transfer' AND json_extract(data,'$.handle') IN (SELECT value FROM json_each(?))",
+        "DELETE FROM handles WHERE id IN (SELECT value FROM json_each(?)) AND kind = 'draft' AND expires_at <= ?",
         ids,
+        time,
       ),
     );
   });

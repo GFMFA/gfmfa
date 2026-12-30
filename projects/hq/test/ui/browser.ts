@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { createServer } from "node:https";
 import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
-import { type Browser, chromium, type Locator, type Page } from "playwright";
+import { type Browser, chromium, type Page } from "playwright";
 import { generate } from "selfsigned";
 import worker from "../../src/index.ts";
 import { bootstrap, site } from "../site.ts";
@@ -28,38 +28,6 @@ function localCert() {
 export async function capture(page: Page, name: string) {
   if (process.env.HQ_SCREENSHOTS)
     await page.screenshot({ path: join(process.env.HQ_SCREENSHOTS, `${name}.png`) });
-}
-
-// Sample a narrow strip relative to the visible control's midline, including outside its bounds.
-export async function colorsAt(item: Locator, offset: number, width = 1, vertical = 0) {
-  const page = item.page();
-  const box = await item.boundingBox();
-  if (!box) throw new Error("Missing visible target");
-  const image = await page.screenshot({
-    animations: "disabled",
-    scale: "css",
-    clip: {
-      x: Math.round(box.x + offset),
-      y: Math.floor(box.y + box.height / 2 + vertical),
-      width,
-      height: 1,
-    },
-  });
-  return page.evaluate(
-    async (raw) => {
-      const bitmap = await createImageBitmap(
-        new Blob([new Uint8Array(raw)], { type: "image/png" }),
-      );
-      const ctx = new OffscreenCanvas(bitmap.width, 1).getContext("2d");
-      if (!ctx) throw new Error("Canvas unavailable");
-      ctx.drawImage(bitmap, 0, 0);
-      const row = ctx.getImageData(0, 0, bitmap.width, 1).data;
-      return Array.from({ length: bitmap.width }, (_, i) =>
-        Array.from(row.slice(i * 4, i * 4 + 3)),
-      );
-    },
-    [...image],
-  );
 }
 
 export async function visit(t: TestContext, phone = false) {

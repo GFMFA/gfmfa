@@ -16,7 +16,7 @@ const config = defineConfig({
       process.env.ORIGIN && process.env.MEDIA_ORIGIN
         ? [new URL(origin).hostname, new URL(media).hostname]
         : [],
-    triggers: [triggers.scheduled({ schedule: "* * * * *" })],
+    triggers: [triggers.scheduled({ schedule: "*/5 * * * *" })],
     observability: { enabled: true, logs: { enabled: true, invocationLogs: false } },
     assets: {
       runWorkerFirst: maintenance === "open" ? ["/*", "!/assets/*"] : true,

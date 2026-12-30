@@ -35,6 +35,7 @@ jobs:
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
       - run: pnpm --dir projects/hq run typecheck
+      - run: pnpm --dir projects/hq run build
       - run: pnpm --dir projects/hq test
 
   browser:
@@ -51,7 +52,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --dir projects/hq exec playwright install --with-deps chromium --only-shell
       - run: pnpm --dir projects/hq run browser
-      - run: pnpm --dir projects/hq run build
 
   deploy:
     if: success() && github.ref == 'refs/heads/main'

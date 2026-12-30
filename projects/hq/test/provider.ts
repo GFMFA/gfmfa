@@ -214,6 +214,18 @@ export function google(
       return begin(request);
     }
   }
+  function fileEndpoint(request: Request, url: URL) {
+    if (!url.pathname.startsWith("/drive/v3/files/")) return undefined;
+    const id = url.pathname.split("/").at(-1) ?? "";
+    if (request.method === "DELETE") return remove(id);
+    if (request.method !== "GET") return undefined;
+    const stored = objects.get(id);
+    if (stored) return read(request, url, id, stored);
+    return Response.json(
+      { error: { code: 404, errors: [{ reason: "notFound" }] } },
+      { status: 404 },
+    );
+  }
   // Keep the provider alive through the browser teardown registered by visit().
   const provider = mock.method(
     globalThis,
@@ -222,30 +234,19 @@ export function google(
       const request = new Request(input, init);
       const url = new URL(request.url);
       if (url.hostname === "localhost" || url.hostname === "127.0.0.1") return real(input, init);
-      if (url.href === "https://oauth2.googleapis.com/token") {
-        return token(request);
-      }
+      if (url.href === "https://oauth2.googleapis.com/token") return token(request);
       if (url.origin !== base || request.headers.get("Authorization") !== "Bearer local-access")
         throw new Error("Unexpected Drive destination or credentials");
       const response = metadata(url, request);
       if (response) return response;
       const session = sessions.get(url.href);
-      if (session && request.method === "PUT") {
-        return relay(request, session);
-      }
+      if (session && request.method === "PUT") return relay(request, session);
       if (options.thumbnail && url.pathname === "/private-thumb")
         return new Response(new Uint8Array(options.thumbnail), {
           headers: { "Content-Type": "image/png" },
         });
-      const id = url.pathname.split("/").at(-1) ?? "";
-      const stored = objects.get(id);
-      // https://developers.google.com/workspace/drive/api/reference/rest/v3/files/delete
-      if (request.method === "DELETE" && url.pathname.startsWith("/drive/v3/files/")) {
-        return remove(id);
-      }
-      if (stored && request.method === "GET") {
-        return read(request, url, id, stored);
-      }
+      const fileRes = fileEndpoint(request, url);
+      if (fileRes) return fileRes;
       throw new Error(`Undocumented exchange: ${request.method} ${url.pathname}`);
     },
   );

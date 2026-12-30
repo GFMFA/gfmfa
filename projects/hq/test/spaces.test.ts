@@ -109,20 +109,16 @@ test("a removed Member loses the Space and all private activity, including on re
   assert.notEqual(again[0].id, before[0].id);
 });
 
-// #107 private removal, case 4. A failed append must leave access unchanged.
-test("a failed external record protects private removal and voluntary departure", async () => {
+// #160: private Space removal and voluntary departure commit directly to D1 without synchronous R2 writes.
+test("private removal and voluntary departure succeed even when R2 writes fail", async () => {
   const { env, admin: first, member: other } = await pair();
   const space = await createSpace(env, first, { name: "校对", private: true });
   const member = (await home(env, other)).me.id;
   await membership(env, first, { ...space, member, add: true });
-  await assert.rejects(
-    membership(noWrites(env), first, { ...space, member, add: false }),
-    /稍后重试/,
-  );
-  assert.equal((await overview(env, other, space)).name, "校对");
-  await assert.rejects(leave(noWrites(env), other, space), /稍后重试/);
-  assert.equal((await overview(env, other, space)).name, "校对");
-  await leave(env, other, space);
+  await membership(noWrites(env), first, { ...space, member, add: false });
+  await assert.rejects(overview(env, other, space), /此内容不可用/);
+  await membership(env, first, { ...space, member, add: true });
+  await leave(noWrites(env), other, space);
   await assert.rejects(overview(env, other, space), /此内容不可用/);
 });
 

@@ -1,5 +1,13 @@
 import type { Env } from "../cloudflare.config.ts";
-import { parseRows, readConsistent, requireActor, requireThat, tagRevision } from "./database.ts";
+import {
+  MEMBER_COLS,
+  type MemberRow,
+  readConsistent,
+  requireActor,
+  requireThat,
+  tagRead,
+  toMember,
+} from "./database.ts";
 import { matches } from "./recognition.ts";
 import type { Member } from "./records.ts";
 import { memberTx } from "./scope.ts";
@@ -27,13 +35,18 @@ export async function directory(
   return readConsistent(env, async (r) => {
     const [actorRes, membersRes] = await r.batch([
       r.actor(token),
-      member ? r.listStmt("member", "id=? AND active=1", member) : r.listStmt("member", "active=1"),
+      member
+        ? r.sql(`SELECT ${MEMBER_COLS} FROM members WHERE id = ? AND active = 1`, member)
+        : r.sql(`SELECT ${MEMBER_COLS} FROM members WHERE active = 1`),
     ]);
-    requireActor(actorRes);
-    const members = parseRows<Member>(membersRes);
-    return tagRevision(
+    const me = requireActor(actorRes);
+    const members = (membersRes.results as MemberRow[]).map(toMember);
+    const maxMark = Math.max(0, ...members.map((m) => m.updatedAt ?? 0));
+    r.observe(me, [], undefined, maxMark);
+    return tagRead(
       (await people(members)).filter((m) => matches(m, query)),
       r.revision,
+      r.token,
     );
   });
 }
@@ -49,31 +62,55 @@ export async function editProfile(
       "个人资料已更新，请先复制改动，再刷新页面。",
       409,
     );
+    tx.guard(
+      "SELECT 1 FROM members WHERE id = ? AND profile_version = ?",
+      me.id,
+      me.profileVersion,
+    );
     const displayName = input.displayName.trim();
     const { nameKeys } = await import("./pinyin.ts");
-    const profile = {
+    const keys = nameKeys(me.realName, displayName);
+    const profile: Member = {
       ...me,
       profileVersion: me.profileVersion + 1,
       displayName,
       bio: input.bio.trim(),
       contacts: input.contacts.trim(),
-      keys: nameKeys(me.realName, displayName),
+      keys,
     };
-    tx.put("member", profile);
+    tx.writes.push(
+      tx.sql(
+        `UPDATE members
+         SET display_name = ?, bio = ?, contacts = ?, profile_version = profile_version + 1,
+             updated_at = ?, name_keys = ?
+         WHERE id = ?`,
+        profile.displayName,
+        profile.bio,
+        profile.contacts,
+        tx.mark,
+        JSON.stringify(keys),
+        me.id,
+      ),
+    );
     return profile;
   });
 }
 
 export async function roster(env: Env, token: string) {
   return readConsistent(env, async (r) => {
-    const [actorRes, membersRes] = await r.batch([r.actor(token), r.listStmt("member")]);
+    const [actorRes, membersRes] = await r.batch([
+      r.actor(token),
+      r.sql(`SELECT ${MEMBER_COLS} FROM members`),
+    ]);
     requireThat(requireActor(actorRes).orgAdmin);
-    return parseRows<Member>(membersRes).map(({ id, displayName, realName, orgAdmin, active }) => ({
-      id,
-      displayName,
-      realName,
-      orgAdmin,
-      active,
-    }));
+    return (membersRes.results as MemberRow[])
+      .map(toMember)
+      .map(({ id, displayName, realName, orgAdmin, active }) => ({
+        id,
+        displayName,
+        realName,
+        orgAdmin,
+        active,
+      }));
   });
 }

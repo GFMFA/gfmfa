@@ -204,7 +204,7 @@ test("reaction rejection rolls back and offers an inline retry", async (t) => {
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("表情回应").click();
   await button("👍").click();
-  const toggle = page.getByRole("button", { name: /👍.*李澄/ });
+  const toggle = page.getByRole("button", { name: /👍.*李澄/, disabled: false });
   await toggle.waitFor();
   await page.reload();
   await toggle.waitFor();

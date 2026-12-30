@@ -3,14 +3,16 @@ import { elements } from "./content.ts";
 import {
   batchMap,
   type Change,
-  parseRows,
+  MEMBER_COLS,
+  type MemberRow,
   type ReadSession,
   readConsistent,
-  requireActor,
   requireThat,
+  tagRead,
+  toMember,
 } from "./database.ts";
 import type { Entry, Notice, Space } from "./records.ts";
-import { access, canRead, memberTx, readAccess } from "./scope.ts";
+import { access, canRead, memberTx, readAccess, spaceListStmts } from "./scope.ts";
 import { attribution, labelReferences, staticSummary } from "./view-index.ts";
 
 function mentions(entry: Entry) {
@@ -25,25 +27,38 @@ export async function signal(tx: Change, space: Space, entry: Entry, previous?: 
     for (const id of mentions(previous)) targets.delete(id);
   } else if (entry.seq > 1) {
     const parent = entry.replyTo
-      ? await tx.get("entry", entry.replyTo)
-      : (await tx.list("entry", "post=? AND seq_num=1", entry.post))[0];
-    if (parent && !parent.trashed) targets.add(parent.author);
+      ? await tx
+          .sql("SELECT author_id, trashed FROM entries WHERE id = ?", entry.replyTo)
+          .first<{ author_id: string; trashed: number }>()
+      : await tx
+          .sql("SELECT author_id, trashed FROM entries WHERE post_id = ? AND seq = 1", entry.post)
+          .first<{ author_id: string; trashed: number }>();
+    if (parent && !parent.trashed) targets.add(parent.author_id);
   }
   targets.delete(entry.author);
   if (!targets.size) return;
-  const members = await tx.getMany("member", [...targets]);
-  for (const member of members) {
+  const { results } = await tx
+    .sql(
+      `SELECT ${MEMBER_COLS} FROM members WHERE id IN (SELECT value FROM json_each(?))`,
+      JSON.stringify([...targets]),
+    )
+    .all<MemberRow>();
+  for (const raw of results) {
+    const member = toMember(raw);
     if (!canRead(space, member)) continue;
-    tx.put("alert", {
-      id: `${member.id}:${entry.id}`,
-      space: space.id,
-      entry: entry.id,
-      post: entry.post,
-      recipient: member.id,
-      revision: tx.revision + 1,
-      at: tx.now,
-      seq: entry.seq,
-    });
+    tx.writes.push(
+      tx.sql(
+        `INSERT OR REPLACE INTO alerts(recipient_id, entry_id, post_id, space_id, seq, mark, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        member.id,
+        entry.id,
+        entry.post,
+        space.id,
+        entry.seq,
+        tx.mark,
+        tx.now,
+      ),
+    );
   }
 }
 
@@ -57,53 +72,50 @@ const descriptions = {
   "correct-name": "组织管理员修改了你的真实姓名，前往个人资料查看。",
 };
 
-// Shared CTE for unread count and inbox details. Prunes read/quiet Posts via
-// posts_by_space_activity before seeking unread Entries via entries_by_post_pub.
 const INBOX_CTE = `WITH me AS (
-  SELECT m.id, m.activation_rev AS act
-  FROM current s JOIN current m ON m.kind='member' AND m.id=s.member_ref
-  WHERE s.kind='session' AND s.id=?1 AND s.expires>?2 AND m.active=1
+  SELECT m.id, m.activation_at AS act
+  FROM sessions s
+  JOIN members m ON m.id = s.member_id
+  WHERE s.id = ?1 AND s.expires_at > ?2 AND m.active = 1
 ),
 vis AS (
   SELECT sp.id,
-    max(me.act, sp.quiet_through,
-        coalesce(json_extract(sp.data,'$.joined."' || me.id || '"'),0)) AS direct_floor,
+    max(me.act, sp.quiet_through, coalesce(sm.joined_at, 0)) AS direct_floor,
     CASE
-      WHEN json_extract(sp.data,'$.commons') OR sp.is_private THEN
-        max(me.act, sp.quiet_through,
-            coalesce(json_extract(sp.data,'$.joined."' || me.id || '"'),0))
-      WHEN json_extract(sp.data,'$.follows."' || me.id || '"') IS NOT NULL THEN
-        max(json_extract(sp.data,'$.follows."' || me.id || '"'),
-            me.act, sp.quiet_through,
-            coalesce(json_extract(sp.data,'$.joined."' || me.id || '"'),0))
+      WHEN sp.is_commons = 1 OR sp.is_private = 1 THEN
+        max(me.act, sp.quiet_through, coalesce(sm.joined_at, 0))
+      WHEN sf.followed_at IS NOT NULL THEN
+        max(sf.followed_at, me.act, sp.quiet_through, coalesce(sm.joined_at, 0))
       ELSE NULL
     END AS ambient_floor
-  FROM me JOIN current sp ON sp.kind='space'
-  WHERE sp.archived IS NULL
-    AND (NOT sp.is_private
-         OR json_extract(sp.data,'$.joined."' || me.id || '"') IS NOT NULL)
+  FROM me
+  JOIN spaces sp ON sp.archived_at IS NULL
+  LEFT JOIN space_members sm ON sm.space_id = sp.id AND sm.member_id = me.id
+  LEFT JOIN space_follows sf ON sf.space_id = sp.id AND sf.member_id = me.id
+  WHERE sp.is_private = 0 OR sm.member_id IS NOT NULL
 ),
 hits(entry_id) AS (
   SELECT e.id
   FROM vis
-  CROSS JOIN current p
+  CROSS JOIN posts p
   CROSS JOIN me
-  LEFT JOIN current r ON r.kind='read' AND r.id=me.id || ':' || p.id
-  JOIN current e ON e.kind='entry' AND e.post=p.id AND e.trashed=0
-    AND e.published>max(p.quiet_through, coalesce(r.through_rev,0), vis.ambient_floor)
+  LEFT JOIN read_states r ON r.member_id = me.id AND r.post_id = p.id
+  JOIN entries e ON e.post_id = p.id AND e.trashed = 0
+    AND e.published_at > max(p.quiet_through, coalesce(r.through_at, 0), vis.ambient_floor)
   WHERE vis.ambient_floor IS NOT NULL
-    AND p.kind='post' AND p.space=vis.id AND p.trashed=0 AND p.activity>vis.ambient_floor
-    AND p.activity>max(p.quiet_through, coalesce(r.through_rev,0), vis.ambient_floor)
-    AND e.author<>me.id AND e.published>e.quiet_through
+    AND p.space_id = vis.id AND p.trashed = 0 AND p.activity_at > vis.ambient_floor
+    AND p.activity_at > max(p.quiet_through, coalesce(r.through_at, 0), vis.ambient_floor)
+    AND e.author_id <> me.id AND e.published_at > e.quiet_through
   UNION
-  SELECT a.entry_ref AS entry_id
-  FROM me JOIN current a ON a.kind='alert' AND a.recipient=me.id AND a.since>me.act
-  JOIN vis ON vis.id=a.space
-  JOIN current e ON e.kind='entry' AND e.id=a.entry_ref
-  JOIN current p ON p.kind='post' AND p.id=e.post
-  LEFT JOIN current r ON r.kind='read' AND r.id=me.id || ':' || p.id
-  WHERE e.author<>me.id AND e.trashed=0 AND p.trashed=0
-    AND a.since>max(p.quiet_through, e.quiet_through, coalesce(r.through_rev,0), vis.direct_floor)
+  SELECT a.entry_id AS entry_id
+  FROM me
+  JOIN alerts a ON a.recipient_id = me.id AND a.mark > me.act
+  JOIN vis ON vis.id = a.space_id
+  JOIN entries e ON e.id = a.entry_id
+  JOIN posts p ON p.id = e.post_id
+  LEFT JOIN read_states r ON r.member_id = me.id AND r.post_id = p.id
+  WHERE e.author_id <> me.id AND e.trashed = 0 AND p.trashed = 0
+    AND a.mark > max(p.quiet_through, e.quiet_through, coalesce(r.through_at, 0), vis.direct_floor)
 )`;
 
 export const UNREAD_COUNT_SQL = `${INBOX_CTE} SELECT count(*) AS n FROM hits`;
@@ -116,26 +128,26 @@ function inboxDetailsStmt(db: Env["DB"], token: string, now: number) {
   return db
     .prepare(
       `${INBOX_CTE}
-      SELECT e.id AS entry, p.id AS post, e.space AS space, e.seq_num AS seq,
-        e.author AS writer,
-        e.created_at AS at, e.published AS published,
-        coalesce(nullif(e.title,''),${staticSummary}) AS summary,
-        a.since AS revision, json_extract(a.data,'$.at') AS signalled,
-        CASE WHEN vis.ambient_floor IS NOT NULL AND e.published>max(p.quiet_through,
-          e.quiet_through,coalesce(r.through_rev,0),vis.ambient_floor)
+      SELECT e.id AS entry, p.id AS post, e.space_id AS space, e.seq AS seq,
+        e.author_id AS writer,
+        e.created_at AS at, e.published_at AS published,
+        coalesce(nullif(e.title, ''), ${staticSummary}) AS summary,
+        a.mark AS revision, a.created_at AS signalled,
+        CASE WHEN vis.ambient_floor IS NOT NULL AND e.published_at > max(p.quiet_through,
+          e.quiet_through, coalesce(r.through_at, 0), vis.ambient_floor)
           THEN 1 ELSE 0 END AS ambient,
-        CASE WHEN a.since>max(p.quiet_through,
-          e.quiet_through,coalesce(r.through_rev,0),vis.direct_floor)
+        CASE WHEN a.mark > max(p.quiet_through,
+          e.quiet_through, coalesce(r.through_at, 0), vis.direct_floor)
           THEN 1 ELSE 0 END AS direct,
         ${attribution}
       FROM hits
-      JOIN current e ON e.kind='entry' AND e.id=hits.entry_id
-      JOIN current p ON p.kind='post' AND p.id=e.post
-      JOIN vis ON vis.id=e.space
+      CROSS JOIN entries e ON e.id = hits.entry_id
+      JOIN posts p ON p.id = e.post_id
+      JOIN vis ON vis.id = e.space_id
       CROSS JOIN me
-      LEFT JOIN current r ON r.kind='read' AND r.id=me.id || ':' || p.id
-      LEFT JOIN current a ON a.kind='alert' AND a.id=me.id || ':' || e.id
-      JOIN current m ON m.kind='member' AND m.id=e.author`,
+      LEFT JOIN read_states r ON r.member_id = me.id AND r.post_id = p.id
+      LEFT JOIN alerts a ON a.recipient_id = me.id AND a.entry_id = e.id
+      JOIN members m ON m.id = e.author_id`,
     )
     .bind(token, now);
 }
@@ -160,6 +172,30 @@ type Item = Omit<Signal, "authorAvatar"> & {
   revision: number;
 };
 
+interface NoticeRow {
+  id: string;
+  recipient_id: string;
+  kind: Notice["kind"];
+  space_id: string | null;
+  target_id: string | null;
+  reason: string | null;
+  mark: number;
+  created_at: number;
+}
+
+function toNotice(row: NoticeRow): Notice {
+  return {
+    id: row.id,
+    recipient: row.recipient_id,
+    kind: row.kind,
+    space: row.space_id ?? undefined,
+    target: row.target_id ?? undefined,
+    reason: row.reason ?? undefined,
+    revision: row.mark,
+    at: row.created_at,
+  };
+}
+
 async function loadActivitySupplement(
   r: ReadSession,
   visibleIds: string[],
@@ -177,22 +213,26 @@ async function loadActivitySupplement(
     {
       expired: needsExpired
         ? r.sql(
-            `WITH expired AS (
-              SELECT id FROM current WHERE kind IN ('trash','recycled') AND expires<=?
-            ) SELECT id FROM expired
-            UNION SELECT id FROM current WHERE kind='entry' AND post IN expired
-            UNION SELECT post FROM current WHERE kind='entry' AND seq_num=1 AND id IN expired
-            UNION SELECT id FROM current WHERE kind='item' AND removed IN expired`,
+            `WITH expired_posts AS (
+               SELECT id FROM trash_posts WHERE expires_at <= ?1
+             ),
+             expired_items AS (
+               SELECT id FROM trash_items WHERE expires_at <= ?1
+             )
+             SELECT id FROM expired_posts
+             UNION SELECT id FROM expired_items
+             UNION SELECT id FROM entries WHERE post_id IN (SELECT id FROM expired_posts)
+             UNION SELECT post_id AS id FROM entries WHERE seq = 1 AND id IN (SELECT id FROM expired_posts)
+             UNION SELECT id FROM drive_items WHERE removed_root_id IN (SELECT id FROM expired_items)`,
             r.now,
           )
         : undefined,
       heads: postIds.length
         ? r.sql(
-            `SELECT id AS entry, post,
-             coalesce(nullif(title,''),${staticSummary}) AS summary
-             FROM current e WHERE kind='entry' AND seq_num=1
-             AND post IN (SELECT value FROM json_each(?))
-             AND trashed=0`,
+            `SELECT e.id AS entry, e.post_id AS post,
+             coalesce(nullif(e.title, ''), ${staticSummary}) AS summary
+             FROM entries e
+             WHERE e.seq = 1 AND e.post_id IN (SELECT value FROM json_each(?)) AND e.trashed = 0`,
             JSON.stringify(postIds),
           )
         : undefined,
@@ -235,28 +275,39 @@ function summarizeSignal({
 
 export async function activity(env: Env, token: string) {
   return readConsistent(env, async (r) => {
-    const [actorRes, spacesRes, noticesRes, itemsRes] = await r.batch([
+    const wave1 = await r.batch([
       r.actor(token),
-      r.listStmt("space"),
+      ...spaceListStmts(r, token),
       r.sql(
-        `SELECT n.data FROM current s
-         JOIN current m ON m.kind='member' AND m.id=s.member_ref
-         JOIN current n ON n.kind='notice' AND n.recipient=m.id AND n.since>=m.activation_rev
-         WHERE s.kind='session' AND s.id=? AND s.expires>? AND m.active=1
-         ORDER BY n.since DESC`,
+        `SELECT n.id, n.recipient_id, n.kind, n.space_id, n.target_id, n.reason, n.mark, n.created_at
+         FROM sessions s
+         JOIN members m ON m.id = s.member_id
+         JOIN notices n ON n.recipient_id = m.id AND n.mark >= m.activation_at
+         WHERE s.id = ? AND s.expires_at > ? AND m.active = 1
+         ORDER BY n.mark DESC`,
         token,
         r.now,
       ),
       inboxDetailsStmt(r.db, token, r.now),
     ]);
-    const { me: member, visible, visibleSpaces } = readAccess(actorRes, spacesRes);
-    const notices = parseRows<Notice>(noticesRes);
+    const {
+      me: member,
+      visible,
+      visibleSpaces,
+    } = readAccess(r, wave1[0], [wave1[1], wave1[2], wave1[3], wave1[4]]);
+    const notices = (wave1[5].results as NoticeRow[]).map(toNotice);
     const current = notices.filter((row) => {
       if (!row.space) return true;
       const space = visible.find((s) => s.id === row.space);
       return space && (!space.private || row.revision >= space.joined[member.id]);
     });
-    const results = itemsRes.results as Item[];
+    const results = wave1[6].results as Item[];
+    const extraMark = Math.max(
+      0,
+      ...current.map((n) => n.revision),
+      ...results.map((item) => Math.max(item.published, item.revision ?? 0)),
+    );
+    if (extraMark > r.revision) r.observe(member, visible, undefined, extraMark);
     const subjects = await loadActivitySupplement(r, visibleSpaces, current, results);
     const direct = results
       .filter((item) => item.direct)
@@ -267,14 +318,18 @@ export async function activity(env: Env, token: string) {
       .sort((a, b) => b.published - a.published)
       .map(summarizeSignal);
     const previews = Object.fromEntries(results.map((row) => [row.entry, row.summary]));
-    return {
-      direct,
-      ambient,
-      previews,
-      subjects,
-      through: r.revision,
-      notices: current.map((row) => ({ ...row, text: descriptions[row.kind] })),
-    };
+    return tagRead(
+      {
+        direct,
+        ambient,
+        previews,
+        subjects,
+        through: r.revision,
+        notices: current.map((row) => ({ ...row, text: descriptions[row.kind] })),
+      },
+      r.revision,
+      r.token,
+    );
   });
 }
 
@@ -284,33 +339,48 @@ export async function acknowledge(
   { post, through }: { post: string; through: number },
 ) {
   return memberTx(env, token, async (tx, member) => {
-    const target = await tx.get("post", post);
-    requireThat(
-      target &&
-        !target.trashed &&
-        Number.isSafeInteger(through) &&
-        through >= 0 &&
-        through <= tx.revision,
+    const target = await tx
+      .sql("SELECT id, space_id, trashed, updated_at FROM posts WHERE id = ?", post)
+      .first<{ id: string; space_id: string; trashed: number; updated_at: number }>();
+    requireThat(target && !target.trashed);
+    await access(tx, member, target.space_id);
+    tx.advance(target.updated_at);
+    requireThat(Number.isSafeInteger(through) && through >= 0 && through <= tx.mark);
+    tx.writes.push(
+      tx.sql(
+        `INSERT INTO read_states(member_id, post_id, space_id, through_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(member_id, post_id) DO UPDATE SET through_at = max(through_at, excluded.through_at)`,
+        member.id,
+        post,
+        target.space_id,
+        through,
+      ),
+      tx.sql(
+        "UPDATE members SET read_updated_at = max(read_updated_at + 1, ?) WHERE id = ?",
+        tx.mark,
+        member.id,
+      ),
     );
-    await access(tx, member, target.space);
-    const id = `${member.id}:${post}`;
-    const previous = await tx.get("read", id);
-    if (!previous || previous.through < through)
-      tx.put("read", { id, member: member.id, post, space: target.space, through });
   });
 }
 
 export async function unreadWithRevision(env: Env, token: string) {
   return readConsistent(env, async (r) => {
-    const [actorRes, countRes] = await r.batch([
+    const res = await r.batch([
       r.actor(token),
+      ...spaceListStmts(r, token),
       unreadCountSql(r.db, token, r.now),
     ]);
-    requireActor(actorRes);
-    return {
-      count: (countRes.results[0] as { n: number } | undefined)?.n ?? 0,
-      revision: r.revision,
-    };
+    readAccess(r, res[0], [res[1], res[2], res[3], res[4]]);
+    return tagRead(
+      {
+        count: (res[5].results[0] as { n: number } | undefined)?.n ?? 0,
+        revision: r.revision,
+      },
+      r.revision,
+      r.token,
+    );
   });
 }
 

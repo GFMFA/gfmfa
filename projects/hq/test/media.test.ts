@@ -108,8 +108,11 @@ test("only recognized media can render inline and the application cookie grants 
   assert.equal(denied.headers.get("X-Content-Type-Options"), "nosniff");
   assert.equal(denied.headers.get("Content-Security-Policy"), "sandbox; default-src 'none'");
   const document = await read(pdf.handle);
-  assert.equal(document.headers.get("Content-Type"), "application/pdf");
-  assert.match(document.headers.get("Content-Security-Policy") ?? "", /sandbox/);
+  assert.equal(document.headers.get("Content-Type"), "application/octet-stream");
+  assert.match(document.headers.get("Content-Disposition") ?? "", /^attachment/);
+  assert.equal(document.headers.get("X-Content-Type-Options"), "nosniff");
+  assert.equal(document.headers.get("Content-Security-Policy"), "sandbox; default-src 'none'");
+  assert.equal((await read(pdf.handle, "?thumb=1")).status, 404);
   await app(env, orgAdmin).post("signOut", { all: false });
   assert.equal((await read(photo.handle)).status, 401);
 });

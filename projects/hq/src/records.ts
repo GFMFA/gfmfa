@@ -1,6 +1,10 @@
 import type { Block, Lead } from "./content.ts";
+
 export interface Member {
   profileVersion: number;
+  authVersion?: number;
+  updatedAt?: number;
+  readUpdatedAt?: number;
   id: string;
   email: string;
   realName: string;
@@ -16,6 +20,10 @@ export interface Member {
 
 export interface Space {
   version: number;
+  stateVersion?: number;
+  contentVersion?: number;
+  driveVersion?: number;
+  updatedAt?: number;
   id: string;
   name: string;
   commons: boolean;
@@ -44,6 +52,7 @@ export interface Invitation {
   note: string;
   expires: number;
   redeemed: string[];
+  version?: number;
 }
 
 export interface Audit {
@@ -55,6 +64,7 @@ export interface Audit {
   revision: number;
   space?: string;
 }
+
 export interface Post {
   published: number;
   reactionsThrough?: number;
@@ -67,6 +77,7 @@ export interface Post {
   id: string;
   space: string;
   created: number;
+  updatedAt?: number;
 }
 
 export interface EntryMeta {
@@ -107,6 +118,19 @@ export interface Removal {
   at: number;
   expires: number;
 }
+
+export interface Recycled {
+  removal: string;
+  id: string;
+  kind: "file" | "folder";
+  parent?: string;
+  space: string;
+  actor: string;
+  steward: boolean;
+  at: number;
+  expires: number;
+}
+
 export interface Upload {
   id: string;
   batch: string;
@@ -132,11 +156,12 @@ export interface Transfer extends Upload {
 export interface Physical {
   id: string;
   bytes: number;
-  state: "leased" | "live" | "quarantine" | "deleting" | "deleted";
-  failures?: number;
+  state: "uploading" | "live" | "deleting";
+  failures: number;
   sha256: string;
   expires: number;
   claim: number;
+  created?: number;
 }
 
 export interface Handle {
@@ -151,6 +176,7 @@ export interface Handle {
   expires?: number;
   post?: string;
 }
+
 export interface DriveItem {
   handle?: string;
   bytes?: number;
@@ -165,6 +191,7 @@ export interface DriveItem {
   removed?: string;
   version: number;
 }
+
 export interface Reaction {
   id: string;
   member: string;
@@ -173,6 +200,7 @@ export interface Reaction {
   post: string;
   space: string;
 }
+
 export interface Notice {
   id: string;
   recipient: string;
@@ -183,56 +211,20 @@ export interface Notice {
   space?: string;
   at: number;
 }
-export interface Records {
-  copy: { id: string; state: "REDACTED" } | { id: string; space: string; file: string };
-  redacted: { id: string; state: "REDACTED" };
-  physical: Physical;
-  transfer: Transfer;
-  handle: Handle;
-  item: DriveItem;
-  recycled: Omit<Removal, "kind" | "post"> & { kind: "file" | "folder"; parent?: string };
-  trash: Removal;
-  post: Post;
-  entry: Entry;
-  anchor: { id: string; post: string; space: string; seq: number; replyTo?: string };
-  edition: Entry & { source: string };
-  submission:
-    | { id: string; state: "REDACTED" }
-    | { id: string; space: string; post: string; seq: number; entry: string; fingerprint: string };
-  read: { id: string; member: string; post: string; space: string; through: number };
-  reaction: Reaction;
-  alert: {
-    id: string;
-    space: string;
-    entry: string;
-    post: string;
-    recipient: string;
-    revision: number;
-    at: number;
-    seq: number;
-  };
-  audit: Audit;
-  notice: Notice;
-  member: Member;
-  invitation: Invitation;
-  space: Space;
-  challenge: {
-    id: string;
-    target?: string;
-    forMember?: string;
-    operator?: string;
-    purpose?: "原邮箱" | "新邮箱" | "重新启用" | "找回账号";
-    issuer?: string;
-    invitation?: string;
-    nonce: string;
-    expires: number;
-    attempts: number;
-    sent: number;
-    due: number | null;
-    failures: number;
-  };
-  proof: { id: string; invitation?: string; email: string; expires: number };
-  grant: { id: string; session: string; expires: number };
-  media: { id: string; session: string; expires: number };
-  session: { id: string; member: string; expires: number };
+
+export interface Challenge {
+  id: string;
+  target?: string;
+  forMember?: string;
+  operator?: string;
+  purpose?: "原邮箱" | "新邮箱" | "重新启用" | "找回账号";
+  issuer?: string;
+  invitation?: string;
+  nonce: string;
+  codeHash?: string;
+  expires: number;
+  attempts: number;
+  sent: number;
+  due: number | null;
+  failures: number;
 }

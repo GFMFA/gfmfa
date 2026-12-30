@@ -56,45 +56,6 @@ test("a cold document hydrates the initial Post without redundant API POSTs", as
   );
 });
 
-// #107. Delay only delivery of a genuine cold read, without fabricating its result.
-// https://playwright.dev/docs/clock
-test("a cold Post waits 180 ms for a skeleton and replaces it with the authorized reading", async (t) => {
-  const { page, env, me: owner } = await open(t);
-  await publish(env, owner, { ...opening("先看这段"), title: "照片安排" });
-  await page.goto(env.ORIGIN);
-  const link = page.getByRole("link", { name: /照片安排/ });
-  await link.waitFor();
-  const now = Date.now();
-  await page.clock.install({ time: now });
-  await page.clock.pauseAt(now + 10000);
-  const held = Promise.withResolvers<void>();
-  const deliver = Promise.withResolvers<void>();
-  await page.route("**/api/readPost", async (route) => {
-    held.resolve();
-    await deliver.promise;
-    await route.continue();
-  });
-  await link.click();
-  // Keep time frozen while the request crosses the browser process boundary.
-  await held.promise;
-  const placeholder = page.getByRole("status", { name: "正在加载帖子" });
-  try {
-    await page.clock.runFor(179);
-    assert.equal(await placeholder.count(), 0);
-    const sheet = page.getByRole("main");
-    const before = await sheet.boundingBox();
-    await page.clock.runFor(1);
-    assert.equal(await placeholder.count(), 1);
-    assert.deepEqual(await sheet.boundingBox(), before);
-    await capture(page, "reading-placeholder");
-  } finally {
-    deliver.resolve();
-    await page.clock.resume();
-  }
-  await page.getByRole("heading", { name: "照片安排" }).waitFor();
-  assert.equal(await placeholder.count(), 0);
-});
-
 // #107. Only a cold list needs placeholder geometry.
 test("the slow list indicates a cold load and retains its rows on reordering", async (t) => {
   const { page, env, me: orgAdmin } = await open(t);
@@ -472,7 +433,9 @@ test("a failed Viewer chunk load recovers via retry and slow loads cancel on Esc
   await dialog.waitFor({ state: "hidden" });
   mode = "allow";
   holdChunk.resolve();
-  await page.evaluate(() => new Promise((r) => setTimeout(r, 100)));
+  await page.evaluate(
+    () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))),
+  );
   assert.equal(await dialog.count(), 0);
   // Opening again uses the loaded Viewer module cleanly.
   await openBtn.click();

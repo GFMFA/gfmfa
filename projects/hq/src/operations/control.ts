@@ -1,16 +1,10 @@
 import type { Env } from "../../cloudflare.config.ts";
-import { transact } from "../database.ts";
-import { inspectLedger, OperatorError, reconcile } from "../ledger.ts";
-import { deactivateBy } from "../members.ts";
+import { isSchemaError, SCHEMA_VERSION } from "../database.ts";
 import type { Audit } from "../records.ts";
 
-export { OperatorError };
+export class OperatorError extends Error {}
 
-export type Query = (sql: string, params: string[]) => Promise<Record<string, unknown>[]>;
-export type Readable = Pick<Env, "DB"> | Query;
-
-export async function query<T>(source: Readable, sql: string, params: string[]) {
-  if (typeof source === "function") return (await source(sql, params)) as T[];
+export async function query<T>(source: Pick<Env, "DB">, sql: string, params: unknown[] = []) {
   return (
     await source.DB.prepare(sql)
       .bind(...params)
@@ -18,114 +12,134 @@ export async function query<T>(source: Readable, sql: string, params: string[]) 
   ).results;
 }
 
-export async function audit(source: Readable, after = 0) {
-  const rows = await query<{ data: string }>(
+export async function status(source: Pick<Env, "DB">) {
+  const [row] = await query<{
+    installation: string;
+    schema_version: number;
+    closed: number;
+    epoch: number;
+    incident: string | null;
+    audit_seq: number | null;
+  }>(
     source,
-    `SELECT data FROM records WHERE until IS NULL AND kind='audit' AND since>?
- ORDER BY since,rowid`,
-    [String(after)],
+    `SELECT installation, schema_version, closed, epoch, incident,
+     (SELECT max(seq) FROM audit_log) AS audit_seq
+     FROM installation WHERE id = 1`,
   );
-  return rows.map((row) => JSON.parse(row.data) as Audit);
+  if (!row) throw new OperatorError("Missing installation metadata. Check D1 migrations.");
+  if (row.schema_version !== SCHEMA_VERSION) {
+    throw new OperatorError(
+      `Incompatible D1 schema version ${row.schema_version}. Expected ${SCHEMA_VERSION}.`,
+    );
+  }
+  return {
+    installation: row.installation,
+    schemaVersion: row.schema_version,
+    paused: Boolean(row.closed),
+    incident: row.incident,
+    epoch: row.epoch,
+    auditSeq: row.audit_seq ?? 0,
+  };
 }
 
-export async function pause(source: Readable, { incident }: { incident: string }) {
+export async function audit(source: Pick<Env, "DB">, after = 0) {
+  const rows = await query<{
+    seq: number;
+    id: string;
+    actor_id: string;
+    action: string;
+    target_id: string;
+    space_id: string | null;
+    at: number;
+  }>(
+    source,
+    `SELECT seq, id, actor_id, action, target_id, space_id, at
+     FROM audit_log WHERE seq > ? ORDER BY seq`,
+    [after],
+  );
+  return rows.map(
+    (row): Audit => ({
+      id: row.id,
+      actor: row.actor_id,
+      action: row.action,
+      target: row.target_id,
+      space: row.space_id ?? undefined,
+      revision: row.seq,
+      at: row.at,
+    }),
+  );
+}
+
+export async function pause(source: Pick<Env, "DB">, { incident }: { incident: string }) {
   const [row] = await query<{ epoch: number }>(
     source,
-    "UPDATE gate SET closed=1,incident=?,epoch=epoch+1,proof=NULL WHERE id=1 AND closed=0 RETURNING epoch",
-    [incident],
+    `UPDATE installation
+     SET closed = 1, incident = ?, epoch = epoch + 1
+     WHERE id = 1 AND schema_version = ? AND closed = 0
+     RETURNING epoch`,
+    [incident, SCHEMA_VERSION],
   );
-  if (!row) throw new OperatorError("Already paused. Inspect the pending incident.");
+  if (!row) throw new OperatorError("Already paused or schema incompatible. Inspect status first.");
   return row;
 }
 
-export async function closed(env: Env) {
-  return (await env.DB.prepare("SELECT closed FROM gate WHERE id=1").first<number>("closed")) !== 0;
+export async function reopen(source: Pick<Env, "DB">) {
+  const [row] = await query<{ epoch: number }>(
+    source,
+    `UPDATE installation
+     SET closed = 0, incident = NULL, epoch = epoch + 1
+     WHERE id = 1 AND schema_version = ? AND closed = 1
+       AND coalesce(incident, '') != 'restore-incomplete'
+     RETURNING epoch`,
+    [SCHEMA_VERSION],
+  );
+  if (!row) {
+    const current = await status(source).catch(() => undefined);
+    if (current?.incident === "restore-incomplete") {
+      throw new OperatorError(
+        "Restore did not finish cleanly. Provision a fresh empty D1 database and re-run restore before reopening.",
+      );
+    }
+    throw new OperatorError("Installation is not paused or schema is incompatible.");
+  }
+  return row;
 }
 
-export async function gate(env: Env) {
-  const result = await env.DB.prepare(
-    "SELECT incident,epoch,proof,restoreUntil,installation,(SELECT max(seq) FROM revisions) AS revision FROM gate WHERE id=1 AND closed=1",
-  ).first<{
+export async function closed(env: Pick<Env, "DB">) {
+  try {
+    const row = await env.DB.prepare(
+      "SELECT schema_version, closed FROM installation WHERE id = 1",
+    ).first<{ schema_version: number; closed: number }>();
+    return !row || row.schema_version !== SCHEMA_VERSION || row.closed !== 0;
+  } catch (error) {
+    if (!isSchemaError(error)) {
+      console.error(JSON.stringify({ event: "control-closed-read-failed" }));
+    }
+    return true;
+  }
+}
+
+export async function requirePaused(env: Pick<Env, "DB">) {
+  let row: {
     installation: string;
-    incident: string;
+    schema_version: number;
+    closed: number;
     epoch: number;
-    proof: string | null;
-    restoreUntil: number | null;
-    revision: number;
-  }>();
-  if (!result) throw new OperatorError("Pause both hosts before continuing.");
-  return result;
-}
-
-export async function healthyLedger(env: Env) {
-  const report = await inspectLedger(env);
-  if (report.pending.length)
-    throw new OperatorError(
-      "Unresolved ledger intent " +
-        report.pending[0].operation +
-        ". Verify the original commit evidence before reopening.",
-    );
-  return report;
-}
-
-export async function seal(env: Env, epoch: number, revision: number, head: string | null) {
-  const result = await env.DB.prepare(
-    "UPDATE gate SET proof=? WHERE id=1 AND closed=1 AND epoch=? AND (SELECT max(seq) FROM revisions)=?",
-  )
-    .bind(JSON.stringify({ head, revision }), epoch, revision)
-    .run();
-  if (!result.meta.changes)
-    throw new OperatorError("Competing recovery. Recheck the current database.");
-}
-
-export async function reopen(env: Env) {
-  const paused = await gate(env);
-  if (!paused.proof)
-    throw new OperatorError(
-      "Missing revocation evidence. Complete the incident or recovery checks first.",
-    );
-  const proof = JSON.parse(paused.proof);
-  const ledger = await healthyLedger(env);
-  if (proof.head !== (ledger.tip?.hash ?? null))
-    throw new OperatorError("Ledger changed. Repeat recovery checks.");
-  if (paused.restoreUntil !== null && Date.now() >= paused.restoreUntil)
-    throw new OperatorError("Unproven Trash expiry coverage. Restore a newer recovery point.");
-  const result = await env.DB.prepare(
-    "UPDATE gate SET closed=0,epoch=epoch+1,incident=NULL,proof=NULL,restoreUntil=NULL WHERE id=1 AND closed=1 AND epoch=? AND proof=? AND (SELECT max(seq) FROM revisions)=?",
-  )
-    .bind(paused.epoch, paused.proof, proof.revision)
-    .run();
-  if (!result.meta.changes) throw new OperatorError("Database changed. Repeat recovery checks.");
-}
-
-export async function revokeIncident(
-  env: Env,
-  { orgAdmin, verified }: { orgAdmin: string; verified: boolean },
-) {
-  const { incident, epoch } = await gate(env);
-  if (!verified) throw new OperatorError("Verify the active Org Admin over an independent route.");
-  await transact(
-    env,
-    async (tx) => {
-      const actor = await tx.get("member", orgAdmin);
-      if (!actor?.active || !actor.orgAdmin) throw new OperatorError("Active Org Admin required.");
-      const target = await tx.get("member", incident);
-      if (!target) throw new OperatorError("Check the incident Member identifier.");
-      if (target.active) await deactivateBy(tx, actor, incident);
-    },
-    true,
-  );
-  await reconcile(env);
-  const ledger = await healthyLedger(env);
-  const match = ledger.committed.findLast((row) =>
-    row.effects.some((e) => e.kind === "deactivate" && e.subject === incident),
-  );
-  const state = await gate(env);
-  const affected = await transact(env, (tx) => tx.get("member", incident), true);
-  if (!match || affected?.active !== false)
-    throw new OperatorError(
-      "Missing revocation evidence. Reconcile against the authoritative database.",
-    );
-  await seal(env, epoch, state.revision, ledger.tip?.hash ?? null);
-  return { subject: incident, revision: match.revision };
+    incident: string | null;
+  } | null;
+  try {
+    row = await env.DB.prepare(
+      "SELECT installation, schema_version, closed, epoch, incident FROM installation WHERE id = 1",
+    ).first();
+  } catch (error) {
+    if (!isSchemaError(error)) {
+      console.error(JSON.stringify({ event: "control-paused-read-failed" }));
+    }
+    row = null;
+  }
+  if (!row || row.schema_version !== SCHEMA_VERSION) {
+    throw new OperatorError("Missing or incompatible installation metadata. Check D1 migrations.");
+  }
+  if (row.closed !== 1) throw new OperatorError("Pause the installation before continuing.");
+  return row;
 }

@@ -1,12 +1,12 @@
 # Operate HQ
 
-Only the infrastructure operator runs these procedures. Use the existing trusted channel to verify people and coordinate incidents. Keep raw data, addresses, codes, internal identifiers and private Space details out of tickets and chat transcripts. Inspect underlying data only for recovery, faults or severe escalation. An Org Admin's role does not authorize inspection of an unjoined private Space.
+Only the infrastructure operator runs these procedures. Use the existing trusted channel to verify people and coordinate incidents. Keep raw data, email addresses, verification codes, internal identifiers, and private Space details out of tickets and chat transcripts. Inspect underlying data only for recovery, fault investigation, or severe escalation. An Org Admin's role does not authorize inspection of an unjoined private Space.
 
 ## Run a command
 
-In `projects/hq`, set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `HQ_D1_ID` for the intended installation. Use a token scoped to the necessary [D1 queries](https://developers.cloudflare.com/api/d1/methods/query/) and, for cold transfers, [R2 reads](https://developers.cloudflare.com/api/r2/objects/methods/get/) or [writes](https://developers.cloudflare.com/api/r2/objects/methods/put/). Set `HQ_R2_BUCKET` for these transfers. The local tool reads its own environment. A CLI login alone does not supply its token. Match `HQ_MAINTENANCE` to the deployed Worker version before submitting a job.
+In `projects/hq`, set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `HQ_D1_ID` for the intended installation. Use a token scoped to [D1 queries](https://developers.cloudflare.com/api/d1/methods/query/) and, for backup or restore commands, [R2 object reads](https://developers.cloudflare.com/api/r2/objects/methods/get/) and [writes](https://developers.cloudflare.com/api/r2/objects/methods/put/). Set `HQ_R2_BUCKET` for `backup` and `restore`. Set `HQ_MAINTENANCE=closed`, `ORIGIN`, and `MEDIA_ORIGIN` when running `restore` or `sanitize` so the CLI confirms both live origins return HTTP `503` before writing to D1.
 
-Pipe one JSON object to `pnpm --silent ops`. This PowerShell 7 helper preserves nested receipts and reports command failures.
+Pipe one UTF-8 JSON object to `pnpm --silent ops`. Every command runs synchronously and returns its JSON result directly without an asynchronous job queue.
 
 ```powershell
 function Invoke-HqOperation([hashtable] $Request) {
@@ -19,119 +19,101 @@ $status = Invoke-HqOperation @{ action = 'status' }
 $status
 ```
 
-Compare `installation` with the private inventory. `paused` reflects the database gate only. Check the deployed maintenance setting separately. After a new installation, record its identifier before relying on the gate.
+Compare `installation` and `schemaVersion` with the private inventory. `paused` reflects the D1 gate only. Check the deployed `HQ_MAINTENANCE` setting separately.
 
-- `status`, `pause`, `audit`, `catalog`, `export`, `check`, `stage` and `result` return directly.
-- Other actions return a job ID. The scheduled Worker claims one job at a time. Keep its minute trigger active. Poll with the same ID until `state` is `done` or `failed`. Read `output` before proceeding. A queued job expires after three minutes. A missing result for a running job requires investigation.
-- If a receipt is missing, compare the current status, audit, backup catalog and the original commit evidence. A timeout alone cannot tell you whether a change committed.
-
-```powershell
-$job = Invoke-HqOperation @{ action = 'snapshot' }
-$receipt = Invoke-HqOperation @{ action = 'result'; id = $job.id }
-$receipt
-```
-
-Run that example only when you want a fresh snapshot. Repeat just the `result` call while the job is queued or running. Use the same receipt procedure for every job below.
+| Action | Purpose |
+| --- | --- |
+| `status` | Inspect `installation`, `schemaVersion`, `paused`, `incident`, `epoch`, and `auditSeq`. |
+| `pause` | Close the D1 gate for `maintenance`, `transfer`, `restore`, or an affected Member UUID. |
+| `reopen` | Reopen the D1 gate after completing maintenance, recovery, and manual verification. |
+| `audit` | Read D1 audit records with sequence number greater than `after`. |
+| `backup` | Export one consistent gzipped JSON snapshot to `backups/YYYY-MM-DD.json.gz` in R2. |
+| `restore` | Import a verified `.json.gz` snapshot from R2 `key` or local `file` into an empty paused D1 under `HQ_MAINTENANCE=closed`, then run `sanitize`. |
+| `sanitize` | Clear all ephemeral credentials, invitations, challenges, proofs, upload transfers, and draft handles, and scrub expired Trash items under `HQ_MAINTENANCE=closed`. |
+| `start`, `complete` | Run verified email recovery for the sole Org Admin while paused. |
 
 ## Handle a service failure
 
 | Symptom | Action and return condition |
 | --- | --- |
-| Verification or invitation mail is missing | Check the sender domain, [sending limits](https://developers.cloudflare.com/email-service/platform/limits/) and [delivery events](https://developers.cloudflare.com/email-service/reference/troubleshooting/). Confirm the minute trigger runs. HQ defers daily quota failures and retries eligible transient failures. After expiry request a new code or revoke and reissue an invitation. Confirm inbox receipt with the recipient. Existing sessions keep their current authority. |
-| Drive refuses new data | Check the account quota and File limit. Keep reading and downloading available. Free capacity through authorized deletion or raise the account limit. Verify a new sample before resuming uploads. |
-| Previews, downloads or uploads fail | Check token renewal, the grant, the dedicated root and its permissions. Keep text, listings, independent logical copies and metadata cleanup available. Verify upload, thumbnail and range reads on a controlled File. Never delete originals by hand to repair a listing. |
-| R2 refuses a write | Check bucket access and ledger continuity. Protected changes wait for a confirmed record. Ordinary work and D1-only force-sign-out remain available. Keep expired items inaccessible. After recovery verify the next cleanup, snapshot and any outstanding outcomes. Use emergency suspension for an urgent revocation. |
+| Verification or invitation mail is missing | Check the sender domain, [sending limits](https://developers.cloudflare.com/email-service/platform/limits/), and [delivery events](https://developers.cloudflare.com/email-service/reference/troubleshooting/). Confirm the 5-minute Cron trigger runs. HQ defers daily quota failures and retries transient failures. After expiry, request a new code or revoke and reissue an invitation. |
+| Drive refuses new data | Check the account quota and File limit. Reading, downloads, listings, logical copies, and metadata cleanup remain available. Free capacity through authorized deletion or raise the account limit, then verify a sample upload. |
+| Previews, downloads, or uploads fail | Check OAuth token renewal, the grant, `DRIVE_ROOT`, and its permissions. Text collaboration, directory listings, logical copies, and metadata cleanup remain available. Never delete Google Drive originals by hand to repair a listing. |
+| R2 refuses a write | Check bucket access and permissions. Member requests never write to R2, so governance, email, Trash expiry, and binary garbage collection keep working. After R2 recovers, run `Invoke-HqOperation @{ action = 'backup' }` or wait for the next scheduled daily snapshot. |
 
 ## Suspend access in an emergency
 
-1. Block ordinary traffic at the Cloudflare edge for **both** hosts. Include every path and any existing media URLs. Verify denial with an existing session and a fresh range request. Keep operator access and scheduled work available.
-2. Set `$member` to the affected Member's verified UUID. Run `Invoke-HqOperation @{ action = 'pause'; subject = $member }`. Check `status` for `paused` and the matching `incident`. Leave the edge block in place.
-3. For a compromised inbox, wait for R2. Verify the acting Org Admin independently. Submit `@{ action = 'revoke'; orgAdmin = $orgAdmin; verified = $true }` with their UUID. Require a completed receipt with the affected Member and committed revision. Use the sole Org Admin procedure below if revoking would leave none.
-4. Reopen only after the incident is resolved. A forced sign-out ends old sessions but an active Member with the same inbox can sign in again.
+1. Set the `hq` GitHub Environment variable `HQ_MAINTENANCE` to `closed` and dispatch the HQ workflow, or block both hosts at the Cloudflare edge. Verify denial on both the application and media origins.
+2. Run `Invoke-HqOperation @{ action = 'pause'; subject = $member }` where `$member` is the affected Member's verified UUID. Confirm `paused` is `true` in `status`.
+3. For a compromised Member when another Org Admin is active, have the peer Org Admin deactivate the Member normally once traffic is controlled. For the sole Org Admin, follow the sole Org Admin procedure below.
 
 ## Recover a Member
 
-For a routine email change the Member verifies both inboxes in personal settings. For permanent loss, an active Org Admin checks identity over an existing route independent of the proposed address. Refuse unverified claims. Where possible, arrange handover first. A private Space with no remaining Members becomes inaccessible permanently.
-
-The Org Admin deactivates the Member, verifies the new inbox through the reactivation flow, then reactivates the same identity. The Member returns without the old roles, follows or private memberships. A current Space Manager can add them back after unarchiving if necessary.
+For a routine email change, the Member verifies both inboxes in personal settings. For permanent inbox loss, an active Org Admin verifies identity over an existing channel independent of the proposed address, deactivates the Member, verifies the new inbox through the reactivation flow, and reactivates the same identity. The Member returns without prior roles, follows, or private Space memberships.
 
 ### Sole Org Admin
 
-If a safe session still works, appoint a trusted peer first. Otherwise the operator verifies identity out of band and pauses the affected Member as above. Use a stable operator UUID recorded in the private inventory. Have the password manager supply the new address in `$address`. Use a private shell and keep the code out of shell history.
+If a safe session still works, appoint a trusted peer Org Admin first. Otherwise verify the holder out of band, pause the installation for their UUID, and record a stable operator UUID in the private inventory.
 
 ```powershell
 $claim = @{ member = $member; operator = $operator; email = $address; verified = $true }
-$job = Invoke-HqOperation ($claim + @{ action = 'start' })
+Invoke-HqOperation ($claim + @{ action = 'start' })
 ```
 
-Check the receipt. Obtain the dedicated recovery code via the verified channel. Never request a sign-in code. Submit the same verified claim with the recovery code, then clear the local value.
+Wait for the 5-minute scheduled Worker sweep to deliver the dedicated recovery code to `$address`. Obtain that code through the verified channel. Never accept a normal sign-in code. Submit the completion command and clear the local code variable immediately.
 
 ```powershell
 $code = Read-Host -MaskInput 'Recovery code'
 try {
-    $job = Invoke-HqOperation ($claim + @{ action = 'complete'; code = $code })
+    Invoke-HqOperation ($claim + @{ action = 'complete'; code = $code })
 } finally {
     Remove-Variable -Name code
 }
 ```
 
-Require a completed receipt and `canReopen`. Recovery retains the same active Org Admin, ends prior sessions and resets private access. If confirmation fails, inspect the recorded outcome before requesting a fresh code.
+Recovery keeps the same active Org Admin identity, ends all prior sessions, revokes issued invitations, resets private Space access without snooping, and records `operator-recovery` and `change-email` in D1 audit logs.
 
 ## Inspect governance changes
 
-Use `Invoke-HqOperation @{ action = 'audit'; after = $revision }` with an integer lower bound. Zero starts at the first retained record. Compare actions and opaque targets in the relevant interval. Keep the result private. Organization records survive Space disposal. Space records and their notices do not. A restore can lose D1-only audit entries after its recovery point.
+Use `Invoke-HqOperation @{ action = 'audit'; after = $seq }` with a non-negative integer sequence cursor. Zero starts from the first retained audit record. Organization records survive Space disposal. Space records and their notices do not.
 
-## Keep recovery points
+## Backups and retention
 
-After bootstrap, check `Invoke-HqOperation @{ action = 'catalog' }` each backup day. Expect a complete recovery point for the current UTC date after a successful sweep. HQ retains up to seven distinct daily snapshots. A manual snapshot replaces that day's earlier point. Erasure can retire a snapshot sooner. Investigate missing days before relying on the remaining copies.
+After bootstrap, the scheduled Worker writes one daily gzipped JSON snapshot of all durable relational tables to R2 at `backups/YYYY-MM-DD.json.gz` using UTC dates. Snapshots omit all ephemeral credentials, invitations, verification challenges, identity proofs, upload transfers, draft binary handles, and unsent authentication email jobs. The private R2 bucket's native 90-day lifecycle rule expires older objects automatically.
 
-A logical backup covers Member identities, collaboration data, binary metadata and both audit scopes. The R2 ledger records later restrictions independently. Google Drive holds the only originals. Keep irreplaceable originals separately. A cold copy cannot replace the ledger or recover missing file bytes.
-
-### Export and check a cold copy
-
-1. Agree on the external location, cadence and key recovery at handoff. Use a fresh path outside Cloudflare and Google Drive. Keep a random 32-byte key in the password manager, separate from the file. Supply it to this process as base64 in `HQ_COLD_KEY`. Keep it out of Worker secrets.
-2. Choose an available ID from `catalog`. Export it to `$file`, then check the file on an isolated machine with the same key. The offline check needs no Cloudflare access.
-3. Compare the ID, cutoff and digest with the original receipt. Reject mismatches and incomplete copies. Protect all receipts. Rehearse an isolated restore before relying on the copy.
-
-```powershell
-$source = Invoke-HqOperation @{ action = 'export'; id = $id; file = $file }
-$verified = Invoke-HqOperation @{ action = 'check'; file = $file }
-```
+Run `Invoke-HqOperation @{ action = 'backup' }` at any time to capture a fresh snapshot for the current UTC date. You may download any `backups/YYYY-MM-DD.json.gz` file directly from R2 for offline safekeeping without custom decryption tools. Google Drive holds the only binary originals, so keep irreplaceable originals separately.
 
 ## Recover a database
 
-Keep ordinary traffic blocked at the edge and stop other writers. Keep the original R2 ledger intact. A snapshot or a Time Travel bookmark alone cannot prove which later changes must survive.
+Keep `HQ_MAINTENANCE=closed` deployed on both hosts and stop other writers before any database recovery. Export `HQ_MAINTENANCE=closed` in your operator shell as well.
 
-### Establish the last authoritative revision
+### Path 1: Point-in-time recovery within 30 days using D1 Time Travel
 
-1. Save the required catalog receipt before switching databases. On the original D1, run `Invoke-HqOperation @{ action = 'pause'; subject = 'transfer' }`. Verify the paused installation and incident.
-2. Submit `@{ action = 'checkpoint' }`. Save the completed receipt's `output.proof` as `$proof`. The checkpoint binds the installation and revision to a verified ledger head. If the source is unavailable or any result is uncertain, stay closed. Recover authoritative evidence before attempting a restore.
-3. Set the deployed Worker and the operator process to `HQ_MAINTENANCE=closed`. Confirm the deployed setting independently of D1. Confirm that the old deployment cannot write. Keep the scheduled operator path available. Choose one of the following procedures.
+1. Inspect the intended bookmark with [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) and run `pnpm exec cf d1 time-travel restore $env:HQ_D1_ID --bookmark $bookmark --dry-run`.
+2. After confirming the target database and bookmark, run `pnpm exec cf d1 time-travel restore $env:HQ_D1_ID --bookmark $bookmark`.
+3. Pause the restored database with `Invoke-HqOperation @{ action = 'pause'; subject = 'restore' }` if Time Travel rolled back an open gate.
+4. Run `Invoke-HqOperation @{ action = 'sanitize' }` to invalidate all restored sessions, media sessions, media grants, invitations, verification challenges, identity proofs, upload transfers, draft handles, and unsent authentication email jobs, and to scrub Trash items past 30-day expiry.
 
-### Restore a logical snapshot
+### Path 2: Cold restore past 30 days or onto a fresh D1 database from R2
 
-1. Apply the schema to a fresh empty D1. Point the closed Worker and operator at it with the original R2 bucket. Keep the old database paused. Run `Invoke-HqOperation @{ action = 'pause'; subject = 'restore' }` on the target. Check for revision zero and the restore incident.
-2. Use the complete unmodified receipt from the source catalog as `$source`. For a verified cold copy, instead run `$source = Invoke-HqOperation @{ action = 'stage'; file = $file }`. Staging writes private, decrypted parts under a fresh `cold/` prefix. Successful import removes those parts. Verify expiry of abandoned imports.
-3. Submit `@{ action = 'restore'; source = $source; proof = $proof }`. The database stays closed during validation, import, replay and expiry. On partial import, isolate that database and retry with a fresh empty target after resolving the cause. Keep a single authoritative writer.
+1. Provision a fresh empty D1 database, apply [migrations](../migrations/) with `pnpm exec cf d1 migrations apply $env:HQ_D1_ID`, and point the closed Worker and `HQ_D1_ID` at it.
+2. Pause the empty target database with `Invoke-HqOperation @{ action = 'pause'; subject = 'restore' }`.
+3. Run `Invoke-HqOperation @{ action = 'restore'; key = 'backups/YYYY-MM-DD.json.gz' }` (or pass `file = 'C:\path\to\backup.json.gz'` for a local copy). HQ verifies gzip integrity, schema version, row counts, and SHA-256 checksum, imports all durable tables in foreign-key order, restores `audit_log` sequence numbering, checks `PRAGMA foreign_key_check` for zero violations, and runs `sanitize`. If a restore fails mid-import, `incident` remains `restore-incomplete` and `reopen` refuses to open the database; provision a fresh empty D1 database and repeat from step 1.
 
-### Recover after D1 Time Travel
+### Required pre-reopen manual check
 
-Use this path only with both hosts independently blocked and the deployment maintenance setting still closed. Time Travel can roll the database gate back to an open state.
+Restoring an earlier Time Travel bookmark or daily R2 snapshot rolls D1 state back to that recovery point without mechanical ledger replay. Before opening HQ to general member traffic, put a temporary Cloudflare WAF allowlist rule on both `ORIGIN` and `MEDIA_ORIGIN` restricting access to the operator and verifying Org Admin, reopen the D1 gate and `HQ_MAINTENANCE=open` behind that allowlist, and have the Org Admin sign in fresh to review and reapply every urgent post-recovery-point change:
 
-1. Preserve the current bookmark and the transfer proof. Use [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) to identify the intended bookmark in this installation. Check it against the incident time and schema.
-2. Inspect `pnpm exec cf d1 time-travel restore $env:HQ_D1_ID --bookmark $bookmark --dry-run`. Only for an authorized rollback, run the same command without `--dry-run` and confirm the selected database. Preserve the provider's recovery receipt.
-3. Verify the maintenance setting and the scheduled Worker. Submit `@{ action = 'bookmark'; proof = $proof }`. HQ pauses the recovered database, invalidates old credentials and replays committed restrictions. An unfinished incident or incompatible bookmark needs a verified earlier point or a fresh logical restore.
+- Member deactivations, email changes, or Org Admin role revocations.
+- Private Space member removals, Space Manager dismissals, or open-to-private Space conversions.
+- Permanent Space disposals or immediate sensitive content purges.
 
-### Evaluate the result
-
-- A successful restore enforces later purges, disposals and revocations, preserves independent copies and applies the original Trash deadlines. Keep the original database and retired writers isolated.
-- After recovery, the catalog excludes previous online snapshots. Keep the original receipts. HQ retains the old objects until a verified replacement publishes. An erasure during replay or later invalidates prior copies immediately. Confirm the next sweep removes retired objects. Keep the independent ledger and the external cold copy.
-- If the receipt reports `needsRecovery`, use that UUID as `$member` for the sole Org Admin procedure. The database is already paused. A restored email change invalidates the old address. A peer Org Admin handles other affected Members through verified recovery.
-- Use a recovery point less than 30 days old at reopening. If that window ends during isolation or account recovery, restore a newer point. The ledger alone cannot exclude an intervening Trash event that expired during an outage.
-- On a missing part, check its digest against the original manifest. On a ledger gap, conflicting outcome, unexpected head or missing roster, verify the original data and the writer boundary. If evidence is incomplete, stay closed. Never infer rejection from a timeout or a missing row in an older database. Never edit the gate or ledger to bypass a refusal.
+Because Google Drive originals are not mirrored by HQ, restored relational rows whose Drive original was permanently deleted after the recovery point stay valid in D1 while downloads of those missing originals fail cleanly with HTTP `404` unavailable without disrupting other Posts, Drive listings, or new uploads.
 
 ## Reopen
 
-1. Check the completed incident or recovery receipt and confirm `canReopen` on the intended installation. Keep the external block. Submit `@{ action = 'reopen' }` and check its receipt. HQ checks the latest ledger head and D1 revision again.
-2. Require `paused` to be false. Restore the deployment setting to `open` on the verified bindings if necessary. Keep both hosts restricted to controlled checks. Test a fresh authorized session and denial of affected old sessions and media URLs. After database recovery, check old invitations and codes, the sealed bootstrap, current Org Admin access, deleted targets and revoked private access.
-3. Recheck scheduled work and create a fresh snapshot after database recovery. Confirm its catalog entry. Keep old databases and backup material under the operator's recovery and retention controls. Restore ordinary traffic only after the checks pass.
+1. Confirm `status` shows the expected `installation`, `schemaVersion`, and a completed recovery state (not `restore-incomplete`).
+2. Run `Invoke-HqOperation @{ action = 'reopen' }` and confirm `paused` is `false`.
+3. Set `HQ_MAINTENANCE` back to `open` in the `hq` GitHub Environment and dispatch the HQ workflow while keeping the temporary Cloudflare edge allowlist active until the pre-reopen manual check finishes.
+4. Remove the temporary Cloudflare edge allowlist once the Org Admin finishes reapplying urgent post-recovery-point changes.
+5. Verify a fresh sign-in session, denial of old sessions and old media URLs, expected Org Admin access, and one fresh snapshot via `Invoke-HqOperation @{ action = 'backup' }`.
