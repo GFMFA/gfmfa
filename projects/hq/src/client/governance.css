@@ -1,0 +1,361 @@
+:is(.organization, .space-management) a {
+  font-size: 14px;
+  text-decoration: none;
+}
+.organization nav {
+  border-bottom: 1px solid var(--rule);
+  gap: clamp(14px, 4cqi, 26px);
+}
+.organization nav a {
+  display: flex;
+  align-items: center;
+  min-height: 38px;
+  color: var(--secondary);
+  white-space: nowrap;
+}
+.organization .list-row,
+.participants .list-row,
+.space-trash .list-row {
+  padding-block: 14px;
+}
+.organization :is(.list-row, .empty) {
+  margin: 0;
+}
+:is(.organization, .participants) :where(h3) small {
+  font-size: 13px;
+  margin-left: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.organization h3,
+.participants > .row:where(:first-child) {
+  margin-bottom: 10px;
+}
+.member-name {
+  gap: 3px 10px;
+  align-items: baseline;
+  min-width: 0;
+  text-wrap: pretty;
+}
+.member-name strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+.member-name > :is(small, span:not(.cap)),
+.invitation-meta small,
+.invitation-info p,
+.space-storage p.muted,
+.trash-context,
+.invitation-actions button,
+.participant-actions button,
+.trash-actions button {
+  font-size: 13px;
+}
+.member-name > :is(small, span:not(.cap)),
+.invitation-meta small {
+  color: var(--muted);
+}
+.invitation-info,
+.trash-details {
+  min-width: 0;
+}
+.invitation-info p {
+  color: var(--secondary);
+  max-width: 66ch;
+  margin-top: 4px;
+  text-wrap: pretty;
+}
+.roster .list-row .link {
+  flex: none;
+}
+.member-actions,
+.active-invites {
+  margin-top: 12px;
+}
+.action-set {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+.action-set .destructive,
+.space-actions .destructive,
+.organization button.destructive {
+  color: var(--danger);
+}
+.action-set .destructive,
+.trash-actions {
+  margin-inline-start: auto;
+}
+.correct-name {
+  align-items: end;
+  max-width: 39rem;
+}
+.correct-name .grow {
+  flex-basis: 14rem;
+}
+.invite-form {
+  max-width: 39rem;
+  gap: 12px;
+}
+.invite-form label {
+  font-size: 14px;
+}
+.invite-form label small {
+  margin-left: 5px;
+}
+.invite-form > p.muted {
+  margin-top: -6px;
+  max-width: 44em;
+  line-height: 1.7;
+  font-size: 13px;
+  text-wrap: pretty;
+}
+.invitations summary {
+  align-content: center;
+}
+.invite-form summary small {
+  margin-left: 10px;
+  font-size: 13px;
+}
+.invite-form :where(details[open]) summary small {
+  display: none;
+}
+.invite-form :where(details) .row {
+  margin-bottom: 12px;
+  gap: 16px;
+}
+.invite-form details .row label {
+  flex: 1;
+  max-width: 11rem;
+}
+.invitation-row,
+.participant {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 18px;
+  align-items: center;
+}
+.participant {
+  gap: 8px 20px;
+}
+.participant:first-of-type {
+  border-top: 0;
+}
+.invitation-meta {
+  align-items: baseline;
+  gap: 3px 14px;
+  margin-top: 4px;
+}
+.invitation-actions {
+  gap: 8px;
+}
+.invitation-actions button:where(:first-child),
+.participant-actions button:where(:first-child) {
+  color: var(--link);
+}
+.invitation-actions button:where(:last-child),
+.trash-context {
+  color: var(--secondary);
+}
+.invitation-copy {
+  margin-top: 12px;
+  align-items: end;
+  max-width: 39rem;
+  scroll-margin-block: 12px;
+}
+.invitation-copy button {
+  font-size: 13px;
+  min-height: 38px;
+}
+.invitation-copy .error {
+  flex-basis: 100%;
+}
+.orphan-facts {
+  min-width: 0;
+  max-width: 100%;
+  display: grid;
+  gap: 10px;
+}
+.orphan-facts code {
+  font: 13px / 1.6 var(--mono);
+  overflow-wrap: anywhere;
+}
+.orphan-facts p {
+  display: flex;
+  gap: 2px 18px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  align-items: baseline;
+  color: var(--muted);
+  font-size: 13px;
+}
+.orphan-facts p + p {
+  margin-top: 5px;
+}
+.orphan-facts .time {
+  color: var(--text);
+}
+.space-management {
+  padding-top: 16px;
+}
+.space-description {
+  max-width: 66ch;
+  font-size: 15px;
+  line-height: 1.82;
+  color: var(--secondary);
+  text-wrap: pretty;
+}
+.space-storage {
+  margin-top: -8px;
+}
+.space-trash .list-row {
+  gap: 10px 16px;
+}
+.trash-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.trash-item > .glyph {
+  margin-top: 3px;
+  color: var(--muted);
+}
+.trash-item > .folder-glyph {
+  color: var(--link);
+}
+.trash-details {
+  display: grid;
+  gap: 3px;
+}
+.trash-details strong {
+  font-size: 15px;
+  font-weight: 550;
+}
+.trash-expiry,
+.trash-restriction {
+  display: block;
+}
+.trash-actions,
+.participant-actions {
+  gap: 6px;
+}
+.participants {
+  border-top: 1px solid var(--rule);
+  padding-block-start: 16px;
+}
+.participants .handover {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  color: var(--secondary);
+  font-size: 13px;
+  line-height: 1.78;
+  background: var(--subtle);
+  text-wrap: pretty;
+}
+.space-actions {
+  margin-top: 4px;
+}
+.space-actions button {
+  padding-block: 5px;
+}
+.review-roster .error {
+  font-size: 14px;
+  padding: 10px 12px;
+}
+.convert-roster .picker {
+  max-height: clamp(140px, 42dvh, 30rem);
+}
+.convert-roster .list-row {
+  gap: 4px 10px;
+  padding-block: 10px;
+}
+.convert-roster .choice.grow {
+  flex-basis: 12rem;
+}
+.convert-roster .choice:not(.grow) {
+  margin-inline-start: auto;
+}
+.review-names {
+  display: grid;
+  gap: 12px;
+  max-height: 46dvh;
+  overflow: auto;
+}
+.review-names .error p {
+  margin-top: 4px;
+}
+@media (hover: hover) and (pointer: fine) {
+  :is(.organization, .space-management) a:hover:not(nav a) {
+    color: var(--link);
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+}
+@container (max-width: 560px) {
+  .participant:not(:has(.participant-actions)),
+  .participant:has(.participant-actions button + button),
+  .invitation-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .participant-actions {
+    justify-content: end;
+    gap: 6px 12px;
+  }
+  .invitation-actions {
+    gap: 16px;
+  }
+  .invitation-actions button:where(:first-child) {
+    padding-inline-start: 2px;
+  }
+  .invitation-meta {
+    gap: 2px 10px;
+  }
+  .action-set {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .action-set .destructive {
+    margin: 0;
+  }
+  .action-set button {
+    padding-inline: 5px;
+  }
+  .organization .list-row:has(.invitation-actions),
+  .participants .list-row:has(.participant-actions) {
+    padding-bottom: 8px;
+  }
+}
+@media (max-width: 767px), (pointer: coarse) {
+  :is(.organization, .space-management) a {
+    font-size: 13px;
+    min-width: 44px;
+    justify-content: center;
+  }
+  .organization nav a,
+  .invitation-copy button {
+    min-height: 44px;
+  }
+  .organization nav {
+    margin-top: -6px;
+  }
+}
+@media (max-width: 390px) {
+  .review-actions .primary {
+    flex: 1 0 100%;
+  }
+}
+@media (max-width: 350px) {
+  .orphan-facts code,
+  .orphan-facts p {
+    font-size: 12px;
+  }
+  .orphan-facts p {
+    gap: 3px 6px;
+  }
+  .convert-roster .choice.grow {
+    flex-basis: 100%;
+  }
+  .convert-roster .choice:not(.grow) {
+    margin-inline-start: 60px;
+  }
+}

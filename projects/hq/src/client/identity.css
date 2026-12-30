@@ -1,0 +1,243 @@
+.foyer {
+  width: min(100%, 432px);
+}
+.admission {
+  display: grid;
+  gap: 20px;
+  padding: 28px;
+  font-size: 13px;
+  border-top: 2px solid var(--accent);
+}
+form.admission {
+  gap: 18px;
+  font-size: 14px;
+}
+.admission header {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--rule);
+}
+.admission h1 {
+  font-size: 18px;
+}
+.admission .primary {
+  min-height: 42px;
+  font-size: 14px;
+}
+.admission input {
+  background: var(--subtle);
+}
+.admission :is(label, input),
+.identity-head a,
+.appearance .choice {
+  font-size: 14px;
+}
+.admission .code-destination,
+.profile-settings output {
+  color: var(--secondary);
+  font-size: 13px;
+}
+.code-destination span {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 14px;
+  color: var(--text);
+}
+.admission .field-hint {
+  margin-top: -10px;
+}
+.admission .code-actions {
+  margin-block: -8px;
+}
+:where(.admission) .error a {
+  display: block;
+  width: fit-content;
+  align-content: center;
+}
+.admission :is(.muted, p),
+.change-email p {
+  text-wrap: balance;
+}
+.admission .muted,
+.code-actions button {
+  font-size: 13px;
+}
+.code-actions .end:disabled {
+  border: transparent;
+  background: transparent;
+  font-variant-numeric: tabular-nums;
+}
+:where(.admission, .change-email) input[inputmode="numeric"] {
+  letter-spacing: 0.24em;
+  font-variant-numeric: tabular-nums;
+}
+.my-posts > h2 {
+  margin: 12px 0 8px;
+}
+.identity-head a {
+  margin-inline-end: -8px;
+}
+.identity-head output {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.directory .list-row {
+  padding-block: 14px;
+}
+.person {
+  display: flex;
+  min-width: 0;
+  gap: 12px;
+  align-items: center;
+  line-height: 1.6;
+}
+.person:has(.person-bio, .person-contacts) > :first-child {
+  align-self: start;
+  padding-top: 2px;
+}
+.person-details {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  color: var(--text);
+}
+.person-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  text-wrap: pretty;
+}
+.person-name strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+.person-name :where(small, span),
+.person-contacts {
+  color: var(--muted);
+  font-size: 13px;
+}
+.person-bio {
+  font-size: 14px;
+  color: var(--secondary);
+  line-height: 1.72;
+  white-space: pre-line;
+  text-wrap: pretty;
+  max-width: 66ch;
+}
+:is(.picker, .roster, .participant) .person-bio {
+  font-size: 13px;
+}
+.profile-settings > :not(.identity-head) {
+  max-width: 39rem;
+}
+.profile-photo .portrait {
+  width: 44px;
+  height: 44px;
+  font-size: 19px;
+}
+.picker .person .portrait {
+  width: 30px;
+  height: 30px;
+  font-size: 14px;
+}
+.profile-photo strong {
+  font-size: 16px;
+}
+.profile-photo .muted {
+  margin-top: 2px;
+  text-wrap: balance;
+}
+.profile-photo .link {
+  flex: none;
+  padding-inline: 4px;
+}
+.profile-photo .error {
+  flex-basis: 100%;
+}
+.profile-settings form label {
+  font-size: 14px;
+  font-weight: 500;
+}
+.profile-settings label small {
+  margin-left: 5px;
+  font-size: 13px;
+}
+.profile-settings form :is(input, textarea) {
+  font-weight: 400;
+  font-size: 15px;
+}
+.appearance,
+.logins {
+  margin-top: 4px;
+  border-top: 1px solid var(--rule);
+}
+.appearance {
+  padding-top: 12px;
+  min-width: 0;
+}
+.appearance legend {
+  float: left;
+  padding: 0 20px 0 0;
+  font-weight: 600;
+  font-size: 15px;
+  line-height: 32px;
+}
+.profile-settings .logins {
+  padding-top: 16px;
+  gap: 12px;
+}
+.account-address {
+  gap: 4px 12px;
+}
+.change-email {
+  scroll-margin-block: 24px;
+}
+.change-email p {
+  line-height: 1.75;
+  color: var(--secondary);
+}
+.change-email label span {
+  display: block;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--secondary);
+}
+@media (max-width: 767px) {
+  .foyer {
+    max-width: 390px;
+  }
+  .admission {
+    padding: 20px;
+  }
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .admission input,
+  .profile-settings form :is(input, textarea) {
+    font-size: 16px;
+  }
+  .admission .primary,
+  .appearance .choice,
+  :where(.admission) .error a,
+  .identity-head a {
+    min-height: 44px;
+    align-content: center;
+  }
+  .appearance legend {
+    line-height: 44px;
+  }
+}
+@media (max-width: 360px) {
+  .profile-settings .appearance legend {
+    padding-right: 12px;
+  }
+  .appearance .row {
+    gap: 6px;
+  }
+  .appearance .choice {
+    font-size: 13px;
+  }
+  .code-actions {
+    gap: 4px;
+  }
+}

@@ -1,0 +1,91 @@
+import { type Change, requireThat } from "./database.ts";
+import { attachment as isAttachment } from "./projections.ts";
+import type { Entry, Handle, Member } from "./records.ts";
+import { access } from "./scope.ts";
+
+export async function resolveHandle(tx: Change, me: Member, id: string) {
+  const handle = await tx.get("handle", id);
+  requireThat(handle);
+  await access(tx, me, handle.space);
+  if (handle.kind === "avatar") {
+    const profile = await tx.get("member", handle.owner);
+    requireThat(profile?.active && profile.avatar === id);
+    return handle;
+  }
+  if (handle.kind === "attachment") {
+    const entry = await tx.get("entry", handle.owner);
+    requireThat(entry && !entry.trashed);
+    const post = await tx.get("post", entry.post);
+    requireThat(post && !post.trashed);
+    return handle;
+  }
+  const item = await tx.get("item", handle.owner);
+  requireThat(item?.handle === id && !item.removed);
+  return { ...handle, name: item.name };
+}
+
+export function redact(tx: Change, owners: string[]) {
+  const targets = JSON.stringify(owners);
+  tx.writes.push(
+    tx.sql(
+      `INSERT INTO records(kind,id,since,data)
+    SELECT 'redacted',id,?,json_object('id',id,'state','REDACTED') FROM current h WHERE kind='handle'
+    AND owner IN (SELECT value FROM json_each(?))
+    AND NOT EXISTS (SELECT 1 FROM current r WHERE r.kind='redacted' AND r.id=h.id)`,
+      tx.revision + 1,
+      targets,
+    ),
+    tx.sql(
+      `INSERT INTO records(kind,id,since,data)
+       SELECT 'redacted','upload:'||id,?,json_object('id','upload:'||id,'state','REDACTED')
+       FROM current WHERE kind='transfer' AND handle_ref IN
+         (SELECT id FROM current WHERE kind='redacted' AND since=?)`,
+      tx.revision + 1,
+      tx.revision + 1,
+    ),
+    tx.sql(
+      `DELETE FROM records WHERE kind='transfer' AND handle_ref IN
+      (SELECT id FROM current WHERE kind='redacted' AND since=?)`,
+      tx.revision + 1,
+    ),
+    tx.sql(
+      `DELETE FROM records WHERE kind='handle' AND id IN (SELECT id FROM current WHERE kind='redacted' AND since=?)`,
+      tx.revision + 1,
+    ),
+  );
+}
+
+export const USAGE_SQL = `SELECT coalesce(sum(json_extract(h.data,'$.bytes')),0) AS bytes FROM current h
+   LEFT JOIN current i ON i.kind='item' AND i.id=h.owner
+   LEFT JOIN current r ON r.kind='recycled' AND r.id=i.removed
+   WHERE h.kind='handle' AND h.sub_kind IN ('attachment','file') AND h.space=?
+    AND (r.id IS NULL OR r.expires>?)
+    AND NOT EXISTS (SELECT 1 FROM current t WHERE t.kind='trash'
+     AND t.id IN (h.owner,h.post) AND t.expires<=?)`;
+
+export async function claimAttachments(tx: Change, entry: Entry) {
+  let firstName: string | undefined;
+  for (const block of entry.blocks.filter(isAttachment)) {
+    const handle = await tx.get("handle", block.data.handle);
+    requireThat(handle && handle.space === entry.space);
+    firstName ??= handle.name;
+    if (handle.kind === "attachment" && handle.owner === entry.id) continue;
+    requireThat(
+      handle.kind === "draft" &&
+        handle.owner === entry.author &&
+        handle.expires &&
+        handle.expires > tx.now,
+    );
+    requireThat(!handle.post || handle.post === entry.post);
+    tx.put("handle", {
+      ...handle,
+      owner: entry.id,
+      kind: "attachment",
+      post: entry.post,
+      expires: undefined,
+    });
+  }
+  return firstName;
+}
+
+export type Asset = Pick<Handle, "id" | "name" | "bytes" | "mime">;

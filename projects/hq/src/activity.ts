@@ -1,0 +1,319 @@
+import type { Env } from "../cloudflare.config.ts";
+import { elements } from "./content.ts";
+import {
+  batchMap,
+  type Change,
+  parseRows,
+  type ReadSession,
+  readConsistent,
+  requireActor,
+  requireThat,
+} from "./database.ts";
+import type { Entry, Notice, Space } from "./records.ts";
+import { access, canRead, memberTx, readAccess } from "./scope.ts";
+import { attribution, labelReferences, staticSummary } from "./view-index.ts";
+
+function mentions(entry: Entry) {
+  return new Set(
+    elements(entry.blocks).flatMap((item) => (item.kind === "mention" ? [item.member] : [])),
+  );
+}
+
+export async function signal(tx: Change, space: Space, entry: Entry, previous?: Entry) {
+  const targets = mentions(entry);
+  if (previous) {
+    for (const id of mentions(previous)) targets.delete(id);
+  } else if (entry.seq > 1) {
+    const parent = entry.replyTo
+      ? await tx.get("entry", entry.replyTo)
+      : (await tx.list("entry", "post=? AND seq_num=1", entry.post))[0];
+    if (parent && !parent.trashed) targets.add(parent.author);
+  }
+  targets.delete(entry.author);
+  if (!targets.size) return;
+  const members = await tx.getMany("member", [...targets]);
+  for (const member of members) {
+    if (!canRead(space, member)) continue;
+    tx.put("alert", {
+      id: `${member.id}:${entry.id}`,
+      space: space.id,
+      entry: entry.id,
+      post: entry.post,
+      recipient: member.id,
+      revision: tx.revision + 1,
+      at: tx.now,
+      seq: entry.seq,
+    });
+  }
+}
+
+const descriptions = {
+  trash: "空间负责人已将你的内容移入回收站。",
+  purge: "空间负责人已永久删除你的内容。",
+  lock: "你的帖子已锁定。",
+  unlock: "你的帖子已解锁。",
+  succeed: "你已自动接任空间负责人。",
+  admit: "你已加入私密空间。",
+  "correct-name": "组织管理员修改了你的真实姓名，前往个人资料查看。",
+};
+
+// Shared CTE for unread count and inbox details. Prunes read/quiet Posts via
+// posts_by_space_activity before seeking unread Entries via entries_by_post_pub.
+const INBOX_CTE = `WITH me AS (
+  SELECT m.id, m.activation_rev AS act
+  FROM current s JOIN current m ON m.kind='member' AND m.id=s.member_ref
+  WHERE s.kind='session' AND s.id=?1 AND s.expires>?2 AND m.active=1
+),
+vis AS (
+  SELECT sp.id,
+    max(me.act, sp.quiet_through,
+        coalesce(json_extract(sp.data,'$.joined."' || me.id || '"'),0)) AS direct_floor,
+    CASE
+      WHEN json_extract(sp.data,'$.commons') OR sp.is_private THEN
+        max(me.act, sp.quiet_through,
+            coalesce(json_extract(sp.data,'$.joined."' || me.id || '"'),0))
+      WHEN json_extract(sp.data,'$.follows."' || me.id || '"') IS NOT NULL THEN
+        max(json_extract(sp.data,'$.follows."' || me.id || '"'),
+            me.act, sp.quiet_through,
+            coalesce(json_extract(sp.data,'$.joined."' || me.id || '"'),0))
+      ELSE NULL
+    END AS ambient_floor
+  FROM me JOIN current sp ON sp.kind='space'
+  WHERE sp.archived IS NULL
+    AND (NOT sp.is_private
+         OR json_extract(sp.data,'$.joined."' || me.id || '"') IS NOT NULL)
+),
+hits(entry_id) AS (
+  SELECT e.id
+  FROM vis
+  CROSS JOIN current p
+  CROSS JOIN me
+  LEFT JOIN current r ON r.kind='read' AND r.id=me.id || ':' || p.id
+  JOIN current e ON e.kind='entry' AND e.post=p.id AND e.trashed=0
+    AND e.published>max(p.quiet_through, coalesce(r.through_rev,0), vis.ambient_floor)
+  WHERE vis.ambient_floor IS NOT NULL
+    AND p.kind='post' AND p.space=vis.id AND p.trashed=0 AND p.activity>vis.ambient_floor
+    AND p.activity>max(p.quiet_through, coalesce(r.through_rev,0), vis.ambient_floor)
+    AND e.author<>me.id AND e.published>e.quiet_through
+  UNION
+  SELECT a.entry_ref AS entry_id
+  FROM me JOIN current a ON a.kind='alert' AND a.recipient=me.id AND a.since>me.act
+  JOIN vis ON vis.id=a.space
+  JOIN current e ON e.kind='entry' AND e.id=a.entry_ref
+  JOIN current p ON p.kind='post' AND p.id=e.post
+  LEFT JOIN current r ON r.kind='read' AND r.id=me.id || ':' || p.id
+  WHERE e.author<>me.id AND e.trashed=0 AND p.trashed=0
+    AND a.since>max(p.quiet_through, e.quiet_through, coalesce(r.through_rev,0), vis.direct_floor)
+)`;
+
+export const UNREAD_COUNT_SQL = `${INBOX_CTE} SELECT count(*) AS n FROM hits`;
+
+export function unreadCountSql(db: Env["DB"], token: string, now: number) {
+  return db.prepare(UNREAD_COUNT_SQL).bind(token, now);
+}
+
+function inboxDetailsStmt(db: Env["DB"], token: string, now: number) {
+  return db
+    .prepare(
+      `${INBOX_CTE}
+      SELECT e.id AS entry, p.id AS post, e.space AS space, e.seq_num AS seq,
+        e.author AS writer,
+        e.created_at AS at, e.published AS published,
+        coalesce(nullif(e.title,''),${staticSummary}) AS summary,
+        a.since AS revision, json_extract(a.data,'$.at') AS signalled,
+        CASE WHEN vis.ambient_floor IS NOT NULL AND e.published>max(p.quiet_through,
+          e.quiet_through,coalesce(r.through_rev,0),vis.ambient_floor)
+          THEN 1 ELSE 0 END AS ambient,
+        CASE WHEN a.since>max(p.quiet_through,
+          e.quiet_through,coalesce(r.through_rev,0),vis.direct_floor)
+          THEN 1 ELSE 0 END AS direct,
+        ${attribution}
+      FROM hits
+      JOIN current e ON e.kind='entry' AND e.id=hits.entry_id
+      JOIN current p ON p.kind='post' AND p.id=e.post
+      JOIN vis ON vis.id=e.space
+      CROSS JOIN me
+      LEFT JOIN current r ON r.kind='read' AND r.id=me.id || ':' || p.id
+      LEFT JOIN current a ON a.kind='alert' AND a.id=me.id || ':' || e.id
+      JOIN current m ON m.kind='member' AND m.id=e.author`,
+    )
+    .bind(token, now);
+}
+
+type Signal = {
+  author: string;
+  authorActive: number;
+  authorAvatar?: string;
+  entry: string;
+  post: string;
+  seq: number;
+  at: number;
+  space: string;
+};
+type Item = Omit<Signal, "authorAvatar"> & {
+  authorAvatar: string | null;
+  summary: string;
+  signalled: number;
+  published: number;
+  direct: number;
+  ambient: number;
+  revision: number;
+};
+
+async function loadActivitySupplement(
+  r: ReadSession,
+  visibleIds: string[],
+  current: Notice[],
+  results: Item[],
+) {
+  const postIds = [...new Set(results.filter((row) => row.seq > 1).map((row) => row.post))];
+  const needsExpired = current.some((row) => row.reason);
+  const emptySummaries = results.some((row) => !row.summary);
+  const subjects: Record<string, string> = {};
+  if (!needsExpired && !postIds.length && !emptySummaries) return subjects;
+
+  const wave2 = await batchMap(
+    r,
+    {
+      expired: needsExpired
+        ? r.sql(
+            `WITH expired AS (
+              SELECT id FROM current WHERE kind IN ('trash','recycled') AND expires<=?
+            ) SELECT id FROM expired
+            UNION SELECT id FROM current WHERE kind='entry' AND post IN expired
+            UNION SELECT post FROM current WHERE kind='entry' AND seq_num=1 AND id IN expired
+            UNION SELECT id FROM current WHERE kind='item' AND removed IN expired`,
+            r.now,
+          )
+        : undefined,
+      heads: postIds.length
+        ? r.sql(
+            `SELECT id AS entry, post,
+             coalesce(nullif(title,''),${staticSummary}) AS summary
+             FROM current e WHERE kind='entry' AND seq_num=1
+             AND post IN (SELECT value FROM json_each(?))
+             AND trashed=0`,
+            JSON.stringify(postIds),
+          )
+        : undefined,
+    },
+    !emptySummaries && !postIds.length,
+  );
+  if (wave2.expired) {
+    const hidden = new Set((wave2.expired.results as { id: string }[]).map((row) => row.id));
+    for (const notice of current) {
+      if (notice.target && hidden.has(notice.target)) delete notice.reason;
+    }
+  }
+  const heads = (wave2.heads?.results ?? []) as { entry: string; post: string; summary: string }[];
+  await labelReferences(r, visibleIds, [...heads, ...results], true);
+  for (const row of heads) subjects[row.post] = row.summary;
+  return subjects;
+}
+
+function summarizeSignal({
+  author,
+  authorActive,
+  authorAvatar,
+  entry,
+  post,
+  seq,
+  at,
+  space,
+}: Item): Signal {
+  return {
+    author,
+    authorActive,
+    ...(authorAvatar ? { authorAvatar } : {}),
+    entry,
+    post,
+    seq,
+    at,
+    space,
+  };
+}
+
+export async function activity(env: Env, token: string) {
+  return readConsistent(env, async (r) => {
+    const [actorRes, spacesRes, noticesRes, itemsRes] = await r.batch([
+      r.actor(token),
+      r.listStmt("space"),
+      r.sql(
+        `SELECT n.data FROM current s
+         JOIN current m ON m.kind='member' AND m.id=s.member_ref
+         JOIN current n ON n.kind='notice' AND n.recipient=m.id AND n.since>=m.activation_rev
+         WHERE s.kind='session' AND s.id=? AND s.expires>? AND m.active=1
+         ORDER BY n.since DESC`,
+        token,
+        r.now,
+      ),
+      inboxDetailsStmt(r.db, token, r.now),
+    ]);
+    const { me: member, visible, visibleSpaces } = readAccess(actorRes, spacesRes);
+    const notices = parseRows<Notice>(noticesRes);
+    const current = notices.filter((row) => {
+      if (!row.space) return true;
+      const space = visible.find((s) => s.id === row.space);
+      return space && (!space.private || row.revision >= space.joined[member.id]);
+    });
+    const results = itemsRes.results as Item[];
+    const subjects = await loadActivitySupplement(r, visibleSpaces, current, results);
+    const direct = results
+      .filter((item) => item.direct)
+      .sort((a, b) => b.revision - a.revision)
+      .map((item) => ({ ...summarizeSignal(item), at: item.signalled }));
+    const ambient = results
+      .filter((item) => item.ambient)
+      .sort((a, b) => b.published - a.published)
+      .map(summarizeSignal);
+    const previews = Object.fromEntries(results.map((row) => [row.entry, row.summary]));
+    return {
+      direct,
+      ambient,
+      previews,
+      subjects,
+      through: r.revision,
+      notices: current.map((row) => ({ ...row, text: descriptions[row.kind] })),
+    };
+  });
+}
+
+export async function acknowledge(
+  env: Env,
+  token: string,
+  { post, through }: { post: string; through: number },
+) {
+  return memberTx(env, token, async (tx, member) => {
+    const target = await tx.get("post", post);
+    requireThat(
+      target &&
+        !target.trashed &&
+        Number.isSafeInteger(through) &&
+        through >= 0 &&
+        through <= tx.revision,
+    );
+    await access(tx, member, target.space);
+    const id = `${member.id}:${post}`;
+    const previous = await tx.get("read", id);
+    if (!previous || previous.through < through)
+      tx.put("read", { id, member: member.id, post, space: target.space, through });
+  });
+}
+
+export async function unreadWithRevision(env: Env, token: string) {
+  return readConsistent(env, async (r) => {
+    const [actorRes, countRes] = await r.batch([
+      r.actor(token),
+      unreadCountSql(r.db, token, r.now),
+    ]);
+    requireActor(actorRes);
+    return {
+      count: (countRes.results[0] as { n: number } | undefined)?.n ?? 0,
+      revision: r.revision,
+    };
+  });
+}
+
+export async function unread(env: Env, token: string) {
+  return (await unreadWithRevision(env, token)).count;
+}
