@@ -28,8 +28,7 @@ form.admission {
 }
 .admission :is(label, input),
 .identity-head a,
-.appearance .choice,
-.profile-notes summary {
+.appearance .choice {
   font-size: 14px;
 }
 .admission .code-destination,
@@ -75,7 +74,7 @@ form.admission {
   margin: 12px 0 8px;
 }
 .identity-head a {
-  text-decoration: none;
+  margin-inline-end: -8px;
 }
 .identity-head output {
   font-size: 13px;
@@ -169,8 +168,7 @@ form.admission {
   font-size: 15px;
 }
 .appearance,
-.logins,
-.profile-notes {
+.logins {
   margin-top: 4px;
   border-top: 1px solid var(--rule);
 }
@@ -195,8 +193,7 @@ form.admission {
 .change-email {
   scroll-margin-block: 24px;
 }
-.change-email p,
-.profile-notes p {
+.change-email p {
   line-height: 1.75;
   color: var(--secondary);
 }
@@ -205,22 +202,6 @@ form.admission {
   font-size: 14px;
   font-weight: 400;
   color: var(--secondary);
-}
-.profile-notes {
-  padding-top: 14px;
-}
-.profile-notes summary {
-  align-content: center;
-}
-.profile-notes p {
-  margin-top: 8px;
-  text-wrap: pretty;
-}
-@media (hover: hover) and (pointer: fine) {
-  .identity-head a:hover {
-    text-decoration: underline;
-    text-underline-offset: 4px;
-  }
 }
 @media (max-width: 767px) {
   .foyer {

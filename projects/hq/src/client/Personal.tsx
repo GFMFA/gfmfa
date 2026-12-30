@@ -291,11 +291,6 @@ export default function Personal({
           </button>
         </div>
       </section>
-      <details className="profile-notes">
-        <summary>访问与备份</summary>
-        <p>HQ 按空间权限限制访问。内容没有端到端加密，运维人员有权限访问底层数据。</p>
-        <p>HQ 备份帖子、成员资料和文件目录。文件原件只存放在 Google Drive，请另行保存重要原件。</p>
-      </details>
     </div>
   );
 }

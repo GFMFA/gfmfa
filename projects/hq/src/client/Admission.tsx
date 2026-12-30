@@ -103,7 +103,6 @@ export function Admission({ start }: { start: Start }) {
                 busy={busy}
                 joining={!!verified}
                 sent={!!sent}
-                invited={!!invite}
                 email={email}
                 change={setEmail}
               />
@@ -164,7 +163,6 @@ function Fields({
   busy,
   joining,
   sent,
-  invited,
   email,
   change,
 }: {
@@ -172,7 +170,6 @@ function Fields({
   busy: boolean;
   joining: boolean;
   sent: boolean;
-  invited: boolean;
   email: string;
   change: (email: string) => void;
 }) {
@@ -198,18 +195,9 @@ function Fields({
             真实姓名对成员可见，仅组织管理员可更正。
           </p>
           <label>
-            显示名 <small>选填</small>
-            <input
-              name="displayName"
-              readOnly={busy}
-              aria-describedby="display-name-help"
-              maxLength={64}
-              autoComplete="nickname"
-            />
+            显示名 <small>选填，留空用实名</small>
+            <input name="displayName" readOnly={busy} maxLength={64} autoComplete="nickname" />
           </label>
-          <p className="muted field-hint" id="display-name-help">
-            发帖和回复时，留空则显示真实姓名。
-          </p>
         </>
       ) : sent ? (
         <>
@@ -233,36 +221,30 @@ function Fields({
           </label>
         </>
       ) : (
-        <>
-          {invited && <p>验证邮箱后可查看组织名称。</p>}
-          <label>
-            工作或常用邮箱
-            <input
-              ref={field}
-              key="email"
-              readOnly={busy}
-              type="email"
-              autoComplete="email"
-              placeholder="name@example.org"
-              required
-              value={email}
-              onChange={(e) => change(e.target.value)}
-            />
-          </label>
-        </>
+        <label>
+          工作或常用邮箱
+          <input
+            ref={field}
+            key="email"
+            readOnly={busy}
+            type="email"
+            autoComplete="email"
+            placeholder="name@example.org"
+            required
+            value={email}
+            onChange={(e) => change(e.target.value)}
+          />
+        </label>
       )}
     </>
   );
 }
 
 function Hint({ sent, invited }: { sent: boolean; invited: boolean }) {
+  if (sent) return null;
   return (
     <p className="muted">
-      {sent
-        ? "没收到？请核对邮箱、检查垃圾邮件，或稍后重发。"
-        : invited
-          ? "如收到邀请邮件，请用收件邮箱。"
-          : "无法使用原邮箱？请联系组织管理员。"}
+      {invited ? "如收到邀请邮件，请用收件邮箱。" : "无法使用原邮箱？请联系组织管理员。"}
     </p>
   );
 }

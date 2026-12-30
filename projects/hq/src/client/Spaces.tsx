@@ -83,9 +83,7 @@ function Create({ close, refresh }: { close: () => void; refresh: () => Promise<
             私密
           </label>
         </div>
-        {restricted && (
-          <p className="muted">只有加入空间的成员可以查看。私密空间不能改为全员可见。</p>
-        )}
+        {restricted && <p className="muted">私密空间创建后不可改为全员可见。</p>}
       </fieldset>
     </FormDialog>
   );

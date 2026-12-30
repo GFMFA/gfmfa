@@ -39,14 +39,12 @@
   flex-wrap: wrap;
 }
 .post-head a {
-  display: flex;
   gap: 3px;
-  align-items: center;
-  margin-inline-start: -4px;
+  padding: 3px 8px 3px 4px;
+  margin-inline-start: -6px;
   min-height: 32px;
   color: var(--text);
   font-weight: 500;
-  text-decoration: none;
 }
 .destinations > a {
   align-self: stretch;
@@ -210,12 +208,6 @@ summary::-webkit-details-marker {
   padding: 28px 32px;
   container-type: inline-size;
 }
-:root[data-transition] .top {
-  view-transition-name: hq-top;
-}
-:root[data-transition] .rail {
-  view-transition-name: hq-rail;
-}
 :root[data-transition] .sheet {
   view-transition-name: hq-sheet;
 }
@@ -313,7 +305,8 @@ details[open] > summary::before {
   font-size: 13px;
 }
 .space-title .link {
-  padding-inline: 3px;
+  padding-inline: 6px;
+  margin-inline-end: -6px;
 }
 .picker {
   max-height: 44dvh;
@@ -349,11 +342,10 @@ details[open] > summary::before {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 10px;
+  gap: 4px;
 }
-.empty :where(a.link, button.link) {
+.empty button.link {
   text-decoration: none;
-  padding-inline: 2px;
 }
 .byline {
   padding-inline: 0;
@@ -421,13 +413,13 @@ details[open] > summary::before {
 .crumbs {
   font-size: 14px;
   font-weight: 600;
-  gap: 6px 9px;
-  margin-right: auto;
+  gap: 4px 6px;
+  margin-inline: -7px auto;
   min-width: 0;
 }
 .location .crumbs > span {
   display: inline-flex;
-  gap: 9px;
+  gap: 6px;
   align-items: center;
   color: var(--muted);
 }
@@ -435,11 +427,12 @@ details[open] > summary::before {
   color: var(--text);
 }
 .location .crumbs a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 34px;
+  padding: 3px 7px;
+  min-height: 32px;
   color: var(--text);
-  text-decoration: none;
+}
+.location .crumbs > a:first-child {
+  white-space: nowrap;
 }
 /* Post list and space index */
 .post-link {
@@ -509,8 +502,8 @@ strong.subject,
   border: 1px solid var(--rule);
 }
 .space-index .link {
-  padding-inline: 4px;
-  margin-inline-end: -4px;
+  padding-inline: 6px;
+  margin-inline-end: -6px;
 }
 .space-index h3 {
   padding-block: 10px 12px;
@@ -592,10 +585,7 @@ strong.subject,
       scale: none;
     }
   }
-  .link:enabled:hover,
-  .post-head a:hover,
-  .empty :where(a.link, button.link):hover,
-  .location .crumbs a:hover {
+  button.link:enabled:hover {
     text-decoration: underline;
     text-underline-offset: 3px;
   }
@@ -608,9 +598,6 @@ strong.subject,
   .context,
   .personal-name {
     display: none;
-  }
-  :root[data-transition] .rail {
-    view-transition-name: none;
   }
   .shell {
     padding: 0 0 max(20px, env(safe-area-inset-bottom));
@@ -729,7 +716,7 @@ strong.subject,
   }
   .empty {
     padding-block: 8px;
-    gap: 4px 6px;
+    gap: 4px;
   }
   .empty:has(a.link, button.link) {
     padding-block: 4px;
@@ -739,13 +726,13 @@ strong.subject,
   }
   .crumbs {
     gap: 4px 6px;
+    margin-inline-start: -8px;
   }
   .location .crumbs > span {
-    gap: 8px;
+    gap: 6px;
   }
   .location .crumbs > a:first-child {
     padding-inline: 8px;
-    margin-inline: -8px -4px;
   }
 }
 @container (max-width: 560px) {

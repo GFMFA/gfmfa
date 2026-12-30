@@ -54,7 +54,7 @@ test("an invitee checks the verified address and name policy before joining", as
   const text = await main.innerText();
   assert.ok(text.includes(address));
   assert.match(text, /真实姓名.*成员可见.*组织管理员/);
-  assert.match(text, /留空.*真实姓名/);
+  assert.match(text, /留空.*(?:真实姓名|实名)/);
 });
 
 // #104: changing a mistaken address puts the keyboard back at the address.

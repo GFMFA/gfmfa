@@ -104,17 +104,12 @@ test("personal settings distinguish both inboxes and explain lost email", async 
   await page.getByText("updated@example.org", { exact: true }).waitFor();
 });
 
-// #107. Personal includes the limits of operator access and original storage.
-test("personal explains access and backup and links My Posts to their Space", async (t) => {
+// #107. Personal links My Posts to their Space without defensive access notes.
+test("personal links My Posts to their Space without defensive access notes", async (t) => {
   const { page, env, me: member } = await open(t);
   await publish(env, member, { ...opening("一楼集合"), title: "出发时间" });
   await page.goto(`${env.ORIGIN}/me`);
-  await page.getByText("访问与备份", { exact: true }).click();
-  const text = await page.locator("main").innerText();
-  assert.match(text, /端到端加密/);
-  assert.match(text, /运维人员/);
-  assert.match(text, /Google Drive/);
-  assert.match(text, /原件/);
+  assert.equal(await page.getByText("访问与备份").count(), 0);
   await page.getByRole("link", { name: "我的帖子" }).click();
   await page.getByRole("link", { name: /出发时间/ }).click();
   await page.getByText("一楼集合", { exact: true }).waitFor();

@@ -20,7 +20,7 @@ test("a phone can create a private Space and switch between it and Commons", asy
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("空间名称").fill("筹备小组");
   await dialog.getByLabel("私密", { exact: true }).check();
-  await dialog.getByText(/只有.*成员/).waitFor();
+  await dialog.getByText(/私密空间.*不可改为全员可见/).waitFor();
   await dialog.getByRole("button", { name: "创建", exact: true }).tap();
   await page.getByRole("heading", { name: "筹备小组", exact: true }).waitFor();
   await capture(page, "space-mobile");

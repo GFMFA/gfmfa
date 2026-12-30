@@ -180,7 +180,7 @@ test("Personal settings controls show fine-pointer hover feedback without leaks"
     page.locator(".appearance .choice").first(),
     page.getByRole("button", { name: "更换邮箱" }),
     page.getByRole("button", { name: "退出当前登录" }),
-    page.locator("summary", { hasText: "访问与备份" }),
+    page.getByRole("link", { name: "我的帖子" }),
   ];
   for (const target of targets) {
     await target.waitFor();
@@ -190,6 +190,14 @@ test("Personal settings controls show fine-pointer hover feedback without leaks"
     const after = await colorsAt(target, 4);
     assert.notDeepEqual(after, before, await target.innerText());
   }
+  await page.goto(`${env.ORIGIN}/admin`);
+  const summary = page.locator("summary", { hasText: /名额、有效期和备注/ });
+  await summary.waitFor();
+  await page.mouse.move(0, 0);
+  const before = await colorsAt(summary, 4);
+  await summary.hover();
+  const after = await colorsAt(summary, 4);
+  assert.notDeepEqual(after, before, await summary.innerText());
 });
 
 test("in-app links to the same Post stay synchronized after Post view switches", async (t) => {
@@ -371,5 +379,154 @@ test("continuous glide snaps without positional fly-in and clears on click", asy
       ),
       "",
     );
+  }
+});
+
+test("rail glide stays continuous across sibling gaps and top bar clears across empty center", async (t) => {
+  const { page, env, me: owner } = await open(t);
+  const s1 = await createSpace(env, owner, { name: "江岸采集" });
+  const s2 = await createSpace(env, owner, { name: "器材互助" });
+  await follow(env, owner, { id: s1.id, following: true });
+  await follow(env, owner, { id: s2.id, following: true });
+  await page.goto(env.ORIGIN);
+  const firstLink = page.locator(".rail nav a", { hasText: "江岸采集" });
+  const secondLink = page.locator(".rail nav a", { hasText: "器材互助" });
+  await firstLink.waitFor();
+  await secondLink.waitFor();
+
+  const b1 = await firstLink.boundingBox();
+  const b2 = await secondLink.boundingBox();
+  assert.ok(b1 && b2);
+  assert.ok(b2.y > b1.y + b1.height, "Expected vertical gap between sibling rail links");
+
+  await page.mouse.move(b1.x + b1.width / 2, b1.y + b1.height / 2);
+  await page.waitForFunction(
+    () => document.querySelector<HTMLElement>(".rail nav")?.dataset.glide === "move",
+  );
+  const top1 = await page.evaluate(() =>
+    document.querySelector<HTMLElement>(".rail nav")?.style.getPropertyValue("--glide-top"),
+  );
+
+  // Move pointer into exact midpoint of the gap between sibling rail links.
+  await page.mouse.move(b1.x + b1.width / 2, (b1.y + b1.height + b2.y) / 2);
+  await page.waitForTimeout(60);
+  const midState = await page.evaluate(() => {
+    const nav = document.querySelector<HTMLElement>(".rail nav");
+    return {
+      glide: nav?.dataset.glide,
+      visible: nav?.style.getPropertyValue("--glide-visible"),
+    };
+  });
+  assert.deepEqual(midState, { glide: "move", visible: "1" });
+
+  // Enter second link; must remain in "move" mode (never reset to "snap") and update --glide-top.
+  await page.mouse.move(b2.x + b2.width / 2, b2.y + b2.height / 2);
+  const nextState = await page.evaluate(() => {
+    const nav = document.querySelector<HTMLElement>(".rail nav");
+    return {
+      glide: nav?.dataset.glide,
+      top: nav?.style.getPropertyValue("--glide-top"),
+    };
+  });
+  assert.equal(nextState.glide, "move");
+  assert.notEqual(nextState.top, top1);
+
+  // Moving from 动态 into the wide empty center of .destinations must clear top-bar glide.
+  const activityLink = page.locator(".destinations a.attention");
+  const ab = await activityLink.boundingBox();
+  const barBox = await page.locator(".destinations").boundingBox();
+  assert.ok(ab && barBox);
+  await page.mouse.move(ab.x + ab.width / 2, ab.y + ab.height / 2);
+  await page.waitForFunction(
+    () => document.querySelector<HTMLElement>(".destinations")?.dataset.glide === "move",
+  );
+  await page.mouse.move(barBox.x + barBox.width * 0.45, ab.y + ab.height / 2);
+  await page.waitForTimeout(60);
+  const topCleared = await page.evaluate(() => {
+    const bar = document.querySelector<HTMLElement>(".destinations");
+    return {
+      glide: bar?.dataset.glide ?? "",
+      visible: bar?.style.getPropertyValue("--glide-visible") ?? "",
+    };
+  });
+  assert.deepEqual(topCleared, { glide: "", visible: "" });
+
+  // Only .sheet gets a View Transition name so .top and .rail never paint over the root diamond guides.
+  const vtNames = await page.evaluate(() => {
+    document.documentElement.dataset.transition = "lateral";
+    const nameOf = (sel: string) => {
+      const el = document.querySelector(sel);
+      return el ? getComputedStyle(el).viewTransitionName : null;
+    };
+    const names = {
+      top: nameOf(".top"),
+      rail: nameOf(".rail"),
+      sheet: nameOf(".sheet"),
+    };
+    delete document.documentElement.dataset.transition;
+    return names;
+  });
+  assert.deepEqual(vtNames, { top: "none", rail: "none", sheet: "hq-sheet" });
+});
+
+test("standalone UI links share rounded padded hover boxes and keep breadcrumb separator clear", async (t) => {
+  const { page, env, me: owner } = await open(t);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const dir = await folder(env, owner, { space: "commons", name: "渡口与早市" });
+  const head = await publish(env, owner, { ...opening("正文"), title: "链接态检查" });
+
+  await page.goto(`${env.ORIGIN}/?post=${head.post}`);
+  const backLink = page.locator(".post-head a");
+  await backLink.waitFor();
+  const backCheck = await (async () => {
+    await page.mouse.move(0, 0);
+    const before = await backLink.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return {
+        radius: Number.parseFloat(s.borderTopLeftRadius),
+        pl: Number.parseFloat(s.paddingLeft),
+        pr: Number.parseFloat(s.paddingRight),
+        bg: s.backgroundColor,
+      };
+    });
+    await backLink.hover();
+    const afterBg = await backLink.evaluate((el) => getComputedStyle(el).backgroundColor);
+    return { ...before, afterBg };
+  })();
+  assert.ok(backCheck.radius >= 3, JSON.stringify(backCheck));
+  assert.ok(backCheck.pl > 0 && backCheck.pr > 0, JSON.stringify(backCheck));
+  assert.notEqual(backCheck.afterBg, backCheck.bg, JSON.stringify(backCheck));
+
+  await page.goto(`${env.ORIGIN}/?tab=drive&folder=${dir.id}`);
+  for (const width of [1440, 375]) {
+    await page.setViewportSize({ width, height: 844 });
+    const homeCrumb = page.locator(".location .crumbs > a").first();
+    await homeCrumb.waitFor();
+    const check = await page.evaluate(() => {
+      const crumb = document.querySelector<HTMLElement>(".location .crumbs > a");
+      const sep = document.querySelector<HTMLElement>(
+        '.location .crumbs > span > [aria-hidden="true"]',
+      );
+      if (!crumb || !sep) return null;
+      const s = getComputedStyle(crumb);
+      const cb = crumb.getBoundingClientRect();
+      const sb = sep.getBoundingClientRect();
+      return {
+        radius: Number.parseFloat(s.borderTopLeftRadius),
+        pl: Number.parseFloat(s.paddingLeft),
+        pr: Number.parseFloat(s.paddingRight),
+        bg: s.backgroundColor,
+        overlap: cb.right > sb.left + 0.5,
+      };
+    });
+    assert.ok(check, `width=${width}`);
+    assert.ok(check.radius >= 3 && check.pl > 0 && check.pr > 0, JSON.stringify({ width, check }));
+    assert.equal(check.overlap, false, JSON.stringify({ width, check }));
+    if (width === 1440) {
+      await page.mouse.move(0, 0);
+      await homeCrumb.hover();
+      const afterBg = await homeCrumb.evaluate((el) => getComputedStyle(el).backgroundColor);
+      assert.notEqual(afterBg, check.bg, JSON.stringify({ afterBg, beforeBg: check.bg }));
+    }
   }
 });

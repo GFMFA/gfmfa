@@ -279,9 +279,9 @@ export function Inspect({
     if (changed) window.dispatchEvent(new Event("hq-refresh"));
   }, [changed]);
   useEffect(() => {
-    if (data && !current) unavailable();
-  }, [current, data, unavailable]);
-  if (data && !current) return null;
+    if (!inDrive && data && !current) unavailable();
+  }, [inDrive, current, data, unavailable]);
+  if (!inDrive && data && !current) return null;
   const file = current && driveFile(current);
   const isFolder = item.kind === "folder";
   const expectedKind =

@@ -128,7 +128,7 @@ export function Invitations() {
           />
         </label>
         <p id="invite-help" className="muted">
-          留空即可分享链接。填写后，邀请将发至该邮箱，仅限收件人使用。
+          留空生成通用链接；填写后仅限该邮箱使用。
         </p>
         <details
           onInvalidCapture={(event) => {

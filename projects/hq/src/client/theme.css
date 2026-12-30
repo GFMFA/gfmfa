@@ -89,6 +89,26 @@ a {
   color: var(--link);
   text-underline-offset: 3px;
 }
+:where(a) {
+  border-radius: 2px;
+}
+:where(
+  a.link,
+  .post-head a,
+  .location .crumbs a,
+  .identity-head a,
+  .empty a,
+  .copy-result,
+  .viewer-foot a,
+  .startup a
+) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 3px 8px;
+  border-radius: 3px;
+  text-decoration: none;
+}
 h1,
 h2 {
   font: bold 25px / 1.36 var(--title);
@@ -217,7 +237,17 @@ input:disabled {
   box-shadow: none;
 }
 button:enabled:is(:active, [data-touch]),
-:where(.destinations) > a:is(:active, [data-touch]) {
+:where(.destinations) > a:is(:active, [data-touch]),
+:where(
+  a.link,
+  .post-head a,
+  .location .crumbs a,
+  .identity-head a,
+  .empty a,
+  .copy-result,
+  .viewer-foot a,
+  .startup a
+):is(:active, [data-touch]) {
   scale: 0.988;
 }
 :where(.choice:has(input:enabled), .choice input:enabled) {
@@ -361,8 +391,32 @@ button:enabled:is(:active, [data-touch]),
     text-decoration-thickness: 2px;
   }
   button:enabled:hover,
-  :where(summary, .choice:has(input:enabled)):hover {
+  :where(
+    summary,
+    .choice:has(input:enabled),
+    a.link,
+    .post-head a,
+    .location .crumbs a,
+    .identity-head a,
+    .empty a,
+    .copy-result,
+    .viewer-foot a,
+    .startup a
+  ):hover {
     background-color: var(--hover-fill, var(--cap));
+  }
+  :where(
+    a.link,
+    .post-head a,
+    .location .crumbs a,
+    .identity-head a,
+    .empty a,
+    .copy-result,
+    .viewer-foot a,
+    .startup a
+  ):hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
   :where(
     .sign-outs button,
@@ -442,7 +496,17 @@ button:enabled:is(:active, [data-touch]),
 }
 @media (prefers-reduced-motion: reduce) {
   button:enabled:is(:active, [data-touch]),
-  :where(.destinations) > a:is(:active, [data-touch]) {
+  :where(.destinations) > a:is(:active, [data-touch]),
+  :where(
+    a.link,
+    .post-head a,
+    .location .crumbs a,
+    .identity-head a,
+    .empty a,
+    .copy-result,
+    .viewer-foot a,
+    .startup a
+  ):is(:active, [data-touch]) {
     scale: none;
   }
 }
@@ -481,6 +545,16 @@ button.primary:enabled:is(:active, [data-touch]) {
   :root[data-transition="drill-out"] {
     --vt-out-x: 8px;
     --vt-in-x: -10px;
+  }
+  @media (max-width: 767px) {
+    :root[data-transition="drill-in"] {
+      --vt-out-x: -5px;
+      --vt-in-x: 6px;
+    }
+    :root[data-transition="drill-out"] {
+      --vt-out-x: 5px;
+      --vt-in-x: -6px;
+    }
   }
   :root[data-transition] {
     &::view-transition-old(hq-sheet) {

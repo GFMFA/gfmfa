@@ -367,14 +367,7 @@ function OverviewPanel({ space, me, update }: Props) {
           </div>
         </form>
       ) : (
-        <p className="space-description">
-          {room.description ||
-            (room.private
-              ? "加入空间的成员可以查看全部历史内容。"
-              : room.commons
-                ? "每位成员都会自动加入广场。"
-                : "组织中的所有成员都能查看这个空间。")}
-        </p>
+        room.description && <p className="space-description">{room.description}</p>
       )}
       <ErrorText message={task.error} retry={reload} />
       <ErrorText message={detail.error && `未能刷新空间概况。${detail.error}`} retry={reload} />

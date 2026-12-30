@@ -104,6 +104,29 @@ export function Mark({ path }: { path?: string }) {
   );
 }
 
+function withinGap(container: HTMLElement, x: number, y: number, margin = 28) {
+  const top = Number.parseFloat(container.style.getPropertyValue("--glide-top"));
+  const left = Number.parseFloat(container.style.getPropertyValue("--glide-left"));
+  const width = Number.parseFloat(container.style.getPropertyValue("--glide-width"));
+  const height = Number.parseFloat(container.style.getPropertyValue("--glide-height"));
+  if (
+    !width ||
+    !height ||
+    Number.isNaN(top) ||
+    Number.isNaN(left) ||
+    Number.isNaN(width) ||
+    Number.isNaN(height)
+  )
+    return false;
+  const base = container.getBoundingClientRect();
+  return (
+    x >= base.left + left - margin &&
+    x <= base.left + left + width + margin &&
+    y >= base.top + top - margin &&
+    y <= base.top + top + height + margin
+  );
+}
+
 export function glideHandlers(selector: string, options: { skip?: string } = {}) {
   function update(container: HTMLElement, target: EventTarget | null) {
     const item = target instanceof Element ? target.closest<HTMLElement>(selector) : null;
@@ -138,7 +161,21 @@ export function glideHandlers(selector: string, options: { skip?: string } = {})
   }
   return {
     onPointerOver(event: PointerEvent<HTMLElement>) {
-      if (event.pointerType !== "touch") update(event.currentTarget, event.target);
+      if (event.pointerType === "touch") return;
+      const container = event.currentTarget;
+      if (
+        event.target === container &&
+        container.dataset.glide &&
+        withinGap(container, event.clientX, event.clientY)
+      )
+        return;
+      update(container, event.target);
+    },
+    onPointerMove(event: PointerEvent<HTMLElement>) {
+      const container = event.currentTarget;
+      if (event.pointerType === "touch" || event.target !== container || !container.dataset.glide)
+        return;
+      if (!withinGap(container, event.clientX, event.clientY)) update(container, null);
     },
     onPointerLeave(event: PointerEvent<HTMLElement>) {
       update(event.currentTarget, null);
