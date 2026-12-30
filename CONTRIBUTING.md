@@ -33,10 +33,10 @@
 ## Documentation and decisions
 
 - **Executable truth**: source code, schemas, config files, tests, hooks, and workflows own what the system does and mechanically enforces. Reference the owning file directly rather than duplicating volatile implementation details in prose.
-- **Living docs**: guides, glossaries, and active ADRs hold settled current truth in one authoritative home, separate from unsettled exploration and specs. Keep repository-root `AGENTS.md` as the sole agent entry, and place project-specific guides in `projects/<name>/README.md` and `projects/<name>/docs/`. Update live documents in place when truth changes, and keep one-off migration history out of them. Keep tracked Markdown links strictly downward and acyclic, and link to ADR directories such as `docs/adr/` and `projects/<name>/docs/adr/` rather than individual ADR files.
-- **ADRs**: keep active ADRs in `docs/adr/` or `projects/<name>/docs/adr/` to explain why active choices hold. Delete or replace an ADR when a decision is superseded or abandoned.
-- **Immutable trace**: Git history, issues, and pull requests hold historical context and one-off transition notes rather than active rules.
+- **Living docs**: guides, glossaries, and active ADRs hold settled current truth in one authoritative home, separate from unsettled exploration and specs. Keep repository-root `AGENTS.md` as the sole agent entry, and place project-specific guides in `projects/<name>/README.md` and `projects/<name>/docs/`. Rewrite stale prose in place.
+- **ADRs**: keep active ADRs in `docs/adr/` or `projects/<name>/docs/adr/` to explain why active choices hold. Keep each ADR self-contained through canonical glossary terms. When a decision changes, write a new ADR recording the dropped approach in `Considered Options` and delete the superseded ADR.
+- **Immutable trace**: Git history, issues, and pull requests hold historical context and are never loaded as active rules.
 - **Links**: match each reference format to its resolution boundary.
-  - **Live repository files**: use relative paths in tracked Markdown so links stay valid across branches and pass `pnpm run verify`.
+  - **Live repository files**: use downward, acyclic relative Markdown links in tracked Markdown so `pnpm run verify` checks targets, anchors, and acyclicity. Link to ADR directories such as `docs/adr/` and `projects/<name>/docs/adr/`, never individual ADR files.
   - **GitHub issues and pull requests**: use bare `#N` or `owner/repo#N` inside GitHub issues and pull requests.
-  - **Tracker records and historical snapshots in Markdown**: use full GitHub URLs for issues, pull requests, comments, and attachments, and exact commit permalinks for historical files.
+  - **Tracker records and historical artifacts in Markdown**: use full GitHub URLs for issues, pull requests, comments, and attachments, and exact commit permalinks for historical files, commits, and archived snapshots.

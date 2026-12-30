@@ -6,7 +6,6 @@ import { type IndexedMarkdownDocument, indexMarkdownDocument } from "./markdown.
 const SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 const MARKDOWN_EXT_RE = /\.(?:md|markdown)$/i;
 const INDIVIDUAL_ADR_RE = /(?:^|\/)docs\/adr\/\d{4}-[^/]+\.md$/i;
-const ADR_DIR_RE = /(?:^|\/)docs\/adr\//i;
 
 function decode(value: string): string {
   try {
@@ -226,7 +225,7 @@ function validateLink(
       violation: `${location}: relative link "${url}" must not point back to AGENTS.md (keep entry pointers downward)`,
     };
   }
-  if (path && !ADR_DIR_RE.test(relPath) && INDIVIDUAL_ADR_RE.test(target)) {
+  if (path && INDIVIDUAL_ADR_RE.test(target)) {
     return {
       violation: `${location}: relative link "${url}" links an individual ADR; link to its docs/adr/ directory instead`,
     };
