@@ -4,19 +4,33 @@ import { folder } from "../../src/drive.ts";
 import { lock, publish } from "../../src/posts.ts";
 import { trash } from "../../src/trash.ts";
 import { opening } from "../post-data.ts";
-import { bootstrap, colleague } from "../site.ts";
+import { bootstrap, colleague, snapshot } from "../site.ts";
 import { open, session, visit } from "./browser.ts";
+
+let journalSeed: Promise<{ sql: string; me: string; post: string; key: string }> | undefined;
 
 async function journal(t: TestContext) {
   const setup = await visit(t, true);
   const { env, messages, page } = setup;
-  const me = await bootstrap(env, messages);
-  const { post } = await publish(env, me, opening("候船室口述"));
-  for (let i = 1; i <= 40; i++) {
-    await publish(env, me, { ...opening(`窗边第 ${i} 份记录`), post });
+  let seed: { sql: string; me: string; post: string; key: string };
+  if (!journalSeed) {
+    const build = (async () => {
+      const me = await bootstrap(env, messages);
+      const { post } = await publish(env, me, opening("候船室口述"));
+      for (let i = 1; i <= 40; i++) {
+        await publish(env, me, { ...opening(`窗边第 ${i} 份记录`), post });
+      }
+      return { sql: await snapshot(env.DB), me, post, key: env.KEY };
+    })();
+    journalSeed = build;
+    seed = await build;
+  } else {
+    seed = await journalSeed;
+    env.KEY = seed.key;
+    await env.DB.exec(seed.sql);
   }
-  await session(page, env.ORIGIN, me);
-  return { ...setup, me, post, url: `${env.ORIGIN}/?post=${post}` };
+  await session(page, env.ORIGIN, seed.me);
+  return { ...setup, me: seed.me, post: seed.post, url: `${env.ORIGIN}/?post=${seed.post}` };
 }
 
 // #107: 30 replies per page, independent of #1. Continue at #32.

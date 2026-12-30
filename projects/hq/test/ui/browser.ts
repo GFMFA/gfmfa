@@ -1,11 +1,28 @@
 import { once } from "node:events";
 import { createServer } from "node:https";
 import { join, resolve } from "node:path";
-import type { TestContext } from "node:test";
-import { type Browser, chromium, type Page } from "playwright";
+import { after, type TestContext } from "node:test";
+import { type Browser, type BrowserContext, chromium, type Page } from "playwright";
 import { generate } from "selfsigned";
 import worker from "../../src/index.ts";
 import { bootstrap, site } from "../site.ts";
+
+let sharedBrowser: Promise<Browser> | undefined;
+function getBrowser(): Promise<Browser> {
+  if (!sharedBrowser) {
+    sharedBrowser = chromium.launch({ args: ["--no-proxy-server"] }).catch((err) => {
+      sharedBrowser = undefined;
+      throw err;
+    });
+  }
+  return sharedBrowser;
+}
+after(async () => {
+  if (!sharedBrowser) return;
+  const browser = await sharedBrowser;
+  sharedBrowser = undefined;
+  await browser.close();
+});
 
 let certPromise: ReturnType<typeof generate> | undefined;
 function localCert() {
@@ -65,23 +82,41 @@ export async function visit(t: TestContext, phone = false) {
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  let opened: Browser | undefined;
+  const contexts: BrowserContext[] = [];
   t.after(async () => {
+    const cleanupErrors: unknown[] = [];
     try {
-      await opened?.close();
+      for (const ctx of contexts) {
+        try {
+          for (const ctxPage of ctx.pages()) {
+            await ctxPage.unrouteAll({ behavior: "ignoreErrors" });
+          }
+          await ctx.unrouteAll({ behavior: "ignoreErrors" });
+        } catch (err) {
+          cleanupErrors.push(err);
+        } finally {
+          try {
+            await ctx.close();
+          } catch (err) {
+            cleanupErrors.push(err);
+          }
+        }
+      }
     } finally {
       server.close();
       server.closeAllConnections();
       await Promise.all(active);
+    }
+    if (cleanupErrors.length > 0) {
+      throw new AggregateError(cleanupErrors, "Browser context cleanup failed");
     }
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing test port");
   env.MEDIA_ORIGIN = `https://media.hq.localhost:${address.port}`;
   env.ORIGIN = `https://app.hq.localhost:${address.port}`;
-  const browser = await chromium.launch({ args: ["--no-proxy-server"] });
-  opened = browser;
-  const page = await browser.newPage({
+  const rawBrowser = await getBrowser();
+  const context = await rawBrowser.newContext({
     ignoreHTTPSErrors: true,
     locale: "zh-CN",
     colorScheme: phone ? "dark" : "light",
@@ -89,6 +124,15 @@ export async function visit(t: TestContext, phone = false) {
     hasTouch: phone,
     viewport: phone ? { width: 375, height: 812 } : { width: 1440, height: 940 },
   });
+  contexts.push(context);
+  const page = await context.newPage();
+  const browser = {
+    async newPage(...args: Parameters<Browser["newPage"]>): Promise<Page> {
+      const extraPage = await rawBrowser.newPage(...args);
+      contexts.push(extraPage.context());
+      return extraPage;
+    },
+  };
   page.setDefaultTimeout(7000);
   page.on("pageerror", (error) => console.error(error));
   page.on("console", (message) => {

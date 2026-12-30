@@ -6,13 +6,16 @@ on:
     branches: [main]
     paths: &hq-paths
       - projects/hq/**
+      - "!projects/hq/**/*.md"
+      - "!projects/hq/tools/**"
+      - "!projects/hq/test/*.test.ts"
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
       - tsconfig.json
       - .github/workflows/hq.yml
   pull_request:
-    types: [opened, reopened, synchronize]
+    types: [opened, reopened, synchronize, ready_for_review]
     paths: *hq-paths
 
 concurrency:
@@ -39,9 +42,13 @@ jobs:
       - run: pnpm --dir projects/hq test
 
   browser:
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v4
@@ -51,7 +58,9 @@ jobs:
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
       - run: pnpm --dir projects/hq exec playwright install --with-deps chromium --only-shell
-      - run: pnpm --dir projects/hq run browser
+      - run: pnpm --dir projects/hq run build
+      - working-directory: projects/hq
+        run: node test/ui/shard.ts ${{ matrix.shard }} 2
 
   deploy:
     if: success() && github.ref == 'refs/heads/main'
