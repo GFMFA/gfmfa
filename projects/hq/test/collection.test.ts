@@ -165,6 +165,29 @@ test("replaced avatars and expired uploads collect cleanly despite upload_transf
   assert.equal(driveCalls, 0);
 });
 
+test("concurrent avatar uploads never orphan a discarded avatar handle", async (t) => {
+  const { env, messages } = await site();
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 3, 15, 12) });
+  const token = await bootstrap(env, messages);
+  const remote = google(t);
+  await Promise.all([
+    sendUpload(env, token, "并发头像1.png", png, { kind: "avatar" }),
+    sendUpload(env, token, "并发头像2.png", png, { kind: "avatar" }),
+  ]);
+  const avatarHandles = await env.DB.prepare(
+    "SELECT count(*) AS n FROM handles WHERE kind = 'avatar'",
+  ).first<{ n: number }>();
+  assert.equal(avatarHandles?.n, 1);
+
+  t.mock.timers.tick(5 * 60000);
+  await worker.scheduled({ scheduledTime: Date.now() }, env);
+  assert.equal(remote.objects.size, 1);
+  const remainingPhysical = await env.DB.prepare(
+    "SELECT count(*) AS n FROM physical_objects",
+  ).first<{ n: number }>();
+  assert.equal(remainingPhysical?.n, 1);
+});
+
 // Stalled cleanup yields to a newer claim and throttled deletes back off cleanly.
 test("a superseded sweep skips its old claim and throttled deletes retry cleanly", async (t) => {
   const { env, messages } = await site();

@@ -228,12 +228,12 @@ export class ReadSession implements BatchReader {
   verified = false;
   offline: boolean;
   private verifyAuth?: { memberId: string; authVersion: number };
-  private verifySpace?: {
+  private verifySpaces: {
     spaceId: string;
     stateVersion: number;
     contentVersion: number;
     driveVersion: number;
-  };
+  }[] = [];
 
   constructor(db: DB, now: number, offline: boolean) {
     this.db = db;
@@ -279,14 +279,19 @@ export class ReadSession implements BatchReader {
       .join(",");
     this.token = `${this.epoch}|${member.id}:${member.authVersion ?? 1}|${spaceSig}`;
     this.verifyAuth = { memberId: member.id, authVersion: member.authVersion ?? 1 };
-    if (focusSpace) {
-      this.verifySpace = {
-        spaceId: focusSpace.id,
-        stateVersion: focusSpace.stateVersion ?? 1,
-        contentVersion: focusSpace.contentVersion ?? 1,
-        driveVersion: focusSpace.driveVersion ?? 1,
-      };
+    const checked = new Map<
+      string,
+      { spaceId: string; stateVersion: number; contentVersion: number; driveVersion: number }
+    >();
+    for (const s of focusSpace ? [...spaces, focusSpace] : spaces) {
+      checked.set(s.id, {
+        spaceId: s.id,
+        stateVersion: s.stateVersion ?? 1,
+        contentVersion: s.contentVersion ?? 1,
+        driveVersion: s.driveVersion ?? 1,
+      });
     }
+    this.verifySpaces = [...checked.values()];
   }
 
   itemsIn(ids: Iterable<string>, spaces: string[]) {
@@ -312,14 +317,24 @@ export class ReadSession implements BatchReader {
         ),
       );
     }
-    if (this.verifySpace) {
+    if (this.verifySpaces.length) {
+      const expected = this.verifySpaces.map((s) => ({
+        id: s.spaceId,
+        sv: s.stateVersion,
+        cv: s.contentVersion,
+        dv: s.driveVersion,
+      }));
       out.push(
         this.sql(
-          "SELECT 1 FROM spaces WHERE id = ? AND state_version = ? AND content_version = ? AND drive_version = ?",
-          this.verifySpace.spaceId,
-          this.verifySpace.stateVersion,
-          this.verifySpace.contentVersion,
-          this.verifySpace.driveVersion,
+          `SELECT 1 WHERE (
+             SELECT count(*) FROM json_each(?)
+             JOIN spaces s ON s.id = json_extract(json_each.value, '$.id')
+               AND s.state_version = json_extract(json_each.value, '$.sv')
+               AND s.content_version = json_extract(json_each.value, '$.cv')
+               AND s.drive_version = json_extract(json_each.value, '$.dv')
+           ) = ?`,
+          JSON.stringify(expected),
+          expected.length,
         ),
       );
     }

@@ -9,7 +9,7 @@ import { drive, folder } from "../src/drive.ts";
 import worker from "../src/index.ts";
 import { deactivate } from "../src/members.ts";
 import { nameKeys } from "../src/pinyin.ts";
-import { myPosts, posts, publish, readPost, revise } from "../src/posts.ts";
+import { history, myPosts, posts, publish, readPost, revise } from "../src/posts.ts";
 import { scopeDigest } from "../src/recognition.ts";
 import { createSpace, membership } from "../src/spaces.ts";
 import { bin, erase, expireTrash, trash } from "../src/trash.ts";
@@ -257,7 +257,11 @@ test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and 
     ...opening("绝密正文内容", secret.id),
     title: "绝密标题",
   });
-  await folder(env, orgAdmin, { space: secret.id, name: "绝密文件夹" });
+  const secretFolder = await folder(env, orgAdmin, { space: secret.id, name: "绝密文件夹" });
+  const crossRefPost = await publish(env, orgAdmin, {
+    ...opening(""),
+    blocks: [prose("跨空间引用"), referenceBlock(secretFolder.id, "folder")],
+  });
   const secretTargets = [
     ["posts", { space: secret.id }],
     ["readPost", { id: secretPost.post }],
@@ -294,6 +298,13 @@ test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and 
       assert.doesNotMatch(await res.text(), /撤权测试空间|绝密标题|绝密正文内容|绝密文件夹/);
     }
   }
+
+  // Revoking Space B between waves of a Space A history() read must not leak Space B Drive links.
+  await grantSecret();
+  const crossHistory = await history(onBatch({ 2: revokeSecret }), member, {
+    id: crossRefPost.entry,
+  });
+  assert.deepEqual(crossHistory.links, {});
 
   // Concurrent Post erasure must not serve erased content under a newer X-HQ-Rev.
   {

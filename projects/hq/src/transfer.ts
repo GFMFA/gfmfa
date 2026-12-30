@@ -249,6 +249,11 @@ async function publish(tx: Change, row: Transfer, spaceObj: Space, mime: string)
     requireThat(mime.startsWith("image/"), "请选择 JPEG、PNG、GIF、WebP 或 AVIF 图片。", 400);
     const member = await loadMember(tx, row.member);
     requireThat(member?.active);
+    tx.guard(
+      "SELECT 1 FROM members WHERE id = ? AND active = 1 AND avatar_handle_id IS ?",
+      member.id,
+      member.avatar ?? null,
+    );
     if (member.avatar) tx.writes.push(tx.sql("DELETE FROM handles WHERE id = ?", member.avatar));
     tx.writes.push(
       tx.sql(
