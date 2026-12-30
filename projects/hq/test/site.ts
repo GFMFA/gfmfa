@@ -36,7 +36,13 @@ const migrationSql = rawMigration
 function sqlLiteral(value: unknown): string {
   if (value === null || value === undefined) return "NULL";
   if (typeof value === "number") return String(value);
-  if (typeof value === "string") return `'${value.replace(/'/g, "''")}'`;
+  if (typeof value === "string") {
+    // D1 exec() splits statements on newlines; hex-encode strings containing line breaks or NUL.
+    if (/[\r\n\0]/.test(value)) {
+      return `CAST(X'${Buffer.from(value, "utf8").toString("hex")}' AS TEXT)`;
+    }
+    return `'${value.replace(/'/g, "''")}'`;
+  }
   throw new TypeError(`Unsupported D1 snapshot value type: ${typeof value}`);
 }
 
@@ -46,7 +52,11 @@ export async function snapshot(db: Env["DB"]): Promise<string> {
   );
   const lines: string[] = [];
   for (let i = 0; i < tableOrder.length; i++) {
-    const rows = (results[i]?.results ?? []) as Record<string, unknown>[];
+    const entry = results[i];
+    if (!entry || !Array.isArray(entry.results)) {
+      throw new Error(`D1 snapshot query returned no results for table ${tableOrder[i]}`);
+    }
+    const rows = entry.results as Record<string, unknown>[];
     if (rows.length === 0) continue;
     const cols = Object.keys(rows[0]);
     for (const row of rows) {

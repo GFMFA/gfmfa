@@ -84,17 +84,31 @@ export async function visit(t: TestContext, phone = false) {
   await once(server, "listening");
   const contexts: BrowserContext[] = [];
   t.after(async () => {
+    const cleanupErrors: unknown[] = [];
     try {
-      await Promise.allSettled(
-        contexts.map(async (ctx) => {
+      for (const ctx of contexts) {
+        try {
+          for (const ctxPage of ctx.pages()) {
+            await ctxPage.unrouteAll({ behavior: "ignoreErrors" });
+          }
           await ctx.unrouteAll({ behavior: "ignoreErrors" });
-          await ctx.close();
-        }),
-      );
+        } catch (err) {
+          cleanupErrors.push(err);
+        } finally {
+          try {
+            await ctx.close();
+          } catch (err) {
+            cleanupErrors.push(err);
+          }
+        }
+      }
     } finally {
       server.close();
       server.closeAllConnections();
       await Promise.all(active);
+    }
+    if (cleanupErrors.length > 0) {
+      throw new AggregateError(cleanupErrors, "Browser context cleanup failed");
     }
   });
   const address = server.address();
@@ -112,26 +126,13 @@ export async function visit(t: TestContext, phone = false) {
   });
   contexts.push(context);
   const page = await context.newPage();
-  const browser = new Proxy(rawBrowser, {
-    get(target, prop) {
-      if (prop === "newPage") {
-        return async (...args: Parameters<Browser["newPage"]>) => {
-          const extraPage = await target.newPage(...args);
-          contexts.push(extraPage.context());
-          return extraPage;
-        };
-      }
-      if (prop === "newContext") {
-        return async (...args: Parameters<Browser["newContext"]>) => {
-          const extraCtx = await target.newContext(...args);
-          contexts.push(extraCtx);
-          return extraCtx;
-        };
-      }
-      const value = Reflect.get(target, prop);
-      return typeof value === "function" ? value.bind(target) : value;
+  const browser = {
+    async newPage(...args: Parameters<Browser["newPage"]>): Promise<Page> {
+      const extraPage = await rawBrowser.newPage(...args);
+      contexts.push(extraPage.context());
+      return extraPage;
     },
-  });
+  };
   page.setDefaultTimeout(7000);
   page.on("pageerror", (error) => console.error(error));
   page.on("console", (message) => {

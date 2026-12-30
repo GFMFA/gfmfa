@@ -51,15 +51,23 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (!/^[1-9]\d*$/.test(rawIndex) || !/^[1-9]\d*$/.test(rawCount)) {
     throw new RangeError("usage: node test/ui/shard.ts <shardIndex> <shardCount>");
   }
-  const files = selectShardFiles(
-    discoverUiTestEntries(new URL(".", import.meta.url)),
-    Number(rawIndex),
-    Number(rawCount),
-  );
-  const result = spawnSync(
-    process.execPath,
-    ["--test", "--test-concurrency=3", "--test-timeout=90000", ...files],
-    { stdio: "inherit" },
-  );
-  process.exitCode = result.status ?? 1;
+  const entries = discoverUiTestEntries(new URL(".", import.meta.url));
+  if (entries.length === 0) {
+    throw new Error("No UI test files found under test/ui/");
+  }
+  const files = selectShardFiles(entries, Number(rawIndex), Number(rawCount));
+  if (files.length === 0) {
+    process.exitCode = 0;
+  } else {
+    const result = spawnSync(
+      process.execPath,
+      ["--test", "--test-concurrency=3", "--test-timeout=90000", ...files],
+      { stdio: "inherit" },
+    );
+    if (result.error) throw result.error;
+    if (result.signal) {
+      throw new Error(`UI test runner terminated by signal ${result.signal}`);
+    }
+    process.exitCode = result.status ?? 1;
+  }
 }

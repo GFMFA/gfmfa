@@ -12,6 +12,7 @@ let journalSeed: Promise<{ sql: string; me: string; post: string; key: string }>
 async function journal(t: TestContext) {
   const setup = await visit(t, true);
   const { env, messages, page } = setup;
+  let seed: { sql: string; me: string; post: string; key: string };
   if (!journalSeed) {
     const build = (async () => {
       const me = await bootstrap(env, messages);
@@ -22,13 +23,12 @@ async function journal(t: TestContext) {
       return { sql: await snapshot(env.DB), me, post, key: env.KEY };
     })();
     journalSeed = build;
-    const seed = await build;
-    await session(page, env.ORIGIN, seed.me);
-    return { ...setup, me: seed.me, post: seed.post, url: `${env.ORIGIN}/?post=${seed.post}` };
+    seed = await build;
+  } else {
+    seed = await journalSeed;
+    env.KEY = seed.key;
+    await env.DB.exec(seed.sql);
   }
-  const seed = await journalSeed;
-  env.KEY = seed.key;
-  await env.DB.exec(seed.sql);
   await session(page, env.ORIGIN, seed.me);
   return { ...setup, me: seed.me, post: seed.post, url: `${env.ORIGIN}/?post=${seed.post}` };
 }

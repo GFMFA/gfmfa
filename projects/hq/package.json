@@ -7,7 +7,7 @@
     "ops": "node tools/hq.ts",
     "build": "cf build",
     "typecheck": "tsc -p tsconfig.json",
-    "browser": "pnpm run build && node --test --test-concurrency=3 --test-timeout=90000 \"test/ui/*.test.ts\"",
+    "browser": "pnpm run build && node test/ui/shard.ts 1 1",
     "test": "node --test --test-concurrency=6 --test-timeout=60000 \"test/*.test.ts\""
   },
   "devDependencies": {

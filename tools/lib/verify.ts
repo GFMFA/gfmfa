@@ -187,7 +187,7 @@ export async function runTests(repoRoot: string): Promise<void> {
   }
 }
 
-export type Baseline = "all" | "local" | "structural" | string[];
+export type Baseline = "all" | "local" | "structural" | { readonly mergeBase: string } | string[];
 
 interface ImpactScope {
   readonly projects: ReadonlySet<string>;
@@ -197,20 +197,27 @@ interface ImpactScope {
 
 function listChangedFiles(root: string, baseline: Baseline): string[] | undefined {
   if (baseline === "all" || baseline === "structural") return;
-  const commands =
-    baseline === "local"
-      ? [
-          ["diff", "--no-renames", "--name-only", "-z", "HEAD", "--"],
-          ["ls-files", "--others", "--exclude-standard", "-z"],
-        ]
-      : baseline.map((base) => [
-          "diff",
-          "--no-renames",
-          "--name-only",
-          "-z",
-          `${base}...HEAD`,
-          "--",
-        ]);
+  let commands: string[][];
+  if (baseline === "local") {
+    commands = [
+      ["diff", "--no-renames", "--name-only", "-z", "HEAD", "--"],
+      ["ls-files", "--others", "--exclude-standard", "-z"],
+    ];
+  } else if (Array.isArray(baseline)) {
+    commands = baseline.map((base) => [
+      "diff",
+      "--no-renames",
+      "--name-only",
+      "-z",
+      base,
+      "HEAD",
+      "--",
+    ]);
+  } else {
+    commands = [
+      ["diff", "--no-renames", "--name-only", "-z", `${baseline.mergeBase}...HEAD`, "--"],
+    ];
+  }
   const files: string[] = [];
   for (const args of commands) {
     const diff = gitText(args, { cwd: root });
@@ -230,7 +237,8 @@ function hasWorkspaceDependency(root: string): boolean {
 
 function impacted(root: string, baseline: Baseline): ImpactScope | undefined {
   const files = listChangedFiles(root, baseline);
-  if (!files || files.length === 0) return;
+  if (!files || files.length === 0 || hasWorkspaceDependency(root)) return;
+  const knownProjects = new Set(discoverProjectDirs(root));
   const projects = new Set<string>();
   let includeTools = false;
   for (const file of files) {
@@ -240,11 +248,11 @@ function impacted(root: string, baseline: Baseline): ImpactScope | undefined {
       includeTools = true;
       continue;
     }
-    const [prefix, name] = file.split("/");
-    if (prefix !== "projects" || !name) return;
-    projects.add(name);
+    const parts = file.split("/");
+    if (parts[0] !== "projects" || parts.length < 3 || !knownProjects.has(parts[1] ?? "")) return;
+    projects.add(parts[1]);
   }
-  if (projects.size > 0 && hasWorkspaceDependency(root)) return;
+  if (includeTools && projects.size > 0) return;
   return { projects, includeTools, docsOnly: !includeTools && projects.size === 0 };
 }
 

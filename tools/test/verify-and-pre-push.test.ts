@@ -267,21 +267,35 @@ describe("fail-closed impacted verification tiers and --base", () => {
     }
   });
 
-  it("supports --base <ref> against merge-base and fails closed on invalid base or empty diff", () => {
+  it("supports --base <ref> against diverged merge-base while pre-push checks full two-dot delta", async () => {
     const dir = setupTierRepo();
     try {
-      const baseSha = gitText(["rev-parse", "HEAD"], { cwd: dir }).stdout.trim();
       assert.equal(gitText(["checkout", "-b", "feat/one"], { cwd: dir }).returncode, 0);
       writeFileSync(join(dir, "projects", "alpha", "app.ts"), "export const a = 1;\n", "utf8");
       writeFileSync(join(dir, "README.md"), "# feature\n", "utf8");
       assert.equal(gitText(["add", "."], { cwd: dir }).returncode, 0);
       assert.equal(gitText(["commit", "-m", "feat: alpha"], { cwd: dir }).returncode, 0);
 
-      const scoped = runCli(dir, "--base", baseSha);
+      // Advance main with an unrelated beta edit so main and feat/one diverge.
+      assert.equal(gitText(["checkout", "main"], { cwd: dir }).returncode, 0);
+      writeFileSync(join(dir, "projects", "beta", "other.ts"), "export const b = 2;\n", "utf8");
+      assert.equal(gitText(["add", "."], { cwd: dir }).returncode, 0);
+      assert.equal(gitText(["commit", "-m", "feat: beta on main"], { cwd: dir }).returncode, 0);
+      const advancedMain = gitText(["rev-parse", "HEAD"], { cwd: dir }).stdout.trim();
+      assert.equal(gitText(["checkout", "feat/one"], { cwd: dir }).returncode, 0);
+
+      // --base uses merge-base: only alpha changed on feat/one; beta on main is excluded.
+      const scoped = runCli(dir, "--base", advancedMain);
       assert.notEqual(scoped.status, 0);
       assert.match(scoped.stderr, /projects\/alpha failed/);
       assert.doesNotMatch(scoped.stderr, /projects\/beta failed/);
       assert.doesNotMatch(scoped.stderr, /tools tests failed/);
+
+      // pre-push string[] baseline uses two-dot diff: both alpha and beta must run.
+      await assert.rejects(
+        () => runVerify(dir, [advancedMain]),
+        /projects\/alpha failed[\s\S]*projects\/beta failed|projects\/beta failed[\s\S]*projects\/alpha failed/,
+      );
 
       const badBase = runCli(dir, "--base", "refs/heads/does-not-exist");
       assert.notEqual(badBase.status, 0);
@@ -291,6 +305,47 @@ describe("fail-closed impacted verification tiers and --base", () => {
       const emptyDiff = runCli(dir, "--base", "HEAD");
       assert.notEqual(emptyDiff.status, 0);
       assert.match(emptyDiff.stderr, /projects\/beta failed/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("fails closed on projects root files, mixed tools+project edits, and workspace dependencies", () => {
+    const dir = setupTierRepo();
+    try {
+      // Unowned file directly under projects/ must fall back to full verification.
+      writeFileSync(join(dir, "projects", "shared.json"), "{}\n", "utf8");
+      const rootProjFile = runCli(dir);
+      assert.notEqual(rootProjFile.status, 0);
+      assert.match(rootProjFile.stderr, /tools tests failed/);
+      assert.match(rootProjFile.stderr, /projects\/alpha failed/);
+      assert.match(rootProjFile.stderr, /projects\/beta failed/);
+      rmSync(join(dir, "projects", "shared.json"));
+
+      // Mixed tools/ + project edit falls back to full verification.
+      writeFileSync(join(dir, "tools", "helper.ts"), "export const x = 1;\n", "utf8");
+      writeFileSync(join(dir, "projects", "alpha", "a.ts"), "export const a = 1;\n", "utf8");
+      const mixed = runCli(dir);
+      assert.notEqual(mixed.status, 0);
+      assert.match(mixed.stderr, /tools tests failed/);
+      assert.match(mixed.stderr, /projects\/alpha failed/);
+      assert.match(mixed.stderr, /projects\/beta failed/);
+      rmSync(join(dir, "tools", "helper.ts"));
+      rmSync(join(dir, "projects", "alpha", "a.ts"));
+
+      // Any workspace: dependency forces full verification even on docs-only edits.
+      writeFileSync(
+        join(dir, "projects", "alpha", "package.json"),
+        '{\n  "dependencies": { "@repo/beta": "workspace:*" }\n}\n',
+        "utf8",
+      );
+      assert.equal(gitText(["add", "."], { cwd: dir }).returncode, 0);
+      assert.equal(gitText(["commit", "-m", "chore: workspace dep"], { cwd: dir }).returncode, 0);
+      writeFileSync(join(dir, "README.md"), "# doc under workspace\n", "utf8");
+      const wsDoc = runCli(dir);
+      assert.notEqual(wsDoc.status, 0);
+      assert.match(wsDoc.stderr, /tools tests failed/);
+      assert.match(wsDoc.stderr, /projects\/beta failed/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

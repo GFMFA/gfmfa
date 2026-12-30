@@ -5,7 +5,9 @@ function parseVerifyBaseline(args: readonly string[]): Baseline {
   if (args.length === 0) return "local";
   if (args.length === 1 && args[0] === "--all") return "all";
   if (args.length === 1 && args[0] === "--structural") return "structural";
-  if (args.length === 2 && args[0] === "--base" && args[1]?.trim()) return [args[1]];
+  if (args.length === 2 && args[0] === "--base" && args[1]?.trim()) {
+    return { mergeBase: args[1] };
+  }
   throw new RepoError("usage: node tools/repo.ts verify [--all|--structural|--base <ref>]", 2);
 }
 
