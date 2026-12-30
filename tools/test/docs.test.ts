@@ -448,10 +448,7 @@ describe("documentation architecture and relative-link check", () => {
         "# AGENTS\n\nSee [README](README.md) and [ADRs](docs/adr/).\n",
       );
       writeFileSync(join(dir, "README.md"), "# Root\n\nSee [ADRs](docs/adr/).\n");
-      writeFileSync(
-        join(dir, "docs", "adr", "0001-choice.md"),
-        "# Choice\n\nSee [0002](0002-next.md).\n",
-      );
+      writeFileSync(join(dir, "docs", "adr", "0001-choice.md"), "# Choice\n");
       writeFileSync(join(dir, "docs", "adr", "0002-next.md"), "# Next\n");
       assert.doesNotThrow(() => checkDocs(dir));
 
@@ -459,6 +456,23 @@ describe("documentation architecture and relative-link check", () => {
       assert.throws(() => checkDocs(dir), /must not point back to AGENTS\.md/);
 
       writeFileSync(join(dir, "README.md"), "# Root\n\nSee [ADR](docs/adr/0001-choice.md).\n");
+      assert.throws(() => checkDocs(dir), /links an individual ADR/);
+      writeFileSync(
+        join(dir, "README.md"),
+        '# Root\n\n<a href="docs/adr/0001-choice.md">ADR</a>\n',
+      );
+      assert.throws(() => checkDocs(dir), /links an individual ADR/);
+
+      writeFileSync(join(dir, "README.md"), "# Root\n\nSee [ADRs](docs/adr/).\n");
+      writeFileSync(
+        join(dir, "docs", "adr", "0001-choice.md"),
+        "# Choice\n\nSee [0002](0002-next.md).\n",
+      );
+      assert.throws(() => checkDocs(dir), /links an individual ADR/);
+      writeFileSync(
+        join(dir, "docs", "adr", "0001-choice.md"),
+        '# Choice\n\n<a href="0002-next.md">Next</a>\n',
+      );
       assert.throws(() => checkDocs(dir), /links an individual ADR/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
