@@ -53,7 +53,7 @@ Run these commands from `projects/hq` after verifying the target account and bin
 
 Store non-public deployment handles in the `hq` GitHub Environment as secrets so public repository logs never expose them: `CLOUDFLARE_API_TOKEN` (scoped to HQ Workers, D1, R2 read, Email Sending read, and the target zone's routes and DNS), `HQ_D1_ID`, `HQ_R2_BUCKET`, `ORIGIN`, `MEDIA_ORIGIN`, `MAX_BYTES`, and `ORG_SHORT_NAME`. Keep `CLOUDFLARE_ACCOUNT_ID` at the repository level for shared Cloudflare projects. Never store `KEY`, `OWNER`, `FROM`, `DRIVE_ROOT`, or Google OAuth secrets in GitHub.
 
-During an incident or storage replacement, set the `hq` Environment variable `HQ_MAINTENANCE` to `closed` or dispatch [the HQ workflow](../../../.github/workflows/hq.yml) with `maintenance=closed` so a merge to `main` cannot reopen traffic prematurely. Follow [the operator guide](operations.md) before returning to `open`.
+During an incident or storage replacement, set the `hq` Environment variable `HQ_MAINTENANCE` to `closed` and dispatch [the HQ workflow](../../../.github/workflows/hq.yml). Keeping `HQ_MAINTENANCE=closed` in the Environment ensures subsequent merges to `main` stay closed until you complete [the operator guide](operations.md) and return the variable to `open`.
 
 ## Secret rotation and manual deploy
 

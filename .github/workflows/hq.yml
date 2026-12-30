@@ -2,14 +2,6 @@ name: HQ
 
 on:
   workflow_dispatch:
-    inputs:
-      maintenance:
-        description: Maintenance mode for this deployment
-        type: choice
-        options:
-          - open
-          - closed
-        default: open
   push:
     branches: [main]
     paths: &hq-paths
@@ -72,7 +64,7 @@ jobs:
         working-directory: projects/hq
     env:
       CF_SEND_TELEMETRY: "false"
-      HQ_MAINTENANCE: ${{ inputs.maintenance || vars.HQ_MAINTENANCE || 'open' }}
+      HQ_MAINTENANCE: ${{ vars.HQ_MAINTENANCE || 'open' }}
     steps:
       - run: test "$GITHUB_REF" = "refs/heads/main"
         working-directory: .
@@ -90,6 +82,7 @@ jobs:
           test -n "$HQ_R2_BUCKET"
           test -n "$ORIGIN"
           test -n "$MEDIA_ORIGIN"
+          test "$HQ_MAINTENANCE" = "open" -o "$HQ_MAINTENANCE" = "closed"
           pnpm exec cf build
           node <<'NODE'
           const { readFileSync } = require("node:fs");
@@ -98,12 +91,15 @@ jobs:
               readFileSync("./.cloudflare/output/v1/workers/default/worker.config.json", "utf8"),
             );
             const env = cfg.env ?? {};
+            const maxBytes = Number(env.MAX_BYTES?.value);
             if (
               env.DB?.type === "d1" &&
               env.DB?.id === process.env.HQ_D1_ID &&
               env.VAULT?.type === "r2" &&
               env.VAULT?.name === process.env.HQ_R2_BUCKET &&
-              env.MAINTENANCE?.value === process.env.HQ_MAINTENANCE
+              env.MAINTENANCE?.value === process.env.HQ_MAINTENANCE &&
+              Number.isSafeInteger(maxBytes) &&
+              maxBytes > 0
             ) {
               process.exit(0);
             }
@@ -118,7 +114,7 @@ jobs:
           HQ_R2_BUCKET: ${{ secrets.HQ_R2_BUCKET }}
           ORIGIN: ${{ secrets.ORIGIN }}
           MEDIA_ORIGIN: ${{ secrets.MEDIA_ORIGIN }}
-          MAX_BYTES: ${{ secrets.MAX_BYTES }}
+          MAX_BYTES: ${{ secrets.MAX_BYTES || '1073741824' }}
           ORG_SHORT_NAME: ${{ secrets.ORG_SHORT_NAME }}
       - name: Apply D1 migrations and deploy Worker
         run: |
