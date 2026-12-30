@@ -21,5 +21,5 @@ Run `pnpm run verify` at the repository root before delivery.
 
 - Read the [glossary](GLOSSARY.md) for HQ terms and [architectural decisions](docs/adr/) for the rules on access, authorship, storage and recovery.
 - Start at the [Worker](src/index.ts) for origin handling and scheduled work. The [request contracts](src/http.ts) map browser actions to business operations. The [database](src/database.ts) guards each commit against changes in authority or recovery state.
-- Check the [Worker configuration](cloudflare.config.ts) and [migrations](migrations/) before following the [release guide](docs/release.md) for an authorized installation or binding change.
+- Check the [Worker configuration](cloudflare.config.ts), [migrations](migrations/), and [HQ workflow](../../.github/workflows/hq.yml) before following the [release guide](docs/release.md) for provisioning, CI deployment, or secret rotation.
 - Follow the [operator guide](docs/operations.md) for delivery failures, emergency suspension, Member recovery, audit, backup or restore.
