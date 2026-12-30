@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { copy, copyPlan } from "../src/copy.ts";
-import worker from "../src/index.ts";
+import worker, { runScheduled } from "../src/index.ts";
 import { eraseItem, trashItem } from "../src/trash.ts";
 import { google, png, sendUpload, stored } from "./provider.ts";
 import { bootstrap, org, site } from "./site.ts";
 
-// ADR 0013, ADR 0015. Quarantine lasts 24 hours. Observe only the external Drive.
-// https://developers.google.com/workspace/drive/api/reference/rest/v3/files/delete
-test("collection keeps copies and Trash, then waits through quarantine before deletion", async (t) => {
+// #160 Acceptance Criterion #8: 3 bounded states (uploading, live, deleting),
+// Drive 404 health check, and 0 Drive API calls across 5 daily sweeps after confirmed deletion.
+test("binary GC protects copies and Trash, deletes row on confirmed removal, and emits zero calls over 5 daily sweeps", async (t) => {
   const { env, messages } = await site();
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 1, 12) });
   const token = await bootstrap(env, messages);
@@ -28,24 +28,85 @@ test("collection keeps copies and Trash, then waits through quarantine before de
     await worker.scheduled({ scheduledTime: Date.now() }, env);
   };
   await eraseItem(env, token, { id: file.file, version: 1, confirm: true, fromTrash: false });
-  await sweep(15);
-  await sweep(24 * 60);
-  assert.equal(remote.objects.size, 1);
+  await sweep(5);
+  assert.equal(remote.objects.size, 1, "Copy still references physical object");
+
   const receipt = await trashItem(env, token, { id: other.id, version: 1 });
-  await sweep(15);
-  await sweep(24 * 60);
-  assert.equal(remote.objects.size, 1);
+  await sweep(5);
+  assert.equal(remote.objects.size, 1, "Trashed item still references physical object");
+
   await eraseItem(env, token, { id: other.id, confirm: true, ...receipt, fromTrash: true });
-  await sweep(15);
-  await sweep(24 * 60 - 15);
-  assert.equal(remote.objects.size, 1);
-  await sweep(15);
-  assert.equal(remote.objects.size, 0);
+  await sweep(5);
+  assert.equal(remote.objects.size, 0, "Unreferenced physical object deleted on Drive");
+
+  const remainingRows = await env.DB.prepare("SELECT count(*) AS n FROM physical_objects").first<{
+    n: number;
+  }>();
+  assert.equal(remainingRows?.n, 0, "Retired physical_objects row must be deleted");
+
+  // Count Google Drive API calls over 5 consecutive daily sweeps: must be strictly 0.
+  let driveCalls = 0;
+  const wrappedFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.includes("googleapis.com")) driveCalls++;
+    return wrappedFetch(input, init);
+  });
+  for (let day = 1; day <= 5; day++) {
+    await sweep(24 * 60);
+  }
+  assert.equal(driveCalls, 0, "Five consecutive daily sweeps must emit zero Drive API calls");
 });
 
-// #107. A stalled cleanup must yield to a new claim. A late provider object can still be collected.
-// https://developers.google.com/workspace/drive/api/guides/handle-errors#429_errors
-test("a superseded sweep skips its old claim and later reconciles retired uploads", async (t) => {
+// Drive 404 must verify OAuth + root-folder health before confirming deletion and removing the row.
+test("Drive 404 checks OAuth and root-folder health before deleting the physical object row", async (t) => {
+  const { env, messages } = await site();
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 1, 1, 12) });
+  const token = await bootstrap(env, messages);
+  const remote = google(t);
+  const file = await stored(env, token, "孤本.png", png);
+  const physicalId = [...remote.objects.keys()][0];
+  await eraseItem(env, token, { id: file.file, version: 1, confirm: true, fromTrash: false });
+  // Simulate Drive already missing the file (404 on DELETE)
+  remote.objects.delete(physicalId);
+
+  let failRootCheck = true;
+  let healthChecks = 0;
+  const baseFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.includes(`files/${env.DRIVE_ROOT}`)) {
+      healthChecks++;
+      if (failRootCheck) return new Response(null, { status: 403 });
+    }
+    return baseFetch(input, init);
+  });
+
+  // Unhealthy root check -> keep row in 'deleting' state and retry later
+  t.mock.timers.tick(5 * 60000);
+  await worker.scheduled({ scheduledTime: Date.now() }, env);
+  assert.equal(healthChecks, 1);
+  const stillDeleting = await env.DB.prepare(
+    "SELECT state, failures FROM physical_objects WHERE id = ?",
+  )
+    .bind(physicalId)
+    .first<{ state: string; failures: number }>();
+  assert.equal(stillDeleting?.state, "deleting");
+  assert.equal(stillDeleting?.failures, 1);
+
+  // Healthy root check on retry -> confirm deletion and delete row
+  failRootCheck = false;
+  t.mock.timers.tick(60 * 60000);
+  await worker.scheduled({ scheduledTime: Date.now() }, env);
+  assert.equal(healthChecks, 2);
+  const afterConfirm = await env.DB.prepare("SELECT id FROM physical_objects WHERE id = ?")
+    .bind(physicalId)
+    .first();
+  assert.equal(afterConfirm, null);
+});
+
+// Stalled cleanup yields to a newer claim and throttled deletes back off cleanly.
+test("a superseded sweep skips its old claim and throttled deletes retry cleanly", async (t) => {
   const { env, messages } = await site();
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 4, 1, 8) });
   const token = await bootstrap(env, messages);
@@ -55,12 +116,10 @@ test("a superseded sweep skips its old claim and later reconciles retired upload
     const file = await stored(env, token, name, png);
     await eraseItem(env, token, { id: file.file, version: 1, confirm: true, fromTrash: false });
   }
-  const originals = new Map(cloud.objects);
   const sweep = (minutes: number) => {
     t.mock.timers.tick(minutes * 60000);
     return worker.scheduled({ scheduledTime: Date.now() }, env);
   };
-  await sweep(15);
   const arrived = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   options.hold = async () => {
@@ -68,49 +127,27 @@ test("a superseded sweep skips its old claim and later reconciles retired upload
     arrived.resolve();
     await release.promise;
   };
-  const delayed = sweep(24 * 60);
+  const delayed = sweep(5);
   await arrived.promise;
   await sweep(15);
   assert.equal(cloud.objects.size, 0);
-  for (const [id, bytes] of originals) cloud.objects.set(id, bytes);
   release.resolve();
   await delayed;
-  assert.equal(cloud.objects.size, 2);
+
+  // Throttled upload delete backs off and then succeeds
+  const third = await stored(env, token, "重试.png", png);
+  await eraseItem(env, token, { id: third.file, version: 1, confirm: true, fromTrash: false });
   options.throttle = true;
-  await sweep(24 * 60);
+  await sweep(5);
+  assert.equal(cloud.objects.size, 1);
   options.throttle = false;
   await sweep(15);
-  assert.equal(cloud.objects.size, 2);
-  await sweep(15);
+  assert.equal(cloud.objects.size, 1);
+  await sweep(30);
   assert.equal(cloud.objects.size, 0);
 });
 
-// #107. A system-held export pins the old avatar through rotation, then quarantine starts.
-test("a pinned avatar survives until the last referencing snapshot rotates", async (t) => {
-  const { env, messages } = await site();
-  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 1, 1) });
-  const token = await bootstrap(env, messages);
-  const remote = google(t);
-  const avatar = () => sendUpload(env, token, "头像.png", png, { kind: "avatar" });
-  const tick = async (minutes: number) => {
-    t.mock.timers.tick(minutes * 60000);
-    await worker.scheduled({ scheduledTime: Date.now() }, env);
-  };
-  await avatar();
-  await tick(0);
-  await avatar();
-  await tick(15);
-  for (let i = 1; i <= 7; i++) {
-    await tick(i === 1 ? 1425 : 1440);
-    assert.equal(remote.objects.size, 2);
-  }
-  await tick(15);
-  await tick(1440);
-  assert.equal(remote.objects.size, 1);
-});
-
-// #107. Unpublished drafts hold their uploads for seven days, followed by quarantine.
-// https://developers.google.com/workspace/drive/api/reference/rest/v3/files/delete
+// Unpublished drafts hold their uploads for seven days, then GC collects them.
 test("a draft upload eventually releases its bytes without touching a published File", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 2, 1, 12) });
   const { env, admin: orgAdmin } = await org();
@@ -126,7 +163,38 @@ test("a draft upload eventually releases its bytes without touching a published 
   await tick(6);
   assert.equal(remote.objects.size, 2);
   await tick(1);
-  assert.equal(remote.objects.size, 2);
-  await tick(1);
   assert.deepEqual([...remote.objects.keys()], published);
+});
+
+// #160 Acceptance Criterion #8: error thrown in any one of the 4 scheduled Cron tasks
+// never prevents the other 3 tasks from running.
+test("an error in any single scheduled Cron task does not block the other three tasks", async () => {
+  const { env } = await org();
+  const taskNames = ["emails", "trash", "gc", "backup"] as const;
+  for (const failing of taskNames) {
+    const ran: string[] = [];
+    await runScheduled(Date.now(), env, {
+      emails: async () => {
+        if (failing === "emails") throw new Error("emails boom");
+        ran.push("emails");
+      },
+      trash: async () => {
+        if (failing === "trash") throw new Error("trash boom");
+        ran.push("trash");
+      },
+      gc: async () => {
+        if (failing === "gc") throw new Error("gc boom");
+        ran.push("gc");
+      },
+      backup: async () => {
+        if (failing === "backup") throw new Error("backup boom");
+        ran.push("backup");
+      },
+    });
+    assert.deepEqual(
+      ran,
+      taskNames.filter((name) => name !== failing),
+      `Failure in "${failing}" must not prevent the other three tasks from running`,
+    );
+  }
 });

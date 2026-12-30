@@ -109,3 +109,43 @@ test("only a permitted upload receives a suggested name alongside the conflict m
     suggestedName: "南岸“首班”\u2028记录（2）.txt",
   });
 });
+
+// #160 Acceptance Criterion #2: missing or incompatible D1 schema fails closed with HTTP 503.
+test("the Worker returns HTTP 503 when D1 schema or installation metadata is missing or incompatible", async () => {
+  const { env } = await site();
+  // Incompatible schema_version
+  await env.DB.prepare("UPDATE installation SET schema_version = 1 WHERE id = 1").run();
+  for (const request of [
+    new Request(`${env.ORIGIN}/`),
+    new Request(`${env.ORIGIN}/join/${crypto.randomUUID()}`),
+    new Request(`${env.ORIGIN}/api/requestCode`, {
+      method: "POST",
+      headers: { origin: env.ORIGIN, "content-type": "application/json" },
+      body: JSON.stringify({ email: env.OWNER }),
+    }),
+    new Request(`${env.MEDIA_ORIGIN}/m/${crypto.randomUUID()}`),
+  ]) {
+    const res = await worker.fetch(request, env);
+    assert.equal(res.status, 503, `Expected 503 for ${request.url} on incompatible schema`);
+  }
+
+  // Missing installation table (simulates unmigrated or empty database)
+  await env.DB.prepare("DROP TABLE installation").run();
+  for (const request of [
+    new Request(`${env.ORIGIN}/`),
+    new Request(`${env.ORIGIN}/join/${crypto.randomUUID()}`),
+    new Request(`${env.ORIGIN}/api/requestCode`, {
+      method: "POST",
+      headers: { origin: env.ORIGIN, "content-type": "application/json" },
+      body: JSON.stringify({ email: env.OWNER }),
+    }),
+    new Request(`${env.MEDIA_ORIGIN}/m/${crypto.randomUUID()}`),
+  ]) {
+    const res = await worker.fetch(request, env);
+    assert.equal(
+      res.status,
+      503,
+      `Expected 503 for ${request.url} when installation table is missing`,
+    );
+  }
+});

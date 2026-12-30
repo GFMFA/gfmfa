@@ -109,48 +109,26 @@ test("real browser exchanges a separate cookie for grid thumbnails, full images 
   );
 });
 
-// https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/iframe#sandbox
-// #96. Generate an actual document with visible content, independent of HQ.
-test("an isolated PDF preview retains an explicit original download", async (t) => {
+// #160: PDFs serve as isolated downloads without inline iframe preview or allow-scripts CSP.
+test("PDF files download as isolated attachments without inline iframe preview", async (t) => {
   const { page, env, me: orgAdmin } = await open(t);
-  await page.setContent(
-    `<h1>布展 · 北门 10:30</h1><p>一楼集合</p><div style="width:120px;height:120px;background:#f0f"></div>`,
-  );
-  const file = await page.pdf({ format: "A5", printBackground: true });
+  const file = new TextEncoder().encode("%PDF-1.7\n%HQ test\n%%EOF");
   google(t);
   await stored(env, orgAdmin, "说明书.pdf", file);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   await page.getByRole("button", { name: "预览说明书.pdf" }).click();
-  const frame = page.locator("iframe[title='说明书.pdf']");
-  await frame.waitFor();
-  const permissions = await frame.getAttribute("sandbox");
-  assert.notEqual(permissions, null);
-  assert.doesNotMatch(permissions ?? "", /allow-same-origin|allow-top-navigation/);
-  const download = page.getByRole("link", { name: "下载原件" });
-  await download.waitFor();
-  assert.ok(await frame.evaluate((el) => (el as HTMLIFrameElement).contentWindow !== null));
-  await page.waitForLoadState("networkidle");
-  const pixels = await frame.screenshot();
-  // Verify the visible magenta square in the fixture, independently of the rendering library.
-  const magenta = await page.evaluate(
-    async (bytes) => {
-      const img = await createImageBitmap(
-        new Blob([Uint8Array.from(bytes)], { type: "image/png" }),
-      );
-      const canvas = new OffscreenCanvas(img.width, img.height);
-      const paint = canvas.getContext("2d");
-      if (!paint) return 0;
-      paint.drawImage(img, 0, 0);
-      const colors = paint.getImageData(0, 0, img.width, img.height).data;
-      let count = 0;
-      for (let i = 0; i < colors.length; i += 4)
-        if (colors[i] > 210 && colors[i + 1] < 40 && colors[i + 2] > 210) count++;
-      return count;
-    },
-    [...pixels],
-  );
-  await capture(page, "pdf-isolation");
-  assert.ok(magenta > 100, "the preview must show the printed square");
+  const dialog = page.getByRole("dialog", { name: "说明书.pdf" });
+  await dialog.getByText("此格式暂不支持预览，请下载原件查看。").waitFor();
+  assert.equal(await dialog.locator("iframe").count(), 0);
+  const download = dialog.getByRole("link", { name: "下载原件" });
+  const href = await download.getAttribute("href");
+  assert.ok(href);
+  const response = await page.request.get(href);
+  assert.equal(response.status(), 200);
+  assert.equal(response.headers()["content-type"], "application/octet-stream");
+  assert.match(response.headers()["content-disposition"] ?? "", /^attachment/);
+  assert.equal(response.headers()["content-security-policy"], "sandbox; default-src 'none'");
+  assert.deepEqual(new Uint8Array(await response.body()), file);
 });
 
 // #104 copy modal. #107 names the exact warning and excludes archived destinations.

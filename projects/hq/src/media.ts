@@ -1,15 +1,22 @@
 import type { Env } from "../cloudflare.config.ts";
-import { checkGate, Refusal, requireThat, transact } from "./database.ts";
+import { checkGate, isSchemaError, Refusal, requireThat, transact } from "./database.ts";
 import { bounded, request as driveRequest, thumbnail } from "./google.ts";
 import { mediaType } from "./media-type.ts";
-import type { DriveItem, Entry, Handle, Member, Post, Space } from "./records.ts";
-import { actor, canRead, memberTx } from "./scope.ts";
+import type { Handle } from "./records.ts";
+import { actor, memberTx } from "./scope.ts";
 import { opaque } from "./secrets.ts";
 
 export async function mediaCode(env: Env, session: string) {
   return memberTx(env, session, async (tx) => {
     const code = opaque();
-    tx.put("grant", { id: code, session, expires: tx.now + 60000 });
+    tx.writes.push(
+      tx.sql(
+        "INSERT INTO media_grants(id, session_id, expires_at) VALUES (?, ?, ?)",
+        code,
+        session,
+        tx.now + 60000,
+      ),
+    );
     return { code, origin: env.MEDIA_ORIGIN };
   });
 }
@@ -23,12 +30,22 @@ async function exchange(env: Env, request: Request, headers: Headers) {
   const code = new TextDecoder().decode(await bounded(request, 64));
   requireThat(code.length === 36);
   const value = await transact(env, async (tx) => {
-    const grant = await tx.get("grant", code);
-    requireThat(grant && grant.expires > tx.now);
-    await actor(tx, grant.session);
-    tx.forget("grant", code);
+    const grant = await tx
+      .sql("SELECT id, session_id, expires_at FROM media_grants WHERE id = ?", code)
+      .first<{ id: string; session_id: string; expires_at: number }>();
+    requireThat(grant && grant.expires_at > tx.now);
+    tx.guard("SELECT 1 FROM media_grants WHERE id = ? AND expires_at > ?", code, tx.now);
+    await actor(tx, grant.session_id);
     const id = opaque();
-    tx.put("media", { id, session: grant.session, expires: tx.now + 86400000 });
+    tx.writes.push(
+      tx.sql("DELETE FROM media_grants WHERE id = ?", code),
+      tx.sql(
+        "INSERT INTO media_sessions(id, session_id, expires_at) VALUES (?, ?, ?)",
+        id,
+        grant.session_id,
+        tx.now + 86400000,
+      ),
+    );
     return id;
   });
   headers.set(
@@ -51,87 +68,107 @@ export async function media(env: Env, request: Request) {
   try {
     const url = new URL(request.url);
     if (url.pathname === "/exchange") return await exchange(env, request, headers);
-    if (request.method === "GET" && url.pathname === "/pdf.html") {
-      const gate = await env.DB.prepare("SELECT epoch,closed,0 AS seq FROM gate WHERE id=1").first<{
-        epoch: number;
-        closed: number;
-        seq: number;
-      }>();
-      checkGate(gate ?? undefined, false);
-      const file = await env.ASSETS.fetch(env.ORIGIN + url.pathname);
-      headers.set("Content-Type", file.headers.get("Content-Type") ?? "application/octet-stream");
-      headers.set(
-        "Content-Security-Policy",
-        `sandbox allow-scripts; default-src 'none'; script-src ${env.MEDIA_ORIGIN}/assets/; style-src 'unsafe-inline'; font-src blob: data:; frame-ancestors ${env.ORIGIN}`,
-      );
-      return new Response(file.body, { status: file.status, headers });
-    }
     const match = /^\/m\/([a-f0-9-]+)$/.exec(url.pathname);
     requireThat(match && (request.method === "GET" || request.method === "HEAD"));
     return await download(env, request, headers, match[1]);
   } catch (error) {
+    if (isSchemaError(error)) return new Response(null, { status: 503, headers });
     if (!(error instanceof Refusal)) console.error("Unexpected failure serving HQ media.");
     return new Response(null, { status: error instanceof Refusal ? error.status : 503, headers });
   }
 }
 
-const PERMIT_SQL = `SELECT
-  g.closed, g.epoch, 0 AS seq,
-  m.data AS member,
-  h.data AS handle,
-  sp.data AS space,
-  om.data AS ownerMember,
-  oe.data AS ownerEntry,
-  op.data AS ownerPost,
-  oi.data AS ownerItem
-FROM gate g
-LEFT JOIN current md ON md.kind='media' AND md.id=?1 AND md.expires>?2
-LEFT JOIN current s ON s.kind='session' AND s.id=json_extract(md.data,'$.session') AND s.expires>?2
-LEFT JOIN current m ON m.kind='member' AND m.id=s.member_ref AND m.active=1
-LEFT JOIN current h ON h.kind='handle' AND h.id=?3
-LEFT JOIN current sp ON sp.kind='space' AND sp.id=h.space
-LEFT JOIN current om ON h.sub_kind='avatar' AND om.kind='member' AND om.id=h.owner
-LEFT JOIN current oe ON h.sub_kind='attachment' AND oe.kind='entry' AND oe.id=h.owner
-LEFT JOIN current op ON oe.id IS NOT NULL AND op.kind='post' AND op.id=oe.post
-LEFT JOIN current oi ON h.sub_kind='file' AND oi.kind='item' AND oi.id=h.owner
-WHERE g.id=1`;
+export const PERMIT_SQL = `SELECT
+  inst.schema_version, inst.installation, inst.closed, inst.epoch, inst.incident,
+  m.id AS member_id, m.active AS member_active,
+  h.id AS handle_id, h.physical_id, h.bytes, h.name AS handle_name, h.mime,
+  h.kind AS handle_kind, h.owner_id, h.space_id, h.post_id,
+  sp.id AS space_exists, sp.is_private,
+  sm.member_id AS space_member,
+  om.active AS owner_member_active, om.avatar_handle_id AS owner_member_avatar,
+  oe.id AS owner_entry_id, oe.trashed AS owner_entry_trashed, op.trashed AS owner_post_trashed,
+  oi.handle_id AS owner_item_handle, oi.name AS owner_item_name, oi.removed_root_id AS owner_item_removed
+FROM installation inst
+LEFT JOIN media_sessions md ON md.id = ?1 AND md.expires_at > ?2
+LEFT JOIN sessions s ON s.id = md.session_id AND s.expires_at > ?2
+LEFT JOIN members m ON m.id = s.member_id AND m.active = 1
+LEFT JOIN handles h ON h.id = ?3
+LEFT JOIN spaces sp ON sp.id = h.space_id
+LEFT JOIN space_members sm ON sm.space_id = sp.id AND sm.member_id = m.id
+LEFT JOIN members om ON h.kind = 'avatar' AND om.id = h.owner_id
+LEFT JOIN entries oe ON h.kind = 'attachment' AND oe.id = h.owner_id
+LEFT JOIN posts op ON oe.id IS NOT NULL AND op.id = oe.post_id
+LEFT JOIN drive_items oi ON h.kind = 'file' AND oi.id = h.owner_id
+WHERE inst.id = 1`;
 
-// Single-RTT atomic authorization check covering gate, media session, active Member,
-// Space access, and live handle ownership without serial round-trips.
 async function permit(env: Env, cookie: string, id: string): Promise<Handle> {
-  const row = await env.DB.prepare(PERMIT_SQL).bind(cookie, Date.now(), id).first<{
+  let row: {
+    schema_version: number;
+    installation: string;
     closed: number;
     epoch: number;
-    seq: number;
-    member: string | null;
-    handle: string | null;
-    space: string | null;
-    ownerMember: string | null;
-    ownerEntry: string | null;
-    ownerPost: string | null;
-    ownerItem: string | null;
-  }>();
+    incident: string | null;
+    member_id: string | null;
+    member_active: number | null;
+    handle_id: string | null;
+    physical_id: string | null;
+    bytes: number | null;
+    handle_name: string | null;
+    mime: string | null;
+    handle_kind: Handle["kind"] | null;
+    owner_id: string | null;
+    space_id: string | null;
+    post_id: string | null;
+    space_exists: string | null;
+    is_private: number | null;
+    space_member: string | null;
+    owner_member_active: number | null;
+    owner_member_avatar: string | null;
+    owner_entry_id: string | null;
+    owner_entry_trashed: number | null;
+    owner_post_trashed: number | null;
+    owner_item_handle: string | null;
+    owner_item_name: string | null;
+    owner_item_removed: string | null;
+  } | null;
+  try {
+    row = await env.DB.prepare(PERMIT_SQL).bind(cookie, Date.now(), id).first();
+  } catch {
+    throw new Refusal("服务暂停，请稍后再试。", 503);
+  }
   checkGate(row ?? undefined, false);
-  const me: Member | null = row?.member ? JSON.parse(row.member) : null;
-  requireThat(me?.active, "请重新登录。", 401);
-  const handle: Handle | null = row?.handle ? JSON.parse(row.handle) : null;
-  const space: Space | null = row?.space ? JSON.parse(row.space) : null;
-  requireThat(handle && space && canRead(space, me));
+  requireThat(row?.member_id && row.member_active === 1, "请重新登录。", 401);
+  requireThat(
+    row.handle_id &&
+      row.physical_id &&
+      row.handle_kind &&
+      row.owner_id &&
+      row.space_id &&
+      row.space_exists &&
+      (row.is_private === 0 || row.space_member !== null),
+  );
+  const handle: Handle = {
+    id: row.handle_id,
+    physical: row.physical_id,
+    bytes: row.bytes ?? 0,
+    name: row.handle_name ?? "",
+    mime: row.mime ?? "application/octet-stream",
+    kind: row.handle_kind,
+    owner: row.owner_id,
+    space: row.space_id,
+    post: row.post_id ?? undefined,
+  };
   if (handle.kind === "avatar") {
-    const profile: Member | null = row?.ownerMember ? JSON.parse(row.ownerMember) : null;
-    requireThat(profile?.active && profile.avatar === id);
+    requireThat(row.owner_member_active === 1 && row.owner_member_avatar === id);
     return handle;
   }
   if (handle.kind === "attachment") {
-    const entry: Entry | null = row?.ownerEntry ? JSON.parse(row.ownerEntry) : null;
-    const post: Post | null = row?.ownerPost ? JSON.parse(row.ownerPost) : null;
-    requireThat(entry && !entry.trashed && post && !post.trashed);
+    requireThat(row.owner_entry_id && !row.owner_entry_trashed && !row.owner_post_trashed);
     return handle;
   }
   requireThat(handle.kind === "file");
-  const item: DriveItem | null = row?.ownerItem ? JSON.parse(row.ownerItem) : null;
-  requireThat(item?.handle === id && !item.removed);
-  return { ...handle, name: item.name };
+  requireThat(row.owner_item_handle === id && !row.owner_item_removed && row.owner_item_name);
+  return { ...handle, name: row.owner_item_name };
 }
 
 async function smallPreview(
@@ -169,6 +206,7 @@ async function download(env: Env, request: Request, headers: Headers, id: string
   });
   const latest = await permit(env, cookie, id);
   requireThat(latest.physical === asset.physical);
+  if (result.status === 404) throw new Refusal("此内容不可用", 404);
   if (result.status === 416) headers.set("Content-Range", `bytes */${asset.bytes}`);
   requireThat(
     result.status === 200 || result.status === 206,
@@ -181,8 +219,7 @@ async function download(env: Env, request: Request, headers: Headers, id: string
     if (value) headers.set(key, value);
   }
   const inline =
-    !new URL(request.url).searchParams.has("download") &&
-    (latest.mime.startsWith("image/") || latest.mime === "application/pdf");
+    !new URL(request.url).searchParams.has("download") && latest.mime.startsWith("image/");
   headers.set("Content-Type", inline ? latest.mime : "application/octet-stream");
   const safe = encodeURIComponent(latest.name).replace(
     /['()*]/g,

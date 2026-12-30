@@ -1,21 +1,18 @@
 import { z } from "zod";
 import type { Env } from "../cloudflare.config.ts";
 import { activity } from "./activity.ts";
-import { home, invitationState, sendDue } from "./admission.ts";
+import { home, type InvitationRow, invitationState, sendDue, toInvitation } from "./admission.ts";
 import { collect } from "./collection.ts";
-import { getRevision, parseRow, Refusal, readConsistent } from "./database.ts";
+import { getRevision, Refusal, readConsistent } from "./database.ts";
 import { directory } from "./directory.ts";
 import { drive } from "./drive.ts";
 import { endpoint } from "./http.ts";
 import { sendInvitations } from "./invitations.ts";
-import { reconcile } from "./ledger.ts";
 import { media } from "./media.ts";
-import { retire, snapshot } from "./operations/backup.ts";
-import { runOperation } from "./operations/commands.ts";
+import { backup } from "./operations/backup.ts";
 import { closed } from "./operations/control.ts";
 import { myPosts, posts, readPost } from "./posts.ts";
 import { mark } from "./recognition.ts";
-import type { Invitation } from "./records.ts";
 import { expireTrash } from "./trash.ts";
 
 function cookie(request: Request) {
@@ -58,7 +55,6 @@ function postInitialRequest(post: string, q: URLSearchParams) {
   };
 }
 
-// Match the client's initial useLoad key to eliminate the cold-load CSR waterfall.
 function initialRequest(url: URL) {
   const path = url.pathname;
   const q = url.searchParams;
@@ -101,7 +97,6 @@ async function runInitial(env: Env, token: string, url: URL) {
     const data = await INITIAL_LOADERS[plan.name](env, token, plan.input as never);
     return { name: plan.name, key: JSON.stringify(plan.input), data };
   } catch (error) {
-    // Propagate 401/503 fail-closed; signal 403/404 so home() re-verifies Space access.
     if (error instanceof Refusal && (error.status === 403 || error.status === 404))
       return { denied: true as const };
     throw error;
@@ -115,8 +110,16 @@ async function loadInvitation(
 ): Promise<{ invitation?: Start["invitation"]; early?: Response }> {
   try {
     const invitation: NonNullable<Start["invitation"]> = await readConsistent(env, async (r) => {
-      const [res] = await r.batch([r.getStmt("invitation", id)]);
-      const item = parseRow<Invitation>(res);
+      const [res] = await r.batch([
+        r.sql(
+          `SELECT id, audit_id, issuer_id, operation_id, email, uses, hours, note, revoked,
+           redeemed, created_at, expires_at, due_at, failures, version
+           FROM invitations WHERE id = ?`,
+          id,
+        ),
+      ]);
+      const raw = res.results[0] as InvitationRow | undefined;
+      const item = raw ? toInvitation(raw) : undefined;
       return { id, state: item ? invitationState(item, r.now) : ("unavailable" as const) };
     });
     return { invitation };
@@ -142,8 +145,6 @@ async function hydrateSession(request: Request, env: Env, start: Start, id?: str
         ? await home(env, token, { descriptions: url.pathname === "/spaces" })
         : loadedHome;
     start.home = refreshedHome;
-    // Fail closed on any revision skew: never embed older pre-revocation initial data
-    // alongside a newer home snapshot (or vice versa).
     if (initial && !denied && initialRev > 0 && initialRev === refreshedHome.revision) {
       start.initial = initial;
     }
@@ -227,7 +228,6 @@ async function page(request: Request, env: Env, id?: string) {
     "font-src 'self'",
     `img-src 'self' data: blob: ${mediaOrigin}`,
     `connect-src 'self' ${mediaOrigin}`,
-    `frame-src ${mediaOrigin}`,
   ].join("; ");
   return new Response(request.method === "HEAD" ? null : html, {
     headers: {
@@ -273,40 +273,57 @@ function unavailable(method: string) {
   });
 }
 
+export interface ScheduledTasks {
+  emails: (env: Env, time: number) => Promise<void>;
+  trash: (env: Env, time: number) => Promise<unknown>;
+  gc: (env: Env, time: number) => Promise<void>;
+  backup: (env: Env, time: number) => Promise<unknown>;
+}
+
+const defaultTasks: ScheduledTasks = {
+  async emails(env, time) {
+    await sendDue(env, time);
+    await sendInvitations(env, time);
+  },
+  trash: (env, time) => expireTrash(env, time),
+  gc: (env, time) => collect(env, time),
+  backup: (env, time) => backup(env, time, true),
+};
+
+export async function runScheduled(time: number, env: Env, tasks: ScheduledTasks = defaultTasks) {
+  if (await closed(env)) {
+    try {
+      await sendDue(env, time, true);
+    } catch {
+      console.warn("Offline recovery email retry deferred.");
+    }
+    return;
+  }
+  if (env.MAINTENANCE !== "open") return;
+  // Isolate each scheduled task in its own error boundary so one failure never blocks the others.
+  for (const [name, run] of [
+    ["email retries", () => tasks.emails(env, time)],
+    ["Trash expiry", () => tasks.trash(env, time)],
+    ["binary garbage collection", () => tasks.gc(env, time)],
+    ["daily R2 backup", () => tasks.backup(env, time)],
+  ] as const) {
+    try {
+      await run();
+    } catch {
+      console.warn(`Scheduled ${name} deferred until the next sweep.`);
+    }
+  }
+}
+
 export default {
   async scheduled(event: Pick<ScheduledController, "scheduledTime">, env: Env) {
-    if (await runOperation(env)) return;
-    if (await closed(env)) return sendDue(env, event.scheduledTime, true);
-    if (env.MAINTENANCE !== "open") return;
-    await sendDue(env, event.scheduledTime);
-    await sendInvitations(env, event.scheduledTime);
-    if (Math.floor(event.scheduledTime / 60000) % 15 === 0) {
-      try {
-        await reconcile(env);
-      } catch {
-        console.warn("Cannot reconcile the authorization ledger. Check storage and continuity.");
-      }
-      try {
-        await expireTrash(env, event.scheduledTime);
-      } catch (error) {
-        if (!(error instanceof Refusal && error.status === 503)) throw error;
-        console.warn("Trash expiry deferred until durable recording resumes");
-      }
-      await collect(env, event.scheduledTime);
-      try {
-        await snapshot(env, event.scheduledTime, true);
-        await retire(env);
-      } catch {
-        console.warn("Snapshot deferred. Check integrity and storage before the next sweep.");
-      }
-    }
+    await runScheduled(event.scheduledTime, env);
   },
   async fetch(request: Request, env: Env): Promise<Response> {
     if (env.MAINTENANCE !== "open") return unavailable(request.method);
     const { pathname: path, origin } = new URL(request.url);
     const isMedia = origin === env.MEDIA_ORIGIN;
     if (!isMedia && origin !== env.ORIGIN) return new Response(null, { status: 404 });
-    // Hashed static bundles contain no private data; serve without hitting D1.
     const asset = staticAsset(env, request, path, isMedia);
     if (asset) return asset;
     if (isMedia) return media(env, request);

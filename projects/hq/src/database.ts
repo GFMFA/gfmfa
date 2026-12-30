@@ -1,7 +1,8 @@
 import type { Env } from "../cloudflare.config.ts";
-import { type Effect, erasesContent, prepare, resolveIntent } from "./ledger.ts";
-import type { Member, Records } from "./records.ts";
+import type { DriveItem, Member } from "./records.ts";
 import { opaque } from "./secrets.ts";
+
+export const SCHEMA_VERSION = 2;
 
 export class Refusal extends Error {
   status: number;
@@ -21,9 +22,34 @@ export function requireThat(
   if (!condition) throw new Refusal(message, status);
 }
 
-export type Kind = keyof Records;
 export type Value = string | number | null;
 type DB = Env["DB"];
+
+// Keep logical watermarks strictly monotonic across same-millisecond writes.
+// committedMark advances only after a D1 batch commits, so concurrent reads that
+// executed before a revocation can never be stamped with the post-revocation mark.
+let nextMark = 0;
+let committedMark = 0;
+
+export function tickMark(_db?: DB): number {
+  const scaled = Date.now() * 1024;
+  nextMark = scaled < nextMark - 60_000 * 1024 ? scaled : Math.max(scaled, nextMark + 1);
+  return nextMark;
+}
+
+export function commitMark(mark: number): void {
+  if (mark < committedMark - 60_000 * 1024 || mark > committedMark) {
+    committedMark = mark;
+  }
+}
+
+export function peekMark(_db?: DB): number {
+  const scaled = Date.now() * 1024;
+  if (committedMark === 0 || scaled < committedMark - 60_000 * 1024) {
+    committedMark = scaled;
+  }
+  return committedMark;
+}
 
 const READ_REV = Symbol("readRev");
 
@@ -40,17 +66,115 @@ export function getRevision(value: unknown): number {
   return 0;
 }
 
-export interface GateRow {
-  epoch: number;
+export interface InstallationRow {
+  schema_version: number;
+  installation: string;
   closed: number;
-  seq: number;
+  epoch: number;
+  incident: string | null;
 }
 
-export const GATE_SQL =
-  "SELECT epoch,closed,(SELECT max(seq) FROM revisions) AS seq FROM gate WHERE id=1";
+export const INSTALLATION_SQL =
+  "SELECT schema_version, installation, closed, epoch, incident FROM installation WHERE id = 1";
 
-export const ACTOR_SQL =
-  "SELECT m.data FROM current s JOIN current m ON m.kind='member' AND m.id=s.member_ref WHERE s.kind='session' AND s.id=? AND s.expires>? AND m.active=1";
+export const ACTOR_SQL = `SELECT
+  m.id, m.email, m.real_name, m.display_name, m.bio, m.contacts,
+  m.avatar_handle_id, m.org_admin, m.active, m.activation_at,
+  m.profile_version, m.auth_version, m.name_keys
+FROM sessions s
+JOIN members m ON m.id = s.member_id
+WHERE s.id = ? AND s.expires_at > ? AND m.active = 1`;
+
+export interface MemberRow {
+  id: string;
+  email: string;
+  real_name: string;
+  display_name: string;
+  bio: string;
+  contacts: string;
+  avatar_handle_id: string | null;
+  org_admin: number;
+  active: number;
+  activation_at: number;
+  profile_version: number;
+  auth_version: number;
+  name_keys: string;
+}
+
+export function toMember(row: MemberRow): Member {
+  return {
+    id: row.id,
+    email: row.email,
+    realName: row.real_name,
+    displayName: row.display_name,
+    bio: row.bio,
+    contacts: row.contacts,
+    avatar: row.avatar_handle_id ?? undefined,
+    orgAdmin: Boolean(row.org_admin),
+    active: Boolean(row.active),
+    activation: row.activation_at,
+    profileVersion: row.profile_version,
+    authVersion: row.auth_version,
+    keys: JSON.parse(row.name_keys) as string[],
+  };
+}
+
+export interface DriveItemRow {
+  id: string;
+  space_id: string;
+  parent_id: string | null;
+  kind: "folder" | "file";
+  name: string;
+  handle_id: string | null;
+  bytes: number | null;
+  mime: string | null;
+  creator_id: string;
+  created_at: number;
+  removed_root_id: string | null;
+  version: number;
+}
+
+export function toDriveItem(row: DriveItemRow): DriveItem {
+  return {
+    id: row.id,
+    space: row.space_id,
+    parent: row.parent_id ?? undefined,
+    kind: row.kind,
+    name: row.name,
+    handle: row.handle_id ?? undefined,
+    bytes: row.bytes ?? undefined,
+    mime: row.mime ?? undefined,
+    creator: row.creator_id,
+    created: row.created_at,
+    removed: row.removed_root_id ?? undefined,
+    version: row.version,
+  };
+}
+
+export function checkGate(row: InstallationRow | undefined, offline = false): InstallationRow {
+  requireThat(
+    row && row.schema_version === SCHEMA_VERSION && Boolean(row.closed) === offline,
+    "服务暂停，请稍后再试。",
+    503,
+  );
+  return row;
+}
+
+export async function readInstallation(db: DB, offline = false): Promise<InstallationRow> {
+  let row: InstallationRow | null;
+  try {
+    row = await db.prepare(INSTALLATION_SQL).first<InstallationRow>();
+  } catch {
+    throw new Refusal("服务暂停，请稍后再试。", 503);
+  }
+  return checkGate(row ?? undefined, offline);
+}
+
+export function requireActor(result: D1Result): Member {
+  const row = result.results[0] as MemberRow | undefined;
+  requireThat(row && row.active === 1, "请重新登录。", 401);
+  return toMember(row);
+}
 
 export interface BatchReader {
   sql(text: string, ...args: Value[]): D1PreparedStatement;
@@ -76,25 +200,18 @@ export async function batchMap<K extends string>(
   >;
 }
 
-export function parseRow<T>(result: D1Result): T | undefined {
-  const raw = (result.results[0] as { data?: string } | undefined)?.data;
-  return raw ? (JSON.parse(raw) as T) : undefined;
+const GUARD_PREFIX =
+  "INSERT INTO installation(id, schema_version, closed, epoch) SELECT 2, 0, 0, 1 WHERE ";
+
+export function guardSql(db: DB, existsSql: string, ...args: Value[]) {
+  return db.prepare(`${GUARD_PREFIX}NOT EXISTS (${existsSql})`).bind(...args);
 }
 
-export function parseRows<T>(result: D1Result): T[] {
-  return (result.results as { data: string }[]).map((row) => JSON.parse(row.data) as T);
+export function guardNotSql(db: DB, existsSql: string, ...args: Value[]) {
+  return db.prepare(`${GUARD_PREFIX}EXISTS (${existsSql})`).bind(...args);
 }
 
-export function checkGate(row: GateRow | undefined, offline = false): GateRow {
-  requireThat(row && !!row.closed === offline, "服务暂停，请稍后再试。", 503);
-  return row;
-}
-
-export function requireActor(result: D1Result): Member {
-  const member = parseRow<Member>(result);
-  requireThat(member?.active, "请重新登录。", 401);
-  return member;
-}
+class StaleRead extends Error {}
 
 export class ReadSession implements BatchReader {
   db: DB;
@@ -108,6 +225,7 @@ export class ReadSession implements BatchReader {
   constructor(db: DB, now: number, offline: boolean) {
     this.db = db;
     this.now = now;
+    this.revision = peekMark(db);
     this.offline = offline;
   }
 
@@ -119,61 +237,53 @@ export class ReadSession implements BatchReader {
     return this.sql(ACTOR_SQL, token, this.now);
   }
 
-  getStmt(kind: Kind, id: string) {
-    return this.sql("SELECT data FROM current WHERE kind=? AND id=?", kind, id);
-  }
-
-  listStmt(kind: Kind, where = "1", ...params: Value[]) {
-    return this.sql(`SELECT data FROM current WHERE kind=? AND ${where}`, kind, ...params);
-  }
-
-  inStmt(kind: Kind, ids: Iterable<string>, extra = "", ...params: Value[]) {
-    const where = extra ? `${extra} AND ` : "";
-    return this.sql(
-      `SELECT data FROM current WHERE kind=? AND ${where}id IN (SELECT value FROM json_each(?))`,
-      kind,
-      ...params,
-      JSON.stringify([...new Set(ids)]),
-    );
-  }
-
   itemsIn(ids: Iterable<string>, spaces: string[]) {
-    return this.inStmt(
-      "item",
-      ids,
-      "removed IS NULL AND space IN (SELECT value FROM json_each(?))",
+    return this.sql(
+      `SELECT id, space_id, parent_id, kind, name, handle_id, bytes, mime, creator_id, created_at, removed_root_id, version
+       FROM drive_items
+       WHERE removed_root_id IS NULL
+         AND id IN (SELECT value FROM json_each(?))
+         AND space_id IN (SELECT value FROM json_each(?))`,
+      JSON.stringify([...new Set(ids)]),
       JSON.stringify(spaces),
     );
   }
 
-  // First wave prepends gate snapshot; subsequent final wave can pass verify=true
-  // to append the consistency check into the same D1 batch (saving a full RTT).
   async batch(stmts: D1PreparedStatement[], options: { verify?: boolean } = {}) {
     const first = this.waves === 0;
     const verify = !first && !!options.verify;
     const all: D1PreparedStatement[] = [];
-    if (first) all.push(this.db.prepare(GATE_SQL));
+    if (first) all.push(this.db.prepare(INSTALLATION_SQL));
     all.push(...stmts);
-    if (verify) all.push(this.db.prepare(GATE_SQL));
-    const res = await this.db.batch(all);
+    if (verify) all.push(this.db.prepare(INSTALLATION_SQL));
+    const markBefore = peekMark(this.db);
+    let res: D1Result[];
+    try {
+      res = await this.db.batch(all);
+    } catch (error) {
+      if (isSchemaError(error)) throw new Refusal("服务暂停，请稍后再试。", 503);
+      throw error;
+    }
+    const markAfter = peekMark(this.db);
+    if (markAfter !== markBefore || (this.waves > 0 && markAfter !== this.revision)) {
+      throw new StaleRead();
+    }
+    this.revision = markAfter;
     this.waves++;
     let start = 0;
     let end = res.length;
     if (first) {
-      const state = checkGate(res[0].results[0] as GateRow | undefined, this.offline);
+      const state = checkGate(res[0].results[0] as InstallationRow | undefined, this.offline);
       this.epoch = state.epoch;
-      this.revision = state.seq;
       start = 1;
     }
     if (verify) {
       const endState = checkGate(
-        res[res.length - 1].results[0] as GateRow | undefined,
+        res[res.length - 1].results[0] as InstallationRow | undefined,
         this.offline,
       );
       end = res.length - 1;
-      if (endState.epoch !== this.epoch || endState.seq !== this.revision) {
-        throw new StaleRead();
-      }
+      if (endState.epoch !== this.epoch) throw new StaleRead();
       this.verified = true;
     } else if (!first) {
       this.verified = false;
@@ -182,10 +292,6 @@ export class ReadSession implements BatchReader {
   }
 }
 
-class StaleRead extends Error {}
-
-// Multi-wave atomic read seam: 1 wave = 1 D1 RTT with zero post-check;
-// 2 waves = 2 D1 RTTs when the second wave passes { verify: true }.
 export async function readConsistent<T>(
   env: Env,
   run: (r: ReadSession) => Promise<T>,
@@ -196,11 +302,8 @@ export async function readConsistent<T>(
     try {
       const result = await run(session);
       if (session.waves > 1 && !session.verified) {
-        const end = checkGate(
-          (await env.DB.prepare(GATE_SQL).first<GateRow>()) ?? undefined,
-          offline,
-        );
-        if (end.epoch !== session.epoch || end.seq !== session.revision) continue;
+        const end = await readInstallation(env.DB, offline);
+        if (end.epoch !== session.epoch) continue;
       }
       return result;
     } catch (error) {
@@ -211,16 +314,18 @@ export async function readConsistent<T>(
   throw new Refusal("多人正在修改，请重试。", 409);
 }
 
-export class Change {
+export class Change implements BatchReader {
   db: DB;
-  revision: number;
   now: number;
+  mark: number;
+  preGuards: D1PreparedStatement[] = [];
   writes: D1PreparedStatement[] = [];
-  effects: Effect[] = [];
-  constructor(db: DB, revision: number, now: number) {
+  postGuards: D1PreparedStatement[] = [];
+
+  constructor(db: DB, now: number, mark: number) {
     this.db = db;
-    this.revision = revision;
     this.now = now;
+    this.mark = mark;
   }
 
   sql(text: string, ...args: Value[]) {
@@ -233,177 +338,84 @@ export class Change {
 
   itemsIn(ids: Iterable<string>, spaces: string[]) {
     return this.sql(
-      `SELECT data FROM current WHERE kind='item' AND removed IS NULL
-       AND id IN (SELECT value FROM json_each(?)) AND space IN (SELECT value FROM json_each(?))`,
+      `SELECT id, space_id, parent_id, kind, name, handle_id, bytes, mime, creator_id, created_at, removed_root_id, version
+       FROM drive_items
+       WHERE removed_root_id IS NULL
+         AND id IN (SELECT value FROM json_each(?))
+         AND space_id IN (SELECT value FROM json_each(?))`,
       JSON.stringify([...new Set(ids)]),
       JSON.stringify(spaces),
     );
   }
 
-  async list<K extends Kind>(kind: K, where = "1", ...params: Value[]): Promise<Records[K][]> {
-    const { results } = await this.sql(
-      `SELECT data FROM current WHERE kind=? AND ${where}`,
-      kind,
-      ...params,
-    ).all<{ data: string }>();
-    return results.map((row) => JSON.parse(row.data));
+  guard(existsSql: string, ...args: Value[]) {
+    this.preGuards.push(guardSql(this.db, existsSql, ...args));
   }
 
-  async get<K extends Kind>(kind: K, id: string): Promise<Records[K] | undefined> {
-    const row = await this.sql("SELECT data FROM current WHERE kind=? AND id=?", kind, id).first<{
-      data: string;
-    }>();
-    return row ? JSON.parse(row.data) : undefined;
+  guardNot(existsSql: string, ...args: Value[]) {
+    this.preGuards.push(guardNotSql(this.db, existsSql, ...args));
   }
 
-  async getMany<K extends Kind>(kind: K, ids: string[]): Promise<Records[K][]> {
-    if (!ids.length) return [];
-    const unique = [...new Set(ids)];
-    return this.list(kind, "id IN (SELECT value FROM json_each(?))", JSON.stringify(unique));
-  }
-
-  put<K extends Kind>(kind: K, row: Records[K]) {
-    const next = this.revision + 1;
-    this.writes.push(
-      this.sql(
-        "UPDATE records SET until=? WHERE kind=? AND id=? AND until IS NULL",
-        next,
-        kind,
-        row.id,
-      ),
-      this.sql(
-        "INSERT INTO records(kind,id,since,data) VALUES(?,?,?,?)",
-        kind,
-        row.id,
-        next,
-        JSON.stringify(row),
-      ),
-    );
+  postGuard(existsSql: string, ...args: Value[]) {
+    this.postGuards.push(guardSql(this.db, existsSql, ...args));
   }
 
   audit(actor: string, action: string, target: string, space?: string) {
-    this.put("audit", {
-      id: opaque(),
-      actor,
-      action,
-      target,
-      space,
-      revision: this.revision + 1,
-      at: this.now,
-    });
-  }
-
-  remove(kind: Kind, id: string) {
     this.writes.push(
       this.sql(
-        "UPDATE records SET until=? WHERE kind=? AND id=? AND until IS NULL",
-        this.revision + 1,
-        kind,
-        id,
-      ),
-    );
-  }
-
-  forget(kind: Kind, id: string) {
-    this.writes.push(this.sql("DELETE FROM records WHERE kind=? AND id=?", kind, id));
-  }
-}
-
-async function latest(db: DB, offline: boolean) {
-  const state = await db.prepare(GATE_SQL).first<GateRow>();
-  return checkGate(state ?? undefined, offline);
-}
-
-// A concurrent writer can invalidate a finished or in-flight export before
-// deleting its historical payload. Match the original cut, including notices.
-function invalidate(tx: Change) {
-  for (const effect of tx.effects) {
-    if (!erasesContent(effect)) continue;
-    const targets = JSON.stringify(
-      effect.kind === "dispose" ? [effect.subject] : [effect.subject, ...effect.targets],
-    );
-    // The restored history cannot disprove a match in the previous database.
-    tx.writes.unshift(
-      tx.sql(
-        `UPDATE snapshots SET state='retired' WHERE state='prior' OR (state!='retired'
-    AND EXISTS (SELECT 1 FROM records r WHERE r.since<=snapshots.cutoff AND (r.until IS NULL OR r.until>snapshots.cutoff)
-      AND (r.id IN (SELECT value FROM json_each(?)) OR r.target_ref IN (SELECT value FROM json_each(?))
-        OR r.space=?)))`,
-        targets,
-        targets,
-        effect.kind === "dispose" ? effect.subject : null,
+        "INSERT INTO audit_log(id, actor_id, action, target_id, space_id, at) VALUES (?, ?, ?, ?, ?, ?)",
+        opaque(),
+        actor,
+        action,
+        target,
+        space ?? null,
+        this.now,
       ),
     );
   }
 }
 
-async function protect(env: Env, tx: Change) {
-  invalidate(tx);
-  const intent = tx.effects.length
-    ? await prepare(env, tx.revision, tx.effects).catch(() => {
-        console.error(
-          "Cannot confirm the authorization ledger intent. Check R2 and ledger continuity.",
-        );
-        throw new Refusal("暂时无法安全记录变更，请稍后重试。", 503);
-      })
-    : null;
-  const operation = intent?.operation ?? null;
-  if (intent)
-    tx.writes.push(tx.sql("UPDATE gate SET witness=? WHERE id=1", JSON.stringify(intent.witness)));
-  return operation;
+export function isSchemaError(error: unknown) {
+  return error instanceof Error && /no such table|no such column|SQLITE_ERROR/i.test(error.message);
 }
 
-// All writers append exactly one revision. A conflicting primary key rolls back
-// the entire D1 batch, including writes planned under stale authority.
+function isRetryableConflict(error: unknown) {
+  if (!(error instanceof Error)) return false;
+  return (
+    error.message.includes("CHECK constraint failed: id = 1") ||
+    error.message.includes("UNIQUE constraint failed")
+  );
+}
+
 export async function transact<T>(
   env: Env,
   plan: (tx: Change) => Promise<T>,
   offline = false,
 ): Promise<T> {
   for (let attempt = 0; attempt < 8; attempt++) {
-    const { epoch, seq } = await latest(env.DB, offline);
-    const tx = new Change(env.DB, seq, Date.now());
+    const state = await readInstallation(env.DB, offline);
+    const tx = new Change(env.DB, Date.now(), tickMark(env.DB));
     const result = await plan(tx);
     if (!tx.writes.length) {
-      const end = await latest(env.DB, offline);
-      if (end.epoch === epoch && end.seq === tx.revision) return result;
+      const end = await readInstallation(env.DB, offline);
+      if (end.epoch === state.epoch) return result;
       continue;
     }
-    const operation = await protect(env, tx);
-    const next = tx.revision + 1;
+    const gateGuard = guardSql(
+      env.DB,
+      "SELECT 1 FROM installation WHERE id = 1 AND schema_version = ? AND closed = ? AND epoch = ?",
+      SCHEMA_VERSION,
+      Number(offline),
+      state.epoch,
+    );
     try {
-      await env.DB.batch([
-        tx.sql(
-          "INSERT INTO revisions(seq,at,operation) VALUES(CASE WHEN (SELECT epoch FROM gate WHERE id=1)=? THEN ? ELSE 0 END,?,?)",
-          epoch,
-          next,
-          tx.now,
-          operation,
-        ),
-        ...tx.writes,
-      ]);
+      await env.DB.batch([gateGuard, ...tx.preGuards, ...tx.writes, ...tx.postGuards]);
+      commitMark(tx.mark);
+      return result;
     } catch (error) {
-      if (operation) {
-        const proof = await tx
-          .sql("SELECT seq FROM revisions WHERE operation=?", operation)
-          .first<number>("seq");
-        if (proof === next) {
-          await resolveIntent(env, operation, proof);
-          return result;
-        }
-      }
-      if (
-        !(
-          error instanceof Error &&
-          error.message.includes("UNIQUE constraint failed: revisions.seq")
-        )
-      )
-        throw error;
-      if (operation) await resolveIntent(env, operation, null);
-      continue;
+      if (isSchemaError(error)) throw new Refusal("服务暂停，请稍后再试。", 503);
+      if (!isRetryableConflict(error)) throw error;
     }
-    if (operation) await resolveIntent(env, operation, next);
-    return result;
   }
   throw new Refusal("多人正在修改，请重试。", 409);
 }

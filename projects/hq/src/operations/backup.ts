@@ -1,314 +1,443 @@
 import type { Env } from "../../cloudflare.config.ts";
-import { transact } from "../database.ts";
-import { checksum, type Head, inspectLedger } from "../ledger.ts";
-import type { Records } from "../records.ts";
-import { opaque } from "../secrets.ts";
-import { OperatorError, query, type Readable } from "./control.ts";
+import { INSTALLATION_SQL, type InstallationRow, SCHEMA_VERSION } from "../database.ts";
+import { checksum } from "../secrets.ts";
+import { expireTrash } from "../trash.ts";
+import { OperatorError, requirePaused } from "./control.ts";
 
-export type Group = "identity" | "binary" | "audit" | "content";
-export interface Part {
-  key: string;
-  hash: string;
-  count: number;
-  group: Group;
-}
-export interface Manifest {
-  version: 1;
-  installation: string;
-  id: string;
-  cutoff: string;
-  at: string;
-  head: Head | null;
-  unresolved: string[];
-  counts: Record<Group, number>;
-  parts: Part[];
-}
-export interface Snapshot {
-  id: string;
-  key: string;
-  hash: string;
-  at: number;
-  cutoff: number;
-}
-export interface Stored {
-  kind: keyof Records;
-  id: string;
-  since: string;
-  data: Record<string, unknown>;
-}
+// Durable tables in FK-parent-before-child topological order.
+// Ephemeral tables (sessions, media_sessions, media_grants, invitations, challenges,
+// identity_proofs, upload_transfers) and draft binary handles are intentionally excluded.
+export const DURABLE_TABLES = [
+  "members",
+  "spaces",
+  "space_members",
+  "space_managers",
+  "space_follows",
+  "posts",
+  "entries",
+  "entry_anchors",
+  "entry_editions",
+  "reactions",
+  "read_states",
+  "alerts",
+  "notices",
+  "physical_objects",
+  "handles",
+  "drive_items",
+  "trash_posts",
+  "trash_items",
+  "audit_log",
+  "submissions",
+  "copies",
+  "redacted_uploads",
+] as const;
 
-export async function snapshots(source: Readable) {
-  const rows = await query<Omit<Snapshot, "key">>(
-    source,
-    "SELECT id,at,cutoff,hash FROM snapshots WHERE state='ready' AND (expiry IS NULL OR expiry>?) ORDER BY at DESC",
-    [String(Date.now())],
-  );
-  return rows.map((row) => ({ ...row, key: `snapshots/${row.id}/manifest.json` }));
-}
+export type DurableTable = (typeof DURABLE_TABLES)[number];
 
-const groups: Record<Group, (keyof Records)[]> = {
-  identity: ["member"],
-  audit: ["audit"],
-  binary: ["physical", "handle", "redacted"],
-  content: [
-    "entry",
-    "post",
-    "space",
-    "item",
-    "notice",
-    "read",
-    "alert",
-    "reaction",
-    "anchor",
-    "trash",
-    "recycled",
-    "edition",
-    "copy",
-    "submission",
+const TABLE_COLUMNS: Record<DurableTable, readonly string[]> = {
+  members: [
+    "id",
+    "email",
+    "real_name",
+    "display_name",
+    "bio",
+    "contacts",
+    "avatar_handle_id",
+    "org_admin",
+    "active",
+    "activation_at",
+    "profile_version",
+    "auth_version",
+    "updated_at",
+    "name_keys",
   ],
+  spaces: [
+    "id",
+    "name",
+    "description",
+    "is_commons",
+    "is_private",
+    "archived_at",
+    "orphaned_at",
+    "quiet_through",
+    "created_at",
+    "version",
+    "state_version",
+  ],
+  space_members: ["space_id", "member_id", "joined_at"],
+  space_managers: ["space_id", "member_id"],
+  space_follows: ["space_id", "member_id", "followed_at"],
+  posts: [
+    "id",
+    "space_id",
+    "created_at",
+    "published_at",
+    "activity_at",
+    "last_seq",
+    "locked",
+    "pinned_at",
+    "trashed",
+    "quiet_through",
+    "reactions_through",
+    "updated_at",
+  ],
+  entries: [
+    "id",
+    "post_id",
+    "space_id",
+    "seq",
+    "author_id",
+    "reply_to_id",
+    "title",
+    "blocks",
+    "summary",
+    "lead",
+    "meta",
+    "created_at",
+    "published_at",
+    "edited_at",
+    "updated_at",
+    "version",
+    "trashed",
+    "quiet_through",
+  ],
+  entry_anchors: ["id", "post_id", "space_id", "seq", "reply_to_id", "created_at"],
+  entry_editions: [
+    "id",
+    "entry_id",
+    "post_id",
+    "space_id",
+    "seq",
+    "author_id",
+    "reply_to_id",
+    "title",
+    "blocks",
+    "summary",
+    "lead",
+    "meta",
+    "created_at",
+    "published_at",
+    "edited_at",
+    "version",
+    "archived_at",
+  ],
+  reactions: ["entry_id", "member_id", "symbol", "post_id", "space_id"],
+  read_states: ["member_id", "post_id", "space_id", "through_at"],
+  alerts: ["recipient_id", "entry_id", "post_id", "space_id", "seq", "mark", "created_at"],
+  notices: ["id", "recipient_id", "kind", "space_id", "target_id", "reason", "mark", "created_at"],
+  physical_objects: [
+    "id",
+    "bytes",
+    "sha256",
+    "state",
+    "claim",
+    "failures",
+    "expires_at",
+    "created_at",
+  ],
+  handles: [
+    "id",
+    "physical_id",
+    "bytes",
+    "name",
+    "mime",
+    "kind",
+    "owner_id",
+    "space_id",
+    "post_id",
+    "expires_at",
+  ],
+  drive_items: [
+    "id",
+    "space_id",
+    "parent_id",
+    "kind",
+    "name",
+    "handle_id",
+    "bytes",
+    "mime",
+    "creator_id",
+    "created_at",
+    "removed_root_id",
+    "version",
+  ],
+  trash_posts: [
+    "id",
+    "removal_id",
+    "kind",
+    "post_id",
+    "space_id",
+    "actor_id",
+    "steward",
+    "trashed_at",
+    "expires_at",
+  ],
+  trash_items: [
+    "id",
+    "removal_id",
+    "kind",
+    "parent_id",
+    "space_id",
+    "actor_id",
+    "steward",
+    "trashed_at",
+    "expires_at",
+  ],
+  audit_log: ["seq", "id", "actor_id", "action", "target_id", "space_id", "at"],
+  submissions: ["id", "space_id", "post_id", "entry_id", "seq", "fingerprint", "redacted"],
+  copies: ["id", "space_id", "file_id", "redacted"],
+  redacted_uploads: ["upload_id"],
 };
-const sections = Object.keys(groups) as Group[];
-export function verifyCounts(info: Manifest) {
-  const counts: Record<Group, number> = { identity: 0, binary: 0, content: 0, audit: 0 };
-  const keys = new Set<string>();
-  for (const part of info.parts) {
-    if (
-      !sections.includes(part.group) ||
-      keys.has(part.key) ||
-      !Number.isSafeInteger(part.count) ||
-      part.count <= 0
-    ) {
-      throw new OperatorError("Invalid snapshot part. Inspect the original backup.");
-    }
-    keys.add(part.key);
-    counts[part.group] += part.count;
+
+export interface BackupPayload {
+  version: 2;
+  schemaVersion: number;
+  installation: string;
+  date: string;
+  at: number;
+  counts: Record<DurableTable, number>;
+  sha256: string;
+  tables: Record<DurableTable, Record<string, unknown>[]>;
+}
+
+export interface BackupReceipt {
+  key: string;
+  date: string;
+  at: number;
+  bytes: number;
+  sha256: string;
+  counts: Record<DurableTable, number>;
+}
+
+export function backupKey(time: number) {
+  const date = new Date(time).toISOString().slice(0, 10);
+  return { date, key: `backups/${date}.json.gz` };
+}
+
+export async function gzipBytes(text: string): Promise<Uint8Array> {
+  const stream = new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+export async function gunzipText(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const stream = new Blob([copy]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return await new Response(stream).text();
+}
+
+function selectSql(table: DurableTable) {
+  const cols = TABLE_COLUMNS[table].join(", ");
+  if (table === "handles") return `SELECT ${cols} FROM handles WHERE kind != 'draft'`;
+  if (table === "audit_log") return `SELECT ${cols} FROM audit_log ORDER BY seq`;
+  return `SELECT ${cols} FROM ${table}`;
+}
+
+export async function backup(
+  env: Pick<Env, "DB" | "VAULT">,
+  time = Date.now(),
+  daily = false,
+): Promise<BackupReceipt | undefined> {
+  const { date, key } = backupKey(time);
+  if (daily) {
+    const existing = await env.VAULT.head(key);
+    if (existing) return undefined;
   }
-  if (
-    !counts.identity ||
-    !counts.content ||
-    !counts.audit ||
-    sections.some((group) => counts[group] !== info.counts?.[group])
-  ) {
-    throw new OperatorError(
-      "Incomplete snapshot. Compare section counts with the source at cutoff.",
-    );
+  const stmts = [
+    env.DB.prepare(INSTALLATION_SQL),
+    ...DURABLE_TABLES.map((table) => env.DB.prepare(selectSql(table))),
+  ];
+  const results = await env.DB.batch(stmts);
+  const inst = results[0].results[0] as InstallationRow | undefined;
+  if (!inst || inst.schema_version !== SCHEMA_VERSION) {
+    throw new OperatorError("Missing or incompatible installation metadata.");
   }
-}
-
-const numbers = [
-  "bytes",
-  "created",
-  "edited",
-  "at",
-  "expires",
-  "archived",
-  "orphaned",
-  "activation",
-  "published",
-  "quietThrough",
-  "reactionsThrough",
-  "revision",
-  "through",
-  "activity",
-  "pinned",
-];
-
-function encode(row: { kind: keyof Records; id: string; since: string; data: string }): Stored {
-  const data = JSON.parse(row.data);
-  for (const field of numbers)
-    if (typeof data[field] === "number") data[field] = String(data[field]);
-  return { ...row, data };
-}
-
-export function decode(row: Stored) {
-  const data = { ...row.data };
-  for (const field of numbers)
-    if (typeof data[field] === "string") data[field] = Number(data[field]);
-  return { ...row, since: Number(row.since), data };
-}
-
-async function writePart(env: Env, info: Manifest, group: Group, batch: Stored[]) {
-  const key = `snapshots/${info.id}/${group}-${info.parts.length}.json`;
-  const text = JSON.stringify(batch);
-  const hash = await checksum(text);
-  await env.VAULT.put(key, text);
-  info.parts.push({ key, hash, group, count: batch.length });
-}
-
-async function exportGroup(env: Env, info: Manifest, group: Group) {
-  const cutoff = Number(info.cutoff);
-  const filter = `kind IN (SELECT value FROM json_each(?)) AND since<=? AND (until IS NULL OR until>?)
-   AND NOT (kind='handle' AND sub_kind='draft')`;
-  const kinds = JSON.stringify(groups[group]);
-  let start = 0;
-  while (true) {
-    const sizes = await env.DB.prepare(
-      `SELECT rowid AS n,length(CAST(data AS BLOB)) AS len FROM records WHERE rowid>? AND ${filter} ORDER BY rowid LIMIT 512`,
-    )
-      .bind(start, kinds, cutoff, cutoff)
-      .all<{ n: number; len: number }>();
-    if (!sizes.results.length) break;
-    let bytes = 0;
-    let end = start;
-    for (const row of sizes.results) {
-      if (bytes + row.len > 1500000 && bytes) break;
-      bytes += row.len;
-      end = row.n;
-    }
-    const rows = await env.DB.prepare(
-      `SELECT kind,id,CAST(since AS TEXT) AS since,data FROM records WHERE rowid>? AND rowid<=? AND ${filter} ORDER BY rowid`,
-    )
-      .bind(start, end, kinds, cutoff, cutoff)
-      .all<{ kind: keyof Records; id: string; since: string; data: string }>();
-    await writePart(env, info, group, rows.results.map(encode));
-    start = end;
+  const tables = {} as Record<DurableTable, Record<string, unknown>[]>;
+  const counts = {} as Record<DurableTable, number>;
+  for (let i = 0; i < DURABLE_TABLES.length; i++) {
+    const table = DURABLE_TABLES[i];
+    const rows = results[i + 1].results as Record<string, unknown>[];
+    tables[table] = rows;
+    counts[table] = rows.length;
   }
-}
-
-export async function readPart(env: Env, part: Part): Promise<Stored[]> {
-  const text = await (await env.VAULT.get(part.key))?.text();
-  if (!text || (await checksum(text)) !== part.hash)
-    throw new OperatorError("Missing or damaged snapshot part. Select a verified backup.");
-  const records = JSON.parse(text);
-  if (!Array.isArray(records) || records.length !== part.count)
-    throw new OperatorError("Snapshot row count mismatch. Keep the hosts closed.");
-  if (records.some((row) => !groups[part.group].includes(row.kind)))
-    throw new OperatorError("Unexpected record in backup section.");
-  return records;
-}
-
-export async function snapshot(env: Env, time = Date.now(), daily = false) {
-  const draft = await transact(env, async (tx) => {
-    if (!(await tx.get("space", "commons"))) return;
-    if (
-      daily &&
-      (await tx
-        .sql(
-          "SELECT id FROM snapshots WHERE (state='ready' AND at>=?) OR (state='building' AND at>?) LIMIT 1",
-          time - (time % 86400000),
-          time - 900000,
-        )
-        .first())
-    )
-      return;
-    tx.writes.push(
-      tx.sql(
-        "UPDATE snapshots SET state='retired' WHERE state='building' AND at<=?",
-        time - 900000,
-      ),
-    );
-    const row = await tx
-      .sql("SELECT min(expires) AS expiry FROM current WHERE kind IN ('trash','recycled')")
-      .first<{ expiry: number | null }>();
-    const expiry = row?.expiry ?? null;
-    if (expiry !== null && expiry <= time)
-      throw new OperatorError("Complete expired Trash cleanup before exporting.");
-    const id = opaque();
-    tx.writes.push(
-      tx.sql(
-        "INSERT INTO snapshots(id,at,cutoff,expiry,state) VALUES(?,?,?,?,'building')",
-        id,
-        time,
-        tx.revision,
-        expiry,
-      ),
-    );
-    tx.writes.push(
-      tx.sql(
-        `INSERT INTO pins(physical,snapshot)
-    SELECT DISTINCT physical,? FROM current WHERE kind='handle' AND sub_kind!='draft'`,
-        id,
-      ),
-    );
-    const totals = await tx
-      .sql(`SELECT kind,count(*) AS n FROM current
-     WHERE NOT (kind='handle' AND sub_kind='draft') GROUP BY kind`)
-      .all<{ kind: keyof Records; n: number }>();
-    const counts: Record<Group, number> = { identity: 0, binary: 0, content: 0, audit: 0 };
-    for (const { kind, n } of totals.results) {
-      for (const section of sections) if (groups[section].includes(kind)) counts[section] += n;
-    }
-    const installation = await tx
-      .sql("SELECT installation FROM gate WHERE id=1")
-      .first<string>("installation");
-    if (!installation) throw new OperatorError("Missing installation identifier.");
-    return { id, at: String(time), cutoff: String(tx.revision), counts, installation };
-  });
-  if (!draft) return;
-  const { tip, pending } = await inspectLedger(env);
-  const info: Manifest = {
-    version: 1,
-    ...draft,
-    head: tip,
-    unresolved: pending.map((p) => p.operation),
-    parts: [],
+  if (!tables.spaces.some((s) => s.id === "commons") || !tables.members.length) {
+    return undefined;
+  }
+  const sha256 = await checksum(JSON.stringify(tables));
+  const payload: BackupPayload = {
+    version: 2,
+    schemaVersion: SCHEMA_VERSION,
+    installation: inst.installation,
+    date,
+    at: time,
+    counts,
+    sha256,
+    tables,
   };
-  for (const section of sections) await exportGroup(env, info, section);
-  verifyCounts(info);
-  for (const part of info.parts) await readPart(env, part);
-  const manifest = JSON.stringify(info);
-  const key = `snapshots/${info.id}/manifest.json`;
-  const hash = await checksum(manifest);
-  await env.VAULT.put(key, manifest);
-  const published = await transact(env, async (tx) => {
-    const current = await tx
-      .sql("SELECT state FROM snapshots WHERE id=?", info.id)
-      .first<string>("state");
-    if (current !== "building") return;
-    tx.writes.push(
-      tx.sql("UPDATE snapshots SET state='ready',hash=? WHERE id=?", hash, info.id),
-      tx.sql("UPDATE snapshots SET state='retired' WHERE state='prior'"),
-      tx.sql(
-        `WITH daily AS (
-  SELECT id,at,row_number() OVER(PARTITION BY at / 86400000 ORDER BY at DESC,cutoff DESC) AS rank
-  FROM snapshots WHERE state='ready'
-) UPDATE snapshots SET state='retired' WHERE state='ready'
-  AND id NOT IN (SELECT id FROM daily WHERE rank=1 ORDER BY at DESC LIMIT 7)`,
-      ),
-    );
-    return true;
-  });
-  if (!published) return;
-  return { id: info.id, key, hash, at: time, cutoff: Number(info.cutoff) };
+  const compressed = await gzipBytes(JSON.stringify(payload));
+  await env.VAULT.put(key, compressed, { httpMetadata: { contentType: "application/gzip" } });
+  return { key, date, at: time, bytes: compressed.byteLength, sha256, counts };
 }
 
-// A replacement database or an earlier bookmark cannot name every online
-// snapshot. Keep those objects out of the catalog until a verified replacement
-// publishes. A failed or skipped export cannot release them.
-export async function holdPriorSnapshots(env: Env, epoch: number) {
-  let cursor: string | undefined;
-  do {
-    const page = await env.VAULT.list({ prefix: "snapshots/", delimiter: "/", cursor });
-    const ids = page.delimitedPrefixes.flatMap((prefix) => {
-      const match = /^snapshots\/([a-f0-9-]{36})\/$/.exec(prefix);
-      return match ? [match[1]] : [];
-    });
-    if (ids.length) {
-      await env.DB.prepare(
-        `INSERT OR IGNORE INTO snapshots(id,at,cutoff,state)
-        SELECT value,0,0,'prior' FROM json_each(?)
-        WHERE EXISTS (SELECT 1 FROM gate WHERE id=1 AND closed=1 AND epoch=?)`,
-      )
-        .bind(JSON.stringify(ids), epoch)
-        .run();
-    }
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
-}
-
-export async function retire(env: Env) {
-  const { results } = await env.DB.prepare("SELECT id FROM snapshots WHERE state='retired'").all<{
-    id: string;
-  }>();
-  for (const row of results) {
-    const prefix = `snapshots/${row.id}/`;
-    let files: R2Objects;
-    do {
-      files = await env.VAULT.list({ prefix, limit: 500 });
-      if (files.objects.length) await env.VAULT.delete(files.objects.map((item) => item.key));
-    } while (files.truncated);
-    await transact(env, async (tx) => {
-      tx.writes.push(tx.sql("DELETE FROM snapshots WHERE state='retired' AND id=?", row.id));
-    });
+export async function verifySnapshot(bytes: Uint8Array): Promise<BackupPayload> {
+  let parsed: unknown;
+  try {
+    const text = await gunzipText(bytes);
+    parsed = JSON.parse(text);
+  } catch {
+    throw new OperatorError("Corrupted or unreadable gzipped JSON snapshot.");
   }
+  if (!parsed || typeof parsed !== "object") {
+    throw new OperatorError("Invalid snapshot envelope.");
+  }
+  const data = parsed as Partial<BackupPayload>;
+  if (
+    data.version !== 2 ||
+    data.schemaVersion !== SCHEMA_VERSION ||
+    typeof data.installation !== "string" ||
+    !data.installation ||
+    typeof data.date !== "string" ||
+    typeof data.at !== "number" ||
+    typeof data.sha256 !== "string" ||
+    !data.tables ||
+    typeof data.tables !== "object" ||
+    !data.counts ||
+    typeof data.counts !== "object"
+  ) {
+    throw new OperatorError("Incompatible or incomplete snapshot header.");
+  }
+  for (const table of DURABLE_TABLES) {
+    const rows = data.tables[table];
+    if (!Array.isArray(rows) || rows.length !== data.counts[table]) {
+      throw new OperatorError(`Snapshot table "${table}" is missing or count-mismatched.`);
+    }
+  }
+  if (!data.tables.members.length || !data.tables.spaces.some((s) => s.id === "commons")) {
+    throw new OperatorError("Snapshot is missing bootstrapped Organization state.");
+  }
+  if (data.tables.handles.some((h) => h.kind === "draft")) {
+    throw new OperatorError("Snapshot unexpectedly contains ephemeral draft handles.");
+  }
+  const computed = await checksum(JSON.stringify(data.tables));
+  if (computed !== data.sha256) {
+    throw new OperatorError("Snapshot checksum mismatch. Archive may be corrupted.");
+  }
+  return data as BackupPayload;
+}
+
+export async function sanitize(
+  env: Env,
+  time = Date.now(),
+): Promise<{ clearedEphemeral: boolean; scrubbedTrash: number }> {
+  if (env.MAINTENANCE !== "closed") {
+    throw new OperatorError("Set HQ_MAINTENANCE=closed before running sanitize.");
+  }
+  await requirePaused(env);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM media_grants"),
+    env.DB.prepare("DELETE FROM media_sessions"),
+    env.DB.prepare("DELETE FROM sessions"),
+    env.DB.prepare("DELETE FROM invitations"),
+    env.DB.prepare("DELETE FROM challenges"),
+    env.DB.prepare("DELETE FROM identity_proofs"),
+    env.DB.prepare("DELETE FROM upload_transfers"),
+    env.DB.prepare("DELETE FROM handles WHERE kind = 'draft'"),
+    env.DB.prepare("UPDATE physical_objects SET expires_at = ? WHERE state = 'uploading'").bind(
+      time,
+    ),
+  ]);
+  let scrubbedTrash = 0;
+  while (true) {
+    const removed = await expireTrash(env, time, true);
+    scrubbedTrash += removed;
+    if (removed === 0) break;
+  }
+  return { clearedEphemeral: true, scrubbedTrash };
+}
+
+function orderDriveItems(rows: Record<string, unknown>[]) {
+  const remaining = new Map(rows.map((r) => [String(r.id), r]));
+  const ordered: Record<string, unknown>[] = [];
+  const placed = new Set<string>();
+  while (remaining.size) {
+    let progressed = false;
+    for (const [id, row] of remaining) {
+      const parent = row.parent_id;
+      if (parent === null || parent === undefined || placed.has(String(parent))) {
+        ordered.push(row);
+        placed.add(id);
+        remaining.delete(id);
+        progressed = true;
+      }
+    }
+    if (!progressed) {
+      throw new OperatorError("Snapshot drive_items contain an unresolvable parent cycle.");
+    }
+  }
+  return ordered;
+}
+
+export async function restoreSnapshot(env: Env, source: string | Uint8Array, time = Date.now()) {
+  if (env.MAINTENANCE !== "closed") {
+    throw new OperatorError("Set HQ_MAINTENANCE=closed before restoring a snapshot.");
+  }
+  await requirePaused(env);
+  let bytes: Uint8Array;
+  if (typeof source === "string") {
+    if (!/^backups\/\d{4}-\d{2}-\d{2}\.json\.gz$/.test(source)) {
+      throw new OperatorError("Snapshot key must match backups/YYYY-MM-DD.json.gz.");
+    }
+    const obj = await env.VAULT.get(source);
+    if (!obj) throw new OperatorError(`Snapshot "${source}" not found in R2.`);
+    bytes = new Uint8Array(await obj.arrayBuffer());
+  } else {
+    bytes = source;
+  }
+  const snapshot = await verifySnapshot(bytes);
+  const existing = await env.DB.batch([
+    env.DB.prepare("SELECT count(*) AS n FROM members"),
+    env.DB.prepare("SELECT count(*) AS n FROM spaces"),
+  ]);
+  const memberCount = (existing[0].results[0] as { n: number } | undefined)?.n ?? 0;
+  const spaceCount = (existing[1].results[0] as { n: number } | undefined)?.n ?? 0;
+  if (memberCount > 0 || spaceCount > 0) {
+    throw new OperatorError("Target D1 database must be empty before restoring a snapshot.");
+  }
+  const statements: D1PreparedStatement[] = [];
+  let restoredRows = 0;
+  for (const table of DURABLE_TABLES) {
+    const cols = TABLE_COLUMNS[table];
+    const rows =
+      table === "drive_items" ? orderDriveItems(snapshot.tables[table]) : snapshot.tables[table];
+    const placeholders = cols.map(() => "?").join(", ");
+    const sql = `INSERT INTO ${table}(${cols.join(", ")}) VALUES (${placeholders})`;
+    for (const row of rows) {
+      const values = cols.map((c) => (row[c] === undefined ? null : row[c]));
+      statements.push(env.DB.prepare(sql).bind(...values));
+      restoredRows++;
+    }
+  }
+  statements.push(
+    env.DB.prepare("UPDATE installation SET installation = ? WHERE id = 1").bind(
+      snapshot.installation,
+    ),
+  );
+  const chunkSize = 100;
+  for (let i = 0; i < statements.length; i += chunkSize) {
+    await env.DB.batch(statements.slice(i, i + chunkSize));
+  }
+  const fk = await env.DB.prepare("PRAGMA foreign_key_check").all();
+  if (fk.results.length > 0) {
+    throw new OperatorError(
+      `Restore failed foreign-key verification with ${fk.results.length} violations.`,
+    );
+  }
+  const sanitized = await sanitize(env, time);
+  return {
+    installation: snapshot.installation,
+    date: snapshot.date,
+    at: snapshot.at,
+    restoredRows,
+    ...sanitized,
+  };
 }

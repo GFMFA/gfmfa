@@ -1,23 +1,19 @@
 import type { Env } from "../cloudflare.config.ts";
-import {
-  type Change,
-  parseRows,
-  readConsistent,
-  requireActor,
-  requireThat,
-  transact,
-} from "./database.ts";
+import { type Change, readConsistent, requireActor, requireThat, transact } from "./database.ts";
 import { USAGE_SQL } from "./handles.ts";
-import type { Space } from "./records.ts";
 import {
   access,
   actor,
   canRead,
+  insertSpace,
+  loadMember,
+  loadSpace,
   memberTx,
   newSpace,
   orphan,
   readSpace,
   scrubSpace,
+  singleSpaceStmts,
   spaceTx,
   steward,
   summary,
@@ -28,13 +24,14 @@ import { opaque } from "./secrets.ts";
 async function available(tx: Change, name: string, restricted: boolean, except = "") {
   requireThat(name && name !== "广场", "请使用广场以外的空间名称。", 400);
   if (restricted) return;
-  const taken = await tx.list(
-    "space",
-    "id!=? AND archived IS NULL AND NOT is_private AND item_name=?",
-    except,
-    name,
-  );
-  requireThat(!taken.length, "已有同名空间，请换个名称。", 409);
+  const taken = await tx
+    .sql(
+      "SELECT 1 FROM spaces WHERE id != ? AND archived_at IS NULL AND is_private = 0 AND name = ? LIMIT 1",
+      except,
+      name,
+    )
+    .first();
+  requireThat(!taken, "已有同名空间，请换个名称。", 409);
 }
 
 export async function createSpace(
@@ -46,7 +43,7 @@ export async function createSpace(
     const name = input.name.trim();
     await available(tx, name, !!input.private);
     const space = newSpace(tx, name, me.id, input.private, input.description?.trim());
-    tx.put("space", space);
+    insertSpace(tx, space);
     tx.audit(me.id, "create", space.id, space.id);
     tx.audit(me.id, "appoint", me.id, space.id);
     return { id: space.id };
@@ -55,13 +52,13 @@ export async function createSpace(
 
 export async function overview(env: Env, token: string, { id }: { id: string }) {
   return readConsistent(env, async (r) => {
-    const [actorRes, spaceRes, bytesRes] = await r.batch([
+    const res = await r.batch([
       r.actor(token),
-      r.getStmt("space", id),
+      ...singleSpaceStmts(r, id),
       r.sql(USAGE_SQL, id, r.now, r.now),
     ]);
-    const { me, space } = readSpace(actorRes, spaceRes);
-    const bytes = (bytesRes.results[0] as { bytes: number } | undefined)?.bytes ?? 0;
+    const { me, space } = readSpace(res[0], [res[1], res[2], res[3], res[4]]);
+    const bytes = (res[5].results[0] as { bytes: number } | undefined)?.bytes ?? 0;
     return {
       ...summary(space, me),
       bytes: steward(space, me) ? bytes : undefined,
@@ -81,9 +78,21 @@ export async function follow(
   return spaceTx(env, token, id, { write: true }, async (tx, me, space) => {
     requireThat(!space.private && !space.commons);
     if (following === !!space.follows[me.id]) return;
-    if (following) space.follows[me.id] = tx.revision + 1;
-    else delete space.follows[me.id];
-    tx.put("space", space);
+    if (following) {
+      tx.writes.push(
+        tx.sql(
+          "INSERT OR REPLACE INTO space_follows(space_id, member_id, followed_at) VALUES (?, ?, ?)",
+          id,
+          me.id,
+          tx.mark,
+        ),
+      );
+    } else {
+      tx.writes.push(
+        tx.sql("DELETE FROM space_follows WHERE space_id = ? AND member_id = ?", id, me.id),
+      );
+    }
+    tx.writes.push(tx.sql("UPDATE spaces SET state_version = state_version + 1 WHERE id = ?", id));
   });
 }
 
@@ -95,15 +104,25 @@ export async function archive(
   return spaceTx(env, token, input.id, { manage: true }, async (tx, me, space) => {
     requireThat(!space.commons);
     if (input.archive === !!space.archived) return;
+    let name = space.name;
+    let version = space.version;
     if (!input.archive) {
-      const name = input.name?.trim() || space.name;
-      if (name !== space.name) space.version++;
-      space.name = name;
-      await available(tx, space.name, space.private, space.id);
+      name = input.name?.trim() || space.name;
+      if (name !== space.name) version++;
+      await available(tx, name, space.private, space.id);
     }
-    if (input.archive) space.quietThrough = tx.revision + 1;
-    space.archived = input.archive ? tx.now : undefined;
-    tx.put("space", space);
+    tx.writes.push(
+      tx.sql(
+        `UPDATE spaces
+         SET name = ?, version = ?, archived_at = ?, quiet_through = ?, state_version = state_version + 1
+         WHERE id = ?`,
+        name,
+        version,
+        input.archive ? tx.now : null,
+        input.archive ? tx.mark : (space.quietThrough ?? 0),
+        space.id,
+      ),
+    );
     tx.audit(me.id, input.archive ? "archive" : "unarchive", space.id, space.id);
   });
 }
@@ -115,15 +134,18 @@ export async function editSpace(
 ) {
   return spaceTx(env, token, input.id, { manage: true, write: true }, async (tx, me, space) => {
     requireThat(input.version === space.version, "空间资料已更新，请先复制改动，再刷新页面。", 409);
+    tx.guard("SELECT 1 FROM spaces WHERE id = ? AND version = ?", space.id, space.version);
     const name = input.name.trim();
     if (space.commons) requireThat(name === space.name);
     else await available(tx, name, space.private, space.id);
-    tx.put("space", {
-      ...space,
-      version: space.version + 1,
-      name,
-      description: input.description?.trim() ?? "",
-    });
+    tx.writes.push(
+      tx.sql(
+        "UPDATE spaces SET name = ?, description = ?, version = version + 1 WHERE id = ?",
+        name,
+        input.description?.trim() ?? "",
+        space.id,
+      ),
+    );
     tx.audit(me.id, "edit-space", space.id, space.id);
   });
 }
@@ -134,27 +156,45 @@ export async function membership(
   { id, member, add }: { id: string; member: string; add: boolean },
 ) {
   return spaceTx(env, token, id, { manage: true }, async (tx, me, space) => {
-    requireThat(space.private && (await tx.get("member", member))?.active);
+    const target = await loadMember(tx, member);
+    requireThat(space.private && target?.active);
     if (!!space.joined[member] === add) return;
     if (add) {
       writable(space);
-      space.joined[member] = tx.revision + 1;
-      tx.put("notice", {
-        id: opaque(),
-        recipient: member,
-        kind: "admit",
-        space: id,
-        revision: tx.revision + 1,
-        at: tx.now,
-      });
+      tx.guard(
+        "SELECT 1 FROM members WHERE id = ? AND active = 1 AND auth_version = ?",
+        member,
+        target.authVersion ?? 1,
+      );
+      tx.writes.push(
+        tx.sql(
+          "INSERT INTO space_members(space_id, member_id, joined_at) VALUES (?, ?, ?)",
+          id,
+          member,
+          tx.mark,
+        ),
+        tx.sql(
+          "INSERT INTO notices(id, recipient_id, kind, space_id, target_id, reason, mark, created_at) VALUES (?, ?, 'admit', ?, NULL, NULL, ?, ?)",
+          opaque(),
+          member,
+          id,
+          tx.mark,
+          tx.now,
+        ),
+      );
     } else {
       requireThat(me.id !== member);
-      delete space.joined[member];
-      if (space.managers.includes(member)) tx.audit(me.id, "dismiss", member, id);
-      space.managers = space.managers.filter((m) => m !== member);
-      tx.effects.push({ kind: "remove", subject: member, space: id });
+      tx.writes.push(
+        tx.sql("DELETE FROM space_members WHERE space_id = ? AND member_id = ?", id, member),
+      );
+      if (space.managers.includes(member)) {
+        tx.writes.push(
+          tx.sql("DELETE FROM space_managers WHERE space_id = ? AND member_id = ?", id, member),
+        );
+        tx.audit(me.id, "dismiss", member, id);
+      }
     }
-    tx.put("space", space);
+    tx.writes.push(tx.sql("UPDATE spaces SET state_version = state_version + 1 WHERE id = ?", id));
     tx.audit(me.id, add ? "add" : "remove", member, id);
   });
 }
@@ -167,14 +207,28 @@ export async function leave(
   return spaceTx(env, token, id, {}, async (tx, me, space) => {
     requireThat(space.private);
     delete space.joined[me.id];
-    if (space.managers.includes(me.id)) tx.audit(me.id, "step-down", me.id, id);
+    const wasManager = space.managers.includes(me.id);
+    if (wasManager) tx.audit(me.id, "step-down", me.id, id);
     space.managers = space.managers.filter((manager) => manager !== me.id);
-    if (!Object.keys(space.joined).length) {
+    const becomingOrphan = !Object.keys(space.joined).length;
+    if (becomingOrphan) {
       requireThat(confirm, "退出后此私密空间将永久无法访问，请确认退出。", 409);
-      orphan(tx, me.id, space);
-    } else requireThat(space.managers.length, "请先将另一位成员设为空间负责人。", 409);
-    tx.put("space", space);
-    tx.effects.push({ kind: "remove", subject: me.id, space: id });
+    } else {
+      requireThat(space.managers.length, "请先将另一位成员设为空间负责人。", 409);
+    }
+    tx.writes.push(
+      tx.sql("DELETE FROM space_members WHERE space_id = ? AND member_id = ?", id, me.id),
+    );
+    if (wasManager) {
+      tx.writes.push(
+        tx.sql("DELETE FROM space_managers WHERE space_id = ? AND member_id = ?", id, me.id),
+      );
+    }
+    if (becomingOrphan) orphan(tx, me.id, space);
+    else
+      tx.writes.push(
+        tx.sql("UPDATE spaces SET state_version = state_version + 1 WHERE id = ?", id),
+      );
     tx.audit(me.id, "leave", me.id, id);
   });
 }
@@ -185,14 +239,26 @@ export async function manager(
   { id, member, appoint }: { id: string; member: string; appoint: boolean },
 ) {
   return spaceTx(env, token, id, { manage: true }, async (tx, me, space) => {
-    const target = await tx.get("member", member);
+    const target = await loadMember(tx, member);
     requireThat(target && canRead(space, target));
     if (appoint === space.managers.includes(member)) return;
-    if (appoint) space.managers.push(member);
-    else space.managers = space.managers.filter((m) => m !== member);
-    requireThat(!space.private || space.managers.length, "请先将另一位成员设为空间负责人。", 409);
-    tx.put("space", space);
-    tx.effects.push({ kind: "manager", subject: member, space: id, appoint });
+    if (appoint) {
+      tx.guard(
+        "SELECT 1 FROM members WHERE id = ? AND active = 1 AND auth_version = ?",
+        member,
+        target.authVersion ?? 1,
+      );
+      tx.writes.push(
+        tx.sql("INSERT INTO space_managers(space_id, member_id) VALUES (?, ?)", id, member),
+      );
+    } else {
+      const remaining = space.managers.filter((m) => m !== member);
+      requireThat(!space.private || remaining.length, "请先将另一位成员设为空间负责人。", 409);
+      tx.writes.push(
+        tx.sql("DELETE FROM space_managers WHERE space_id = ? AND member_id = ?", id, member),
+      );
+    }
+    tx.writes.push(tx.sql("UPDATE spaces SET state_version = state_version + 1 WHERE id = ?", id));
     const event = appoint ? "appoint" : member === me.id ? "step-down" : "dismiss";
     tx.audit(me.id, event, member, id);
   });
@@ -202,10 +268,12 @@ export async function orphans(env: Env, token: string) {
   return readConsistent(env, async (r) => {
     const [actorRes, spacesRes] = await r.batch([
       r.actor(token),
-      r.listStmt("space", "json_extract(data,'$.orphaned') IS NOT NULL"),
+      r.sql(
+        "SELECT id, created_at AS created, orphaned_at AS orphaned FROM spaces WHERE orphaned_at IS NOT NULL",
+      ),
     ]);
     requireThat(requireActor(actorRes).orgAdmin);
-    const spaces = parseRows<Space>(spacesRes);
+    const spaces = spacesRes.results as { id: string; created: number; orphaned: number }[];
     if (!spaces.length) return [];
     const bytesRes = await r.batch(
       spaces.map((space) => r.sql(USAGE_SQL, space.id, r.now, r.now)),
@@ -214,7 +282,7 @@ export async function orphans(env: Env, token: string) {
     return spaces.map((space, i) => ({
       id: space.id,
       created: space.created,
-      orphaned: space.orphaned ?? 0,
+      orphaned: space.orphaned,
       bytes: (bytesRes[i].results[0] as { bytes: number } | undefined)?.bytes ?? 0,
     }));
   });
@@ -226,11 +294,15 @@ export async function dispose(
   { id, blind, confirm }: { id: string; blind: boolean; confirm: boolean },
 ) {
   return memberTx(env, token, async (tx, me) => {
-    const space = await tx.get("space", id);
+    const space = await loadSpace(tx, id);
     requireThat(confirm && space?.archived && !space.commons);
     requireThat(blind ? me.orgAdmin && space.orphaned : steward(space, me));
+    tx.guard(
+      "SELECT 1 FROM spaces WHERE id = ? AND state_version = ?",
+      space.id,
+      space.stateVersion ?? 1,
+    );
     scrubSpace(tx, id);
-    tx.effects.push({ kind: "dispose", subject: id });
     if (blind || !space.private) tx.audit(me.id, blind ? "dispose-orphan" : "dispose-open", id);
   });
 }
@@ -240,17 +312,21 @@ async function candidates(tx: Change, token: string, id: string) {
   const space = await access(tx, me, id, true);
   requireThat(!space.private && !space.commons);
   writable(space);
-  const active = (await tx.list("member", "active=1")).map((m) => m.id);
+  const active = (
+    await tx.sql("SELECT id FROM members WHERE active = 1").all<{ id: string }>()
+  ).results.map((m) => m.id);
   const { results } = await tx
     .sql(
-      `SELECT DISTINCT e.author AS author FROM current e
-   WHERE e.kind='entry' AND e.space=?
-     AND NOT EXISTS (SELECT 1 FROM current t WHERE t.kind='trash' AND
-       t.id IN (e.id,e.post) AND t.expires<=?)
-   UNION SELECT json_extract(i.data,'$.creator') AS author FROM current i
-     LEFT JOIN current r ON r.kind='recycled' AND r.id=i.removed
-     WHERE i.kind='item' AND i.space=?
-     AND (r.id IS NULL OR r.expires>?)`,
+      `SELECT DISTINCT e.author_id AS author FROM entries e
+       WHERE e.space_id = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM trash_posts t WHERE t.id IN (e.id, e.post_id) AND t.expires_at <= ?
+         )
+       UNION
+       SELECT i.creator_id AS author FROM drive_items i
+       LEFT JOIN trash_items r ON r.id = i.removed_root_id
+       WHERE i.space_id = ?
+         AND (r.id IS NULL OR r.expires_at > ?)`,
       id,
       tx.now,
       id,
@@ -269,6 +345,62 @@ export async function selection(env: Env, token: string, { id }: { id: string })
     const { selected, space, contributors } = await candidates(tx, token, id);
     return { selected, contributors, managers: space.managers };
   });
+}
+
+function recordPrivateTransition(
+  tx: Change,
+  me: string,
+  space: { id: string; managers: string[] },
+  members: string[],
+  managers: string[],
+) {
+  tx.writes.push(
+    tx.sql(
+      "UPDATE spaces SET is_private = 1, state_version = state_version + 1 WHERE id = ?",
+      space.id,
+    ),
+    tx.sql("DELETE FROM space_follows WHERE space_id = ?", space.id),
+    tx.sql("DELETE FROM space_managers WHERE space_id = ?", space.id),
+    tx.sql("DELETE FROM space_members WHERE space_id = ?", space.id),
+  );
+  for (const member of managers) {
+    tx.writes.push(
+      tx.sql("INSERT INTO space_managers(space_id, member_id) VALUES (?, ?)", space.id, member),
+    );
+  }
+  for (const member of members) {
+    tx.writes.push(
+      tx.sql(
+        "INSERT INTO space_members(space_id, member_id, joined_at) VALUES (?, ?, ?)",
+        space.id,
+        member,
+        tx.mark,
+      ),
+    );
+  }
+  tx.audit(me, "make-private", space.id, space.id);
+  for (const prior of space.managers) {
+    if (!managers.includes(prior))
+      tx.audit(me, prior === me ? "step-down" : "dismiss", prior, space.id);
+  }
+  for (const member of managers) {
+    if (!space.managers.includes(member)) tx.audit(me, "appoint", member, space.id);
+  }
+  for (const member of members) {
+    tx.audit(me, "add", member, space.id);
+    if (member !== me) {
+      tx.writes.push(
+        tx.sql(
+          "INSERT INTO notices(id, recipient_id, kind, space_id, target_id, reason, mark, created_at) VALUES (?, ?, 'admit', ?, NULL, NULL, ?, ?)",
+          opaque(),
+          member,
+          space.id,
+          tx.mark,
+          tx.now,
+        ),
+      );
+    }
+  }
 }
 
 export async function makePrivate(
@@ -299,28 +431,6 @@ export async function makePrivate(
       "请在所选成员中指定至少一位空间负责人。",
       409,
     );
-    const joined = Object.fromEntries(members.map((m) => [m, tx.revision + 1]));
-    tx.put("space", { ...space, private: true, managers, joined, follows: {} });
-    tx.effects.push({ kind: "private", subject: id, members, managers });
-    tx.audit(me.id, "make-private", id, id);
-    for (const prior of space.managers) {
-      if (!managers.includes(prior))
-        tx.audit(me.id, prior === me.id ? "step-down" : "dismiss", prior, id);
-    }
-    for (const member of managers) {
-      if (!space.managers.includes(member)) tx.audit(me.id, "appoint", member, id);
-    }
-    for (const member of members) {
-      tx.audit(me.id, "add", member, id);
-      if (member !== me.id)
-        tx.put("notice", {
-          id: opaque(),
-          kind: "admit",
-          recipient: member,
-          space: id,
-          at: tx.now,
-          revision: tx.revision + 1,
-        });
-    }
+    recordPrivateTransition(tx, me.id, space, members, managers);
   });
 }

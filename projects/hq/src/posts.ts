@@ -1,32 +1,18 @@
 import type { Env } from "../cloudflare.config.ts";
 import { signal } from "./activity.ts";
 import { type Block, body, elements, firstLine } from "./content.ts";
-import {
-  batchMap,
-  type Change,
-  parseRow,
-  parseRows,
-  readConsistent,
-  requireThat,
-  tagRevision,
-} from "./database.ts";
+import { type Change, requireThat } from "./database.ts";
 import { resolveItems } from "./drive.ts";
-import { type Asset, claimAttachments } from "./handles.ts";
-import { checksum } from "./ledger.ts";
-import { parsePostBase, postBaseStmts, type Query, readPage } from "./page.ts";
-import { attachment as isAttachment, reference as isReference } from "./projections.ts";
-import type { DriveItem, Entry, Handle, Member, Post, Space } from "./records.ts";
-import { access, memberTx, readAccess, spaceTx, writable } from "./scope.ts";
-import { opaque } from "./secrets.ts";
-import {
-  attribution,
-  bylinesOf,
-  computeEntryMeta,
-  labelReferences,
-  metaCols,
-  parseEntryMeta,
-  staticSummary,
-} from "./view-index.ts";
+import { claimAttachments } from "./handles.ts";
+import { ENTRY_COLS, type EntryRow, toEntry } from "./page.ts";
+import { POST_COLS, type PostRow, toPost } from "./post-reads.ts";
+import { reference as isReference } from "./projections.ts";
+import type { Entry, Member, Post, Space } from "./records.ts";
+import { access, memberTx, spaceTx, writable } from "./scope.ts";
+import { checksum, opaque } from "./secrets.ts";
+import { computeEntryMeta } from "./view-index.ts";
+
+export { changes, citations, history, myPosts, posts, readPost } from "./post-reads.ts";
 
 export interface Submission {
   space: string;
@@ -72,14 +58,22 @@ async function checkTargets(
   );
   if (replyTo) ids.push(replyTo);
   if (!ids.length) return;
-  const targets = await tx.getMany("entry", ids);
+  const unique = [...new Set(ids)];
+  const targets = (
+    await tx
+      .sql(
+        "SELECT id, post_id, seq, trashed FROM entries WHERE id IN (SELECT value FROM json_each(?))",
+        JSON.stringify(unique),
+      )
+      .all<{ id: string; post_id: string; seq: number; trashed: number }>()
+  ).results;
   requireThat(
-    targets.length === new Set(ids).size &&
-      targets.every((row) => !row.trashed && row.post === post && row.seq < seq),
+    targets.length === unique.length &&
+      targets.every((row) => !row.trashed && row.post_id === post && row.seq < seq),
   );
 }
 
-async function storeEntry(tx: Change, entry: Entry, plain: string) {
+async function prepareEntry(tx: Change, entry: Entry, plain: string) {
   const file = await claimAttachments(tx, entry);
   if (!plain) entry.summary = file ?? "";
   const stored: Entry = {
@@ -92,7 +86,7 @@ async function storeEntry(tx: Change, entry: Entry, plain: string) {
     "每条内容上限为 1 MB，请精简文字或拆分回复。",
     413,
   );
-  tx.put("entry", stored);
+  return stored;
 }
 
 export async function publish(env: Env, token: string, input: Submission) {
@@ -101,37 +95,78 @@ export async function publish(env: Env, token: string, input: Submission) {
     const fingerprint = await checksum(
       JSON.stringify([input.post, input.replyTo, input.title?.trim() ?? "", input.blocks]),
     );
-    const retry = await tx.get("submission", key);
+    const retry = await tx
+      .sql(
+        "SELECT space_id, post_id, entry_id, seq, fingerprint, redacted FROM submissions WHERE id = ?",
+        key,
+      )
+      .first<{
+        space_id: string | null;
+        post_id: string | null;
+        entry_id: string | null;
+        seq: number | null;
+        fingerprint: string | null;
+        redacted: number;
+      }>();
     if (retry) {
-      requireThat("space" in retry && retry.space === space.id);
+      requireThat(
+        !retry.redacted &&
+          retry.space_id === space.id &&
+          retry.post_id &&
+          retry.entry_id &&
+          retry.seq,
+      );
       requireThat(
         retry.fingerprint === fingerprint,
         "之前的内容已发布。请复制当前草稿，再编辑已发布的内容。",
         409,
       );
-      return { post: retry.post, entry: retry.entry, seq: retry.seq };
+      return { post: retry.post_id, entry: retry.entry_id, seq: retry.seq };
     }
     writable(space);
     const { blocks, plain, summary } = body(input.blocks);
     const post = input.post ?? opaque();
-    const current = await tx.get("post", post);
+    const currentRow = input.post
+      ? await tx.sql(`SELECT ${POST_COLS} FROM posts WHERE id = ?`, post).first<PostRow>()
+      : null;
+    const current = currentRow ? toPost(currentRow) : undefined;
     if (input.post) requireThat(current?.space === space.id && !current.trashed && !input.title);
     requireThat(!current?.locked, "帖子已锁定，暂时不能回复。", 409);
     const seq = (current?.last ?? 0) + 1;
     await checkTargets(tx, me, post, seq, blocks, input.replyTo);
     const entry = opaque();
-    tx.put("post", {
-      ...current,
-      id: post,
-      space: space.id,
-      created: current?.created ?? tx.now,
-      published: current?.published ?? tx.revision + 1,
-      last: seq,
-      activity: tx.revision + 1,
-    });
-    const row = {
+    if (current) {
+      tx.guard(
+        "SELECT 1 FROM posts WHERE id = ? AND trashed = 0 AND locked = 0 AND last_seq = ?",
+        post,
+        current.last,
+      );
+      tx.writes.push(
+        tx.sql(
+          "UPDATE posts SET last_seq = ?, activity_at = ?, updated_at = ? WHERE id = ?",
+          seq,
+          tx.mark,
+          tx.mark,
+          post,
+        ),
+      );
+    } else {
+      tx.writes.push(
+        tx.sql(
+          `INSERT INTO posts(id, space_id, created_at, published_at, activity_at, last_seq, locked, pinned_at, trashed, quiet_through, reactions_through, updated_at)
+           VALUES (?, ?, ?, ?, ?, 1, 0, NULL, 0, 0, 0, ?)`,
+          post,
+          space.id,
+          tx.now,
+          tx.mark,
+          tx.mark,
+          tx.mark,
+        ),
+      );
+    }
+    const row: Entry = {
       id: entry,
-      published: tx.revision + 1,
+      published: tx.mark,
       version: 1,
       post,
       space: space.id,
@@ -143,159 +178,43 @@ export async function publish(env: Env, token: string, input: Submission) {
       summary,
       replyTo: input.replyTo,
     };
-    await storeEntry(tx, row, plain);
-    await signal(tx, space, row);
+    const stored = await prepareEntry(tx, row, plain);
+    tx.writes.push(
+      tx.sql(
+        `INSERT INTO entries(
+          id, post_id, space_id, seq, author_id, reply_to_id, title, blocks, summary,
+          lead, meta, created_at, published_at, edited_at, updated_at, version, trashed, quiet_through
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 1, 0, 0)`,
+        stored.id,
+        stored.post,
+        stored.space,
+        stored.seq,
+        stored.author,
+        stored.replyTo ?? null,
+        stored.title,
+        JSON.stringify(stored.blocks),
+        stored.summary,
+        stored.lead ? JSON.stringify(stored.lead) : null,
+        stored.meta ? JSON.stringify(stored.meta) : null,
+        stored.created,
+        stored.published,
+        tx.mark,
+      ),
+    );
+    await signal(tx, space, stored);
     const result = { post, entry, seq };
-    tx.put("submission", { id: key, space: space.id, fingerprint, ...result });
+    tx.writes.push(
+      tx.sql(
+        "INSERT INTO submissions(id, space_id, post_id, entry_id, seq, fingerprint, redacted) VALUES (?, ?, ?, ?, ?, ?, 0)",
+        key,
+        space.id,
+        post,
+        entry,
+        seq,
+        fingerprint,
+      ),
+    );
     return result;
-  });
-}
-
-// Follow the opening's current blocks, never handles retained for edit history.
-function pickFirstPhoto(
-  entryId: string | null,
-  rawMeta: string | null,
-  rawBlocks: string | null,
-  handlesById: Map<string, Handle>,
-): Asset | undefined {
-  if (!entryId || (!rawMeta && !rawBlocks)) return undefined;
-  for (const id of parseEntryMeta(rawMeta, rawBlocks, false).attachments) {
-    const h = handlesById.get(id);
-    if (h?.kind === "attachment" && h.owner === entryId && h.mime.startsWith("image/")) {
-      return { id: h.id, name: h.name, mime: h.mime, bytes: h.bytes };
-    }
-  }
-  return undefined;
-}
-
-export async function posts(
-  env: Env,
-  token: string,
-  { space, order = "activity" }: { space: string; order?: "activity" | "created" },
-) {
-  return readConsistent(env, async (r) => {
-    const [actorRes, spacesRes, postsRes, repliesRes, handlesRes] = await r.batch([
-      r.actor(token),
-      r.listStmt("space"),
-      r.sql(
-        `SELECT p.id, p.created_at AS created,
-         json_extract(p.data,'$.locked') AS locked, p.pinned AS pinned,
-         p.published AS published,
-         coalesce(e.title,'') AS title,
-         coalesce(${staticSummary},'此内容不可用') AS summary,
-         e.id AS entry, ${metaCols("e.data", ["attachment"], "attBlocks")},
-         ${attribution}
-         FROM current p
-         LEFT JOIN current e ON e.kind='entry' AND e.post=p.id AND e.seq_num=1 AND e.trashed=0
-         LEFT JOIN current m ON m.kind='member' AND m.id=e.author
-         WHERE p.kind='post' AND p.space=? AND p.trashed=0`,
-        space,
-      ),
-      r.sql(
-        `SELECT post, count(*) AS n, max(published) AS activity, max(created_at) AS latest
-         FROM current WHERE kind='entry' AND space=? AND trashed=0 AND seq_num>1
-         GROUP BY post`,
-        space,
-      ),
-      r.sql(
-        `SELECT h.data FROM current e
-         JOIN current h ON h.kind='handle' AND h.owner=e.id
-         WHERE e.kind='entry' AND e.space=? AND e.seq_num=1 AND e.trashed=0
-         AND h.sub_kind='attachment'`,
-        space,
-      ),
-    ]);
-    const { visibleSpaces } = readAccess(actorRes, spacesRes, space);
-    const rawPosts = postsRes.results as {
-      id: string;
-      created: number;
-      locked: number | null;
-      pinned: number | null;
-      published: number;
-      title: string;
-      summary: string;
-      entry: string | null;
-      meta: string | null;
-      attBlocks: string | null;
-      author: string | null;
-      authorActive: number | null;
-      authorAvatar: string | null;
-    }[];
-    const replyMap = new Map(
-      (repliesRes.results as { post: string; n: number; activity: number; latest: number }[]).map(
-        (row) => [row.post, row],
-      ),
-    );
-    const handlesById = new Map(parseRows<Handle>(handlesRes).map((h) => [h.id, h]));
-
-    await labelReferences(r, visibleSpaces, rawPosts, true);
-    const sortKey = (row: (typeof rawPosts)[number]) =>
-      order === "activity" ? (replyMap.get(row.id)?.activity ?? row.published) : row.published;
-    const list = rawPosts
-      .sort((a, b) => (a.pinned ?? Infinity) - (b.pinned ?? Infinity) || sortKey(b) - sortKey(a))
-      .map(({ entry, meta, attBlocks, published: _, ...row }) => {
-        const rep = replyMap.get(row.id);
-        return {
-          ...row,
-          replies: rep?.n ?? 0,
-          lastReply: rep?.latest ?? null,
-          photo: pickFirstPhoto(entry, meta, attBlocks, handlesById),
-        };
-      });
-    return tagRevision(list, r.revision);
-  });
-}
-
-export async function readPost(env: Env, token: string, query: Query) {
-  return readConsistent(env, async (r) => {
-    const narrowView =
-      query.view === "gallery" || (query.view === "table" && !!(query.filter ?? "").trim())
-        ? query.view
-        : undefined;
-    const defaultOldest =
-      (!query.view || query.view === "discussion") &&
-      (!query.order || query.order === "oldest") &&
-      !query.cursor &&
-      !query.target;
-    const wave1 = await r.batch([
-      r.actor(token),
-      r.getStmt("post", query.id),
-      r.listStmt("space"),
-      ...postBaseStmts(r, query.id, { narrowView, defaultOldest }),
-    ]);
-    const post = parseRow<Post>(wave1[1]);
-    requireThat(post && !post.trashed);
-    const { me, visibleSpaces } = readAccess(wave1[0], wave1[2], post.space);
-    const preload = parsePostBase(wave1, 3, post.last, !!narrowView);
-    return readPage(r, env.KEY, me, post, visibleSpaces, query, preload);
-  });
-}
-
-export async function citations(
-  env: Env,
-  token: string,
-  { id, before }: { id: string; before?: number },
-) {
-  return readConsistent(env, async (r) => {
-    const [actorRes, postRes, spacesRes, entriesRes] = await r.batch([
-      r.actor(token),
-      r.getStmt("post", id),
-      r.listStmt("space"),
-      r.sql(
-        `SELECT id, seq_num AS seq, ${staticSummary} AS summary
-         FROM current e WHERE kind='entry' AND post=? AND trashed=0 ORDER BY seq_num`,
-        id,
-      ),
-    ]);
-    const post = parseRow<Post>(postRes);
-    requireThat(post && !post.trashed);
-    const { visibleSpaces } = readAccess(actorRes, spacesRes, post.space);
-    const limit = before ?? post.last + 1;
-    const results = (entriesRes.results as Pick<Entry, "id" | "seq" | "summary">[]).filter(
-      (row) => row.seq < limit,
-    );
-    await labelReferences(r, visibleSpaces, results, true);
-    return results;
   });
 }
 
@@ -307,13 +226,20 @@ function entryTx<T>(
   plan: (tx: Change, me: Member, entry: Entry, space: Space, parent: Post) => Promise<T>,
 ) {
   return memberTx(env, token, async (tx, me) => {
-    const entry = await tx.get("entry", id);
+    const entryRow = await tx
+      .sql(`SELECT ${ENTRY_COLS} FROM entries WHERE id = ?`, id)
+      .first<EntryRow>();
+    const entry = entryRow ? toEntry(entryRow) : undefined;
     requireThat(entry && !entry.trashed);
     const space = await access(tx, me, entry.space);
     writable(space);
-    const parent = await tx.get("post", entry.post);
+    const postRow = await tx
+      .sql(`SELECT ${POST_COLS} FROM posts WHERE id = ?`, entry.post)
+      .first<PostRow>();
+    const parent = postRow ? toPost(postRow) : undefined;
     requireThat(parent && !parent.trashed);
     requireThat(!parent.locked, lockMsg, 409);
+    tx.guard("SELECT 1 FROM posts WHERE id = ? AND trashed = 0 AND locked = 0", parent.id);
     return plan(tx, me, entry, space, parent);
   });
 }
@@ -331,10 +257,39 @@ export async function revise(
     async (tx, me, entry, space) => {
       requireThat(me.id === entry.author && (entry.seq === 1 || input.title === undefined));
       requireThat(input.version === entry.version, "内容已更新，请先查看最新版本。", 409);
+      tx.guard(
+        "SELECT 1 FROM entries WHERE id = ? AND version = ? AND trashed = 0",
+        entry.id,
+        entry.version,
+      );
       const { blocks, plain, summary } = body(input.blocks, entry.blocks);
       await checkTargets(tx, me, entry.post, entry.seq, blocks, undefined, entry.blocks);
-      tx.put("edition", { ...entry, id: opaque(), source: entry.id });
-      const next = {
+      tx.writes.push(
+        tx.sql(
+          `INSERT INTO entry_editions(
+            id, entry_id, post_id, space_id, seq, author_id, reply_to_id, title, blocks,
+            summary, lead, meta, created_at, published_at, edited_at, version, archived_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          opaque(),
+          entry.id,
+          entry.post,
+          entry.space,
+          entry.seq,
+          entry.author,
+          entry.replyTo ?? null,
+          entry.title,
+          JSON.stringify(entry.blocks),
+          entry.summary,
+          entry.lead ? JSON.stringify(entry.lead) : null,
+          entry.meta ? JSON.stringify(entry.meta) : null,
+          entry.created,
+          entry.published,
+          entry.edited ?? null,
+          entry.version,
+          tx.now,
+        ),
+      );
+      const next: Entry = {
         ...entry,
         blocks,
         summary,
@@ -342,84 +297,27 @@ export async function revise(
         edited: tx.now,
         version: entry.version + 1,
       };
-      await storeEntry(tx, next, plain);
-      await signal(tx, space, next, entry);
+      const stored = await prepareEntry(tx, next, plain);
+      tx.writes.push(
+        tx.sql(
+          `UPDATE entries
+           SET title = ?, blocks = ?, summary = ?, lead = ?, meta = ?,
+               edited_at = ?, updated_at = ?, version = ?
+           WHERE id = ?`,
+          stored.title,
+          JSON.stringify(stored.blocks),
+          stored.summary,
+          stored.lead ? JSON.stringify(stored.lead) : null,
+          stored.meta ? JSON.stringify(stored.meta) : null,
+          stored.edited ?? tx.now,
+          tx.mark,
+          stored.version,
+          stored.id,
+        ),
+      );
+      await signal(tx, space, stored, entry);
     },
   );
-}
-
-export async function history(env: Env, token: string, { id }: { id: string }) {
-  return readConsistent(env, async (r) => {
-    const [actorRes, entryRes, spacesRes, edRes] = await r.batch([
-      r.actor(token),
-      r.getStmt("entry", id),
-      r.listStmt("space"),
-      r.listStmt("edition", "source_ref=? ORDER BY since", id),
-    ]);
-    const entry = parseRow<Entry>(entryRes);
-    requireThat(entry && !entry.trashed);
-    const { visibleSpaces } = readAccess(actorRes, spacesRes, entry.space);
-    const versions = [...parseRows<Entry>(edRes), entry];
-    const handleIds = versions.flatMap((v) =>
-      v.blocks.filter(isAttachment).map((b) => b.data.handle),
-    );
-    const linkIds = versions.flatMap((v) => v.blocks.filter(isReference).map((b) => b.data.target));
-    const targetIds = versions.flatMap((v) => [
-      ...(v.replyTo ? [v.replyTo] : []),
-      ...elements(v.blocks).flatMap((i) => (i.kind === "citation" ? [i.entry] : [])),
-    ]);
-    const memberIds = versions.flatMap((v) => [
-      v.author,
-      ...elements(v.blocks).flatMap((i) => (i.kind === "mention" ? [i.member] : [])),
-    ]);
-    const wave2 = await batchMap(
-      r,
-      {
-        post: r.getStmt("post", entry.post),
-        handles: handleIds.length ? r.inStmt("handle", handleIds) : undefined,
-        links: linkIds.length ? r.itemsIn(linkIds, visibleSpaces) : undefined,
-        targets: targetIds.length
-          ? r.sql(
-              `SELECT id, author, seq_num AS seq, ${staticSummary} AS summary
-               FROM current e WHERE kind='entry' AND post=? AND trashed=0
-               AND id IN (SELECT value FROM json_each(?))`,
-              entry.post,
-              JSON.stringify([...new Set(targetIds)]),
-            )
-          : undefined,
-        members: memberIds.length ? r.inStmt("member", memberIds) : undefined,
-      },
-      !targetIds.length,
-    );
-    const parent = wave2.post ? parseRow<Post>(wave2.post) : undefined;
-    requireThat(parent && !parent.trashed);
-    const assets: Record<string, Asset> = Object.fromEntries(
-      (wave2.handles ? parseRows<Handle>(wave2.handles) : [])
-        .filter((h) => h.kind === "attachment" && h.owner === entry.id)
-        .map(({ id: hid, name, bytes, mime }) => [hid, { id: hid, name, bytes, mime }]),
-    );
-    const links: Record<string, DriveItem> = Object.fromEntries(
-      (wave2.links ? parseRows<DriveItem>(wave2.links) : []).map((i) => [i.id, i]),
-    );
-    const targetRows = (wave2.targets?.results ?? []) as Pick<
-      Entry,
-      "author" | "id" | "seq" | "summary"
-    >[];
-    const members = wave2.members ? parseRows<Member>(wave2.members) : [];
-    const extraAuthors = targetRows
-      .map((t) => t.author)
-      .filter((a) => !members.some((m) => m.id === a));
-    const needsLabels = targetRows.some((t) => !t.summary);
-    if (extraAuthors.length) {
-      const [extraRes] = await r.batch([r.inStmt("member", extraAuthors)], {
-        verify: !needsLabels,
-      });
-      members.push(...parseRows<Member>(extraRes));
-    }
-    await labelReferences(r, visibleSpaces, targetRows, true);
-    const targets = Object.fromEntries(targetRows.map((row) => [row.id, row]));
-    return { versions, assets, links, targets, bylines: bylinesOf(members) };
-  });
 }
 
 export async function react(
@@ -429,20 +327,44 @@ export async function react(
 ) {
   return entryTx(env, token, id, "帖子已锁定，暂时不能回应。", async (tx, me, entry, _, parent) => {
     requireThat(["👍", "👀", "❤", "🎉", "🤔"].includes(symbol));
-    const key = [id, me.id, symbol].join(":");
-    const current = await tx.get("reaction", key);
-    if (!!current === active) return;
-    tx.put("post", { ...parent, reactionsThrough: tx.revision + 1 });
-    if (!active) tx.remove("reaction", key);
-    else
-      tx.put("reaction", {
-        id: key,
-        entry: id,
-        member: me.id,
-        post: entry.post,
-        space: entry.space,
+    const current = await tx
+      .sql(
+        "SELECT 1 FROM reactions WHERE entry_id = ? AND member_id = ? AND symbol = ?",
+        id,
+        me.id,
         symbol,
-      });
+      )
+      .first();
+    if (Boolean(current) === active) return;
+    tx.writes.push(
+      tx.sql(
+        "UPDATE posts SET reactions_through = ?, updated_at = ? WHERE id = ?",
+        tx.mark,
+        tx.mark,
+        parent.id,
+      ),
+    );
+    if (!active) {
+      tx.writes.push(
+        tx.sql(
+          "DELETE FROM reactions WHERE entry_id = ? AND member_id = ? AND symbol = ?",
+          id,
+          me.id,
+          symbol,
+        ),
+      );
+    } else {
+      tx.writes.push(
+        tx.sql(
+          "INSERT OR IGNORE INTO reactions(entry_id, member_id, symbol, post_id, space_id) VALUES (?, ?, ?, ?, ?)",
+          id,
+          me.id,
+          symbol,
+          entry.post,
+          entry.space,
+        ),
+      );
+    }
   });
 }
 
@@ -453,9 +375,13 @@ function stewardPost(
   plan: (tx: Change, me: Member, post: Post) => Promise<void>,
 ) {
   return memberTx(env, token, async (tx, me) => {
-    const post = await tx.get("post", id);
+    const postRow = await tx
+      .sql(`SELECT ${POST_COLS} FROM posts WHERE id = ?`, id)
+      .first<PostRow>();
+    const post = postRow ? toPost(postRow) : undefined;
     requireThat(post && !post.trashed);
     writable(await access(tx, me, post.space, true));
+    tx.guard("SELECT 1 FROM posts WHERE id = ? AND trashed = 0", post.id);
     await plan(tx, me, post);
   });
 }
@@ -466,22 +392,35 @@ export async function lock(
   { id, locked, reason }: { id: string; locked: boolean; reason?: string },
 ) {
   return stewardPost(env, token, id, async (tx, me, post) => {
-    if (!!post.locked === locked) return;
+    if (Boolean(post.locked) === locked) return;
     const kind = locked ? "lock" : "unlock";
-    tx.put("post", { ...post, locked });
+    tx.writes.push(
+      tx.sql(
+        "UPDATE posts SET locked = ?, updated_at = ? WHERE id = ?",
+        Number(locked),
+        tx.mark,
+        id,
+      ),
+    );
     tx.audit(me.id, kind, id, post.space);
-    const [first] = await tx.list("entry", "post=? AND seq_num=1", id);
-    if (first?.author && first.author !== me.id)
-      tx.put("notice", {
-        id: opaque(),
-        recipient: first.author,
-        kind,
-        target: id,
-        space: post.space,
-        revision: tx.revision + 1,
-        at: tx.now,
-        reason: reason?.trim(),
-      });
+    const first = await tx
+      .sql("SELECT author_id FROM entries WHERE post_id = ? AND seq = 1", id)
+      .first<{ author_id: string }>();
+    if (first?.author_id && first.author_id !== me.id) {
+      tx.writes.push(
+        tx.sql(
+          "INSERT INTO notices(id, recipient_id, kind, space_id, target_id, reason, mark, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          opaque(),
+          first.author_id,
+          kind,
+          post.space,
+          id,
+          reason?.trim() ?? null,
+          tx.mark,
+          tx.now,
+        ),
+      );
+    }
   });
 }
 
@@ -491,137 +430,28 @@ export async function pin(
   { id, pinned }: { id: string; pinned: boolean },
 ) {
   return stewardPost(env, token, id, async (tx, me, post) => {
-    if (!!post.pinned === pinned) return;
+    if (Boolean(post.pinned) === pinned) return;
     if (pinned) {
-      const current = await tx.list("post", "space=? AND pinned IS NOT NULL", post.space);
-      requireThat(current.length < 3, "已置顶 3 篇帖子，请先取消置顶其中一篇。", 409);
-    }
-    tx.put("post", { ...post, pinned: pinned ? tx.revision + 1 : undefined });
-    tx.audit(me.id, pinned ? "pin" : "unpin", id, post.space);
-  });
-}
-
-export async function changes(
-  env: Env,
-  token: string,
-  query: Query & { after: number; through: number; versions: Record<string, number> },
-) {
-  const { id, after, through } = query;
-  const versionIds = Object.keys(query.versions);
-  return readConsistent(env, async (r) => {
-    const stmts: D1PreparedStatement[] = [
-      r.actor(token),
-      r.getStmt("post", id),
-      r.listStmt("space"),
-      r.sql(
-        `SELECT id, min(seq_num) AS seq, count(*) AS count FROM current
-         WHERE kind='entry' AND post=? AND seq_num>? AND trashed=0`,
-        id,
-        after,
-      ),
-      r.sql(
-        `SELECT 1 FROM current WHERE since>? AND kind IN ('entry','anchor') AND post=? AND seq_num<=?
-         UNION ALL SELECT 1 FROM current WHERE kind='member' AND since>? LIMIT 1`,
-        through,
-        id,
-        after,
-        through,
-      ),
-    ];
-    if (versionIds.length) stmts.push(r.inStmt("item", versionIds, "removed IS NULL"));
-    const wave1 = await r.batch(stmts);
-    const post = parseRow<Post>(wave1[1]);
-    requireThat(post && !post.trashed);
-    const { me, visibleSpaces } = readAccess(wave1[0], wave1[2], post.space);
-    const visibleSet = new Set(visibleSpaces);
-    const next = wave1[3].results[0] as { id: string | null; count: number } | undefined;
-    const linkItems = versionIds.length
-      ? parseRows<DriveItem>(wave1[5]).filter((item) => visibleSet.has(item.space))
-      : [];
-    const linkMap = new Map(linkItems.map((i) => [i.id, i]));
-    const stale = versionIds.some(
-      (key) => query.versions[key] !== (linkMap.get(key)?.version ?? 0),
-    );
-    const reading =
-      wave1[4].results.length > 0 || stale || (post.reactionsThrough ?? 0) > through
-        ? await readPage(
-            r,
-            env.KEY,
-            me,
-            { ...post, last: Math.min(after, post.last) },
-            visibleSpaces,
-            query,
-            undefined,
-            true,
-          )
-        : undefined;
-    return {
-      locked: !!post.locked,
-      through: r.revision,
-      count: next?.count ?? 0,
-      first: next?.id ?? undefined,
-      reading,
-    };
-  });
-}
-
-export async function myPosts(env: Env, token: string) {
-  return readConsistent(env, async (r) => {
-    const [actorRes, spacesRes, postsRes] = await r.batch([
-      r.actor(token),
-      r.listStmt("space"),
-      r.sql(
-        `SELECT p.id, p.created_at AS created,
-         p.space AS space, e.title AS title,
-         ${staticSummary} AS summary, e.id AS entry,
-         ${metaCols("e.data", ["attachment"], "attBlocks")}
-         FROM current s
-         JOIN current m ON m.kind='member' AND m.id=s.member_ref
-         JOIN current e ON e.kind='entry' AND e.author=m.id AND e.seq_num=1 AND e.trashed=0
-         JOIN current p ON p.kind='post' AND p.id=e.post AND p.trashed=0
-         WHERE s.kind='session' AND s.id=? AND s.expires>? AND m.active=1
-         ORDER BY e.published DESC`,
-        token,
-        r.now,
-      ),
-    ]);
-    const { visibleSpaces } = readAccess(actorRes, spacesRes);
-    const visibleSet = new Set(visibleSpaces);
-    const rows = (
-      postsRes.results as {
-        id: string;
-        created: number;
-        space: string;
-        title: string;
-        summary: string;
-        entry: string;
-        meta: string | null;
-        attBlocks: string | null;
-      }[]
-    ).filter((row) => visibleSet.has(row.space));
-
-    const attEntryIds = rows
-      .filter((row) => row.attBlocks || row.meta?.includes('"attachments"'))
-      .map((row) => row.entry);
-    const handlesById = new Map<string, Handle>();
-    if (attEntryIds.length) {
-      const needsLabels = rows.some((row) => !row.summary);
-      const [hRes] = await r.batch(
-        [
-          r.sql(
-            "SELECT data FROM current WHERE kind='handle' AND owner IN (SELECT value FROM json_each(?))",
-            JSON.stringify(attEntryIds),
-          ),
-        ],
-        { verify: !needsLabels },
+      const count = await tx
+        .sql(
+          "SELECT count(*) AS n FROM posts WHERE space_id = ? AND trashed = 0 AND pinned_at IS NOT NULL",
+          post.space,
+        )
+        .first<{ n: number }>();
+      requireThat((count?.n ?? 0) < 3, "已置顶 3 篇帖子，请先取消置顶其中一篇。", 409);
+      tx.postGuard(
+        "SELECT 1 WHERE (SELECT count(*) FROM posts WHERE space_id = ? AND trashed = 0 AND pinned_at IS NOT NULL) <= 3",
+        post.space,
       );
-      for (const h of parseRows<Handle>(hRes)) handlesById.set(h.id, h);
     }
-    await labelReferences(r, visibleSpaces, rows, true);
-    const list = rows.map(({ entry, meta, attBlocks, ...row }) => ({
-      ...row,
-      photo: pickFirstPhoto(entry, meta, attBlocks, handlesById),
-    }));
-    return tagRevision(list, r.revision);
+    tx.writes.push(
+      tx.sql(
+        "UPDATE posts SET pinned_at = ?, updated_at = ? WHERE id = ?",
+        pinned ? tx.mark : null,
+        tx.mark,
+        id,
+      ),
+    );
+    tx.audit(me.id, pinned ? "pin" : "unpin", id, post.space);
   });
 }

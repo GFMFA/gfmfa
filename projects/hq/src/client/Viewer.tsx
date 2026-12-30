@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { Asset } from "../handles.ts";
 import type { DriveItem } from "../records.ts";
 import { useLoad } from "./api.ts";
 import { Dialog, ErrorText, Loading } from "./Controls.tsx";
@@ -15,53 +14,8 @@ import {
 import { fileSize, Icon } from "./ui.tsx";
 import "./viewer.css";
 
-function Pdf({ url, asset }: { url: string; asset: Asset }) {
-  const channel = useRef<MessagePort | undefined>(undefined);
-  useEffect(() => () => channel.current?.close(), []);
-  function connect(frame: HTMLIFrameElement) {
-    channel.current?.close();
-    const { port1, port2 } = new MessageChannel();
-    channel.current = port1;
-    port1.onmessage = async ({ data }) => {
-      const { begin, end } = data;
-      if (
-        !Number.isSafeInteger(begin) ||
-        !Number.isSafeInteger(end) ||
-        begin < 0 ||
-        begin >= end ||
-        end > asset.bytes
-      )
-        return;
-      try {
-        const result = await fetch(url, {
-          headers: { Range: `bytes=${begin}-${end - 1}` },
-          credentials: "include",
-        });
-        if (result.status !== 206 && !(result.status === 200 && begin === 0 && end === asset.bytes))
-          throw new Error();
-        const buffer = await result.arrayBuffer();
-        if (buffer.byteLength !== end - begin) throw new Error();
-        port1.postMessage({ begin, buffer }, [buffer]);
-      } catch {
-        port1.postMessage({ begin });
-      }
-    };
-    frame.contentWindow?.postMessage(asset.bytes, "*", [port2]);
-  }
-  return (
-    <iframe
-      className="original"
-      title={asset.name}
-      src={`${new URL(url).origin}/pdf.html`}
-      sandbox="allow-scripts"
-      onLoad={(e) => connect(e.currentTarget)}
-    />
-  );
-}
-
 function Full({ url, asset }: { url?: string; asset: Picture }) {
   const [state, set] = useState<"loading" | "ready" | "failed">("loading");
-  if (asset.mime === "application/pdf") return url ? <Pdf url={url} asset={asset} /> : null;
   if (!asset.mime.startsWith("image/")) return <p>此格式暂不支持预览，请下载原件查看。</p>;
   if (state === "failed")
     return <ErrorText message="无法显示图片，请重试或下载原件。" retry={() => set("loading")} />;
@@ -102,13 +56,7 @@ export function Viewer({
   return (
     <Dialog
       dismissOnOutside
-      title={
-        current.mime.startsWith("image/")
-          ? "图片预览"
-          : current.mime === "application/pdf"
-            ? "文件预览"
-            : current.name
-      }
+      title={current.mime.startsWith("image/") ? "图片预览" : current.name}
       close={close}
     >
       <Preview current={current} sequence={{ files, index, move }} close={close} />
@@ -123,7 +71,7 @@ export function Preview({
   close,
 }: {
   current: Picture | undefined;
-  expectedKind?: "image" | "pdf" | "file";
+  expectedKind?: "image" | "file";
   sequence?: Sequence;
   close: () => void;
 }) {
@@ -146,19 +94,16 @@ export function Preview({
   }, [files, index, last, move]);
   const url = origin && current ? `${origin}/m/${current.id}` : undefined;
   const image = current ? current.mime.startsWith("image/") : expectedKind === "image";
-  const pdf = current ? current.mime === "application/pdf" : expectedKind === "pdf";
-  const downloadOnly = !image && !pdf;
+  const downloadOnly = !image;
   return (
-    <div
-      className={image ? "viewer lightbox" : downloadOnly ? "viewer download-only" : "viewer pdf"}
-    >
+    <div className={image ? "viewer lightbox" : "viewer download-only"}>
       {!current &&
         (downloadOnly ? (
           <p className="download-loading" role="status">
             正在读取网盘…
           </p>
         ) : (
-          <span className={pdf ? "pdf-loading" : "image-loading"} role="status">
+          <span className="image-loading" role="status">
             正在读取网盘…
           </span>
         ))}
@@ -285,13 +230,7 @@ export function Inspect({
   const file = current && driveFile(current);
   const isFolder = item.kind === "folder";
   const expectedKind =
-    item.kind === "file"
-      ? item.mime?.startsWith("image/")
-        ? "image"
-        : item.mime === "application/pdf"
-          ? "pdf"
-          : "file"
-      : undefined;
+    item.kind === "file" ? (item.mime?.startsWith("image/") ? "image" : "file") : undefined;
   return (
     <Dialog dismissOnOutside title={current?.name ?? "网盘预览"} close={close}>
       {file || (!data && !error && expectedKind) ? (

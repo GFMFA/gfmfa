@@ -26,7 +26,6 @@
   "dependencies": {
     "@noble/hashes": "^2.5.1",
     "marked": "^18.4.4",
-    "pdfjs-dist": "^6.5.438",
     "prosemirror-commands": "^1.7.3",
     "prosemirror-history": "^1.5.3",
     "prosemirror-inputrules": "^1.7.0",

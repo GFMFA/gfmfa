@@ -1,5 +1,12 @@
 import { type Block, elements, type Lead } from "./content.ts";
-import { type BatchReader, batchMap, parseRows } from "./database.ts";
+import {
+  type BatchReader,
+  batchMap,
+  type DriveItemRow,
+  type MemberRow,
+  toDriveItem,
+  toMember,
+} from "./database.ts";
 import {
   attachment as isAttachment,
   prose as isProse,
@@ -25,16 +32,9 @@ export function sentence(
     .slice(0, 160);
 }
 
-const authorName = `coalesce(nullif(json_extract(m.data,'$.displayName'),''),json_extract(m.data,'$.realName'))`;
-export const attribution = `${authorName} AS author, m.active AS authorActive, CASE WHEN m.active THEN json_extract(m.data,'$.avatar') END AS authorAvatar`;
-// Don't use a partial sentence without its mentions or citations.
-export const staticSummary = `CASE WHEN json_extract(e.data,'$.lead') IS NULL THEN json_extract(e.data,'$.summary') ELSE '' END`;
-
-// Compact precomputed meta with fallback to blocks only for pre-migration rows.
-export function metaCols(col: string, patterns: string[], blocksAlias = "blocks") {
-  const cond = patterns.map((p) => `instr(${col},'"${p}"')>0`).join(" OR ");
-  return `json_extract(${col},'$.meta') AS meta, CASE WHEN json_extract(${col},'$.meta') IS NULL AND (${cond}) THEN json_extract(${col},'$.blocks') END AS ${blocksAlias}`;
-}
+const authorName = "coalesce(nullif(m.display_name, ''), m.real_name)";
+export const attribution = `${authorName} AS author, m.active AS authorActive, CASE WHEN m.active = 1 THEN m.avatar_handle_id END AS authorAvatar`;
+export const staticSummary = "CASE WHEN e.lead IS NULL THEN e.summary ELSE '' END";
 
 export function bylinesOf(members: Iterable<Member>) {
   return Object.fromEntries(
@@ -81,37 +81,26 @@ export function computeEntryMeta(blocks: Block[]): EntryMeta | undefined {
   return meta.attachments || meta.links || meta.urls ? meta : undefined;
 }
 
-export function parseEntryMeta(
-  rawMeta: string | null,
-  rawBlocks: string | null,
-  includeUrls: boolean,
-) {
-  if (rawMeta) {
-    const m = JSON.parse(rawMeta) as EntryMeta;
-    return {
-      attachments: m.attachments ?? [],
-      links: m.links ?? [],
-      urls: includeUrls ? (m.urls ?? []) : [],
-    };
-  }
-  return rawBlocks
-    ? extractBlockMeta(JSON.parse(rawBlocks) as Block[], includeUrls)
-    : { attachments: [] as string[], links: [] as string[], urls: [] as string[] };
+export function parseEntryMeta(rawMeta: string | null, includeUrls: boolean) {
+  if (!rawMeta) return { attachments: [] as string[], links: [] as string[], urls: [] as string[] };
+  const m = JSON.parse(rawMeta) as EntryMeta;
+  return {
+    attachments: m.attachments ?? [],
+    links: m.links ?? [],
+    urls: includeUrls ? (m.urls ?? []) : [],
+  };
 }
 
-const ENTRY_REF_SQL = `SELECT id, post, json_extract(data,'$.lead') AS lead, ${metaCols("data", ["reference"])}
-  FROM current WHERE kind='entry' AND id IN (SELECT value FROM json_each(?))`;
+const ENTRY_REF_SQL = `SELECT id, post_id AS post, lead, meta
+  FROM entries WHERE id IN (SELECT value FROM json_each(?))`;
 
 type RawRefRow = {
   id: string;
   post: string;
   lead: string | null;
   meta: string | null;
-  blocks: string | null;
 };
 
-// Unified batched reference labeling for both ReadSession and Change.
-// Resolves Drive item names and member mentions at read time without copying.
 export async function labelReferences(
   r: BatchReader,
   visibleSpaces: string[],
@@ -133,7 +122,7 @@ export async function labelReferences(
       post: row.post,
       lead,
       refs: leadRefs(lead),
-      target: parseEntryMeta(row.meta, row.blocks, false).links[0] ?? null,
+      target: parseEntryMeta(row.meta, false).links[0] ?? null,
     };
   });
   const targetIds = [...new Set(parsed.flatMap((row) => (row.target ? [row.target] : [])))];
@@ -146,13 +135,15 @@ export async function labelReferences(
       items: targetIds.length ? r.itemsIn(targetIds, visibleSpaces) : undefined,
       members: memberIds.length
         ? r.sql(
-            "SELECT data FROM current WHERE kind='member' AND id IN (SELECT value FROM json_each(?))",
+            `SELECT id, email, real_name, display_name, bio, contacts, avatar_handle_id,
+             org_admin, active, activation_at, profile_version, auth_version, name_keys
+             FROM members WHERE id IN (SELECT value FROM json_each(?))`,
             JSON.stringify(memberIds),
           )
         : undefined,
       citations: citationIds.length
         ? r.sql(
-            "SELECT id, post, seq_num AS seq FROM current WHERE kind='entry' AND id IN (SELECT value FROM json_each(?)) AND trashed=0",
+            "SELECT id, post_id AS post, seq FROM entries WHERE id IN (SELECT value FROM json_each(?)) AND trashed = 0",
             JSON.stringify(citationIds),
           )
         : undefined,
@@ -160,9 +151,14 @@ export async function labelReferences(
     verifyFinal,
   );
   const targets = wave.items
-    ? Object.fromEntries(parseRows<DriveItem>(wave.items).map((i) => [i.id, i]))
+    ? Object.fromEntries(
+        (wave.items.results as DriveItemRow[]).map((row) => {
+          const item = toDriveItem(row);
+          return [item.id, item];
+        }),
+      )
     : {};
-  const names = wave.members ? bylinesOf(parseRows<Member>(wave.members)) : {};
+  const names = wave.members ? bylinesOf((wave.members.results as MemberRow[]).map(toMember)) : {};
   const cited = (wave.citations?.results ?? []) as { id: string; post: string; seq: number }[];
   const byPost = new Map(
     Array.from(
@@ -186,37 +182,30 @@ export async function labelReferences(
   return versions;
 }
 
-export interface ReplyCardRow {
+export interface ReplySummaryRow {
   id: string;
   author: string;
   created: number;
   summary: string;
   lead: string | null;
   meta: string | null;
-  blocks: string | null;
 }
 
-// Pulls compact precomputed meta (omitting full prose blocks, and omitting
-// source URLs for Gallery) so 500-reply views stay inside Workers' memory budget.
-export function replyCardsSql(post: string, includeUrls = true) {
-  const metaExpr = includeUrls
-    ? metaCols("e.data", ["attachment", "reference", "web"])
-    : `json_remove(json_extract(e.data,'$.meta'),'$.urls') AS meta, CASE WHEN json_extract(e.data,'$.meta') IS NULL AND (instr(e.data,'"attachment"')>0 OR instr(e.data,'"reference"')>0) THEN json_extract(e.data,'$.blocks') END AS blocks`;
+export function replySummarySql(post: string) {
   return {
-    sql: `SELECT e.id, e.created_at AS created,
-      json_extract(e.data,'$.summary') AS summary, json_extract(e.data,'$.lead') AS lead,
-      ${metaExpr},
+    sql: `SELECT e.id, e.created_at AS created, e.summary, e.lead, e.meta,
       ${authorName} AS author
-      FROM current e JOIN current m ON m.kind='member' AND m.id=e.author
-      WHERE e.kind='entry' AND e.post=? AND e.seq_num>1 AND e.trashed=0`,
+      FROM entries e
+      JOIN members m ON m.id = e.author_id
+      WHERE e.post_id = ? AND e.seq > 1 AND e.trashed = 0`,
     args: [post] as const,
   };
 }
 
-export function filterCards(
+export function filterReplies(
   rows: Position[],
   entries: Link[],
-  cards: ReplyCardRow[],
+  cards: ReplySummaryRow[],
   handles: Map<string, Handle>,
   links: Record<string, DriveItem>,
   names: Record<string, { name: string }>,
@@ -229,7 +218,7 @@ export function filterCards(
   );
   const parsed = new Map(
     cards.map((card) => {
-      const meta = parseEntryMeta(card.meta, card.blocks, view === "table");
+      const meta = parseEntryMeta(card.meta, view === "table");
       const summary =
         term && card.lead
           ? sentence(JSON.parse(card.lead) as Lead, names, targetsById)

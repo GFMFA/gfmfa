@@ -73,7 +73,6 @@ interface Draft {
   parts: Part[];
   uploads: DraftFile[];
   caret?: { id: string; position: number };
-  block?: Prose;
 }
 
 function useInitialDraft({ me, space, post, shared, edit, replyTo, assets = {} }: Destination) {
@@ -99,14 +98,6 @@ function useInitialDraft({ me, space, post, shared, edit, replyTo, assets = {} }
     };
     draft.parts ??= [];
     draft.uploads ??= [];
-    // Older local drafts kept a single editable paragraph and new uploads outside the sequence.
-    if (draft.block) {
-      const body = draft.block;
-      const index = draft.parts.findIndex((p) => p.id === body.id);
-      if (index < 0) draft.parts.unshift(body);
-      else draft.parts[index] = body;
-      delete draft.block;
-    }
     if (
       shared &&
       !draft.parts.some((p) => "type" in p && reference(p) && p.data.target === shared.id)

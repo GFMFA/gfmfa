@@ -1,28 +1,9 @@
-dialog:has(.viewer.pdf) {
-  width: min(870px, calc(100% - 32px));
-  max-height: calc(100dvh - 24px);
-  padding: 14px;
-}
-dialog:has(.viewer.pdf, .lightbox) h2 {
+dialog:has(.lightbox) h2 {
   position: absolute;
   width: 1px;
   height: 1px;
   overflow: hidden;
   clip-path: inset(50%);
-}
-.viewer iframe,
-.pdf-loading {
-  display: block;
-  width: 100%;
-  height: min(68dvh, 630px);
-  border: 1px solid var(--line);
-  background: var(--chip);
-}
-.pdf-loading {
-  display: grid;
-  place-items: center;
-  color: var(--muted);
-  font-size: 13px;
 }
 .download-loading {
   color: var(--muted);
@@ -213,14 +194,6 @@ dialog:has(.viewer.lightbox)::backdrop {
     0 16px 40px rgb(0 0 0 / 0.55);
 }
 @media (max-width: 767px), (pointer: coarse) {
-  dialog:has(.viewer.pdf) {
-    padding: 8px;
-    width: min(870px, 100vw - 16px);
-    max-width: none;
-  }
-  .viewer iframe {
-    height: min(68dvh, 100dvh - 156px);
-  }
   .viewer .viewer-tools {
     margin-top: 8px;
     gap: 8px 6px;

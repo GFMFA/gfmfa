@@ -1,12 +1,12 @@
 # Release HQ
 
-Merges to `main` that touch HQ or shared workspace inputs trigger [the HQ workflow](../../../.github/workflows/hq.yml). The workflow runs typecheck, unit tests, browser tests, D1 migrations, and a Worker deploy that keeps existing Cloudflare Worker secrets intact. First-time provisioning and secret rotation run locally from `projects/hq`.
+Merges to `main` that touch HQ or shared workspace inputs trigger [the HQ workflow](../../../.github/workflows/hq.yml). The workflow runs typecheck, build, unit tests, Chromium browser tests, D1 migrations, and a Worker deploy that keeps existing Cloudflare Worker secrets intact. First-time provisioning, database cutover, and secret rotation run locally from `projects/hq`.
 
 Keep a private inventory of the Cloudflare account, resource identifiers, domains, sender, Google OAuth grant, and operator custody outside this repository. Keep all credentials out of Git, build logs, and public issues.
 
 ## First installation
 
-Provision one installation on Cloudflare Workers Paid with a dedicated D1 database and a private R2 Standard bucket. Keep R2 managed access (`r2.dev`) disabled and attach no custom domains to the bucket. Preserve objects under `ledger/` and `fences/` indefinitely, and add a one-day expiration rule limited to `cold/` so abandoned restore imports clear automatically. See [R2 lifecycle rules](https://developers.cloudflare.com/r2/buckets/object-lifecycles/).
+Provision one installation on Cloudflare Workers Paid with a dedicated D1 database and a private R2 Standard bucket. Keep R2 managed access (`r2.dev`) disabled and attach no custom domains to the bucket. Add one native R2 lifecycle expiration rule limited to the `backups/` prefix with a 90-day age limit so daily gzipped JSON snapshots expire automatically without retention code in HQ. See [R2 lifecycle rules](https://developers.cloudflare.com/r2/buckets/object-lifecycles/).
 
 ### Build settings
 
@@ -30,7 +30,7 @@ Supply a private JSON file with these string keys on the first deploy or during 
 | Secret | Value |
 | --- | --- |
 | `OWNER` | Lowercase email address authorized to establish the first Org Admin. |
-| `KEY` | Fresh 256-bit secret for this installation. Keep it stable across ordinary releases because rotation invalidates outstanding codes, cursors, and copy confirmations. |
+| `KEY` | Fresh 256-bit secret for this installation. Keep it stable across ordinary releases because rotation invalidates outstanding verification codes and copy confirmations. |
 | `FROM` | Sender address on a domain verified for [Cloudflare Email Sending](https://developers.cloudflare.com/email-service/configuration/send-bindings/). |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` | Credentials for the operator's consumer Google Drive using External Production OAuth, [offline access](https://developers.google.com/identity/protocols/oauth2/web-server#offline), and the [drive.file scope](https://developers.google.com/workspace/drive/api/guides/api-specific-auth). |
 | `DRIVE_ROOT` | Dedicated empty Folder ID accessible under that grant, outside Trash, with `canAddChildren` enabled. |
@@ -42,14 +42,23 @@ Verify the Google Drive account's [storage quota and maximum upload size](https:
 Run these commands from `projects/hq` after verifying the target account and bindings:
 
 1. Check pending schema changes in [migrations](../migrations/) with `pnpm exec cf d1 migrations list $env:HQ_D1_ID`, then apply them with `pnpm exec cf d1 migrations apply $env:HQ_D1_ID`. Confirm a second list returns empty.
-2. Build and preview with `pnpm exec cf build` and `pnpm exec cf deploy --prebuilt --dry-run --no-provision`. Verify both custom domains, `DB`, `VAULT`, `MAINTENANCE`, `MAX_BYTES`, `ORG_SHORT_NAME`, static asset routing, and the minute Cron trigger.
+2. Build and preview with `pnpm exec cf build` and `pnpm exec cf deploy --prebuilt --dry-run --no-provision`. Verify both custom domains, `DB`, `VAULT`, `MAINTENANCE`, `MAX_BYTES`, `ORG_SHORT_NAME`, static asset routing, and the 5-minute Cron trigger (`*/5 * * * *`).
 3. Publish the inspected build with `pnpm exec cf deploy --prebuilt --no-provision --secrets-file $secretsFile`.
 4. Verify a neutral invitation page on `/join/<uuid>`, `401` with `private, no-store` on unauthenticated media requests, and one scheduled Cron result after propagation.
 5. Have the configured `OWNER` complete first sign-in to establish the sole initial Org Admin and Commons. A sealed installation stays sealed even if `OWNER` changes.
 
+## Clean-sheet D1 cutover gate
+
+The Worker fails closed with HTTP `503` whenever the `installation` metadata table is missing or holds an incompatible `schema_version`. Before merging any breaking schema rewrite into `main`:
+
+1. Set the `hq` GitHub Environment variable `HQ_MAINTENANCE` to `closed` and dispatch [the HQ workflow](../../../.github/workflows/hq.yml) so both origins stop serving traffic before the cutover begins.
+2. Provision a fresh empty D1 database or reset the empty Day-0 D1 database, update `HQ_D1_ID` in the `hq` Environment if provisioning a new database, and configure the R2 bucket's 90-day lifecycle expiration rule on `backups/` while clearing retired legacy prefixes.
+3. Merge the schema change to `main` so [the HQ workflow](../../../.github/workflows/hq.yml) applies [migrations](../migrations/) and deploys the closed Worker against the fresh relational schema.
+4. Confirm `status` via [the operator guide](operations.md) reports `schemaVersion: 2`, set `HQ_MAINTENANCE` back to `open`, dispatch [the HQ workflow](../../../.github/workflows/hq.yml), and have `OWNER` complete verified-email bootstrap.
+
 ## Continuous deployment
 
-[The HQ workflow](../../../.github/workflows/hq.yml) gates every `main` deploy on HQ typecheck, unit tests, Chromium browser tests, and a built-binding check. It deploys using the `hq` GitHub Environment, restricted to `main`, and runs `cf deploy --prebuilt --no-provision --force` without `--secrets-file` so Cloudflare preserves all Worker secrets.
+[The HQ workflow](../../../.github/workflows/hq.yml) gates every `main` deploy on HQ typecheck, build, unit tests, Chromium browser tests, and a built-binding check. It deploys using the `hq` GitHub Environment, restricted to `main`, and runs `cf deploy --prebuilt --no-provision --force` without `--secrets-file` so Cloudflare preserves all Worker secrets.
 
 Store non-public deployment handles in the `hq` GitHub Environment as secrets so public repository logs never expose them: `CLOUDFLARE_API_TOKEN` (scoped to HQ Workers, D1, R2 read, Email Sending read, and the target zone's routes and DNS), `HQ_D1_ID`, `HQ_R2_BUCKET`, `ORIGIN`, `MEDIA_ORIGIN`, `MAX_BYTES`, and `ORG_SHORT_NAME`. Keep `CLOUDFLARE_ACCOUNT_ID` at the repository level for shared Cloudflare projects. Never store `KEY`, `OWNER`, `FROM`, `DRIVE_ROOT`, or Google OAuth secrets in GitHub.
 

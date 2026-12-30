@@ -1,18 +1,23 @@
-import { elements, type Lead } from "./content.ts";
-import { parseRows, type ReadSession, requireThat } from "./database.ts";
-import type { Asset } from "./handles.ts";
+import { type Block, elements, type Lead } from "./content.ts";
+import {
+  type DriveItemRow,
+  type MemberRow,
+  type ReadSession,
+  requireThat,
+  toDriveItem,
+  toMember,
+} from "./database.ts";
+import { type Asset, HANDLE_COLS, type HandleRow, toHandle } from "./handles.ts";
 import { attachment as isAttachment, reference as isReference } from "./projections.ts";
 import { discussion, type Link, type Order, type Position } from "./reading.ts";
-import type { DriveItem, Entry, Handle, Member, Post, Reaction } from "./records.ts";
-import { digest, same } from "./secrets.ts";
+import type { DriveItem, Entry, EntryMeta, Handle, Member, Post, Reaction } from "./records.ts";
 import {
   bylinesOf,
-  filterCards,
+  filterReplies,
   leadRefs,
-  metaCols,
   parseEntryMeta,
-  type ReplyCardRow,
-  replyCardsSql,
+  type ReplySummaryRow,
+  replySummarySql,
   sentence,
   staticSummary,
 } from "./view-index.ts";
@@ -26,20 +31,86 @@ export interface Query {
   cursor?: string;
 }
 
+export interface EntryRow {
+  id: string;
+  post_id: string;
+  space_id: string;
+  seq: number;
+  author_id: string;
+  reply_to_id: string | null;
+  title: string;
+  blocks: string;
+  summary: string;
+  lead: string | null;
+  meta: string | null;
+  created_at: number;
+  published_at: number;
+  edited_at: number | null;
+  version: number;
+  trashed: number;
+  quiet_through: number;
+}
+
+export const ENTRY_COLS = `id, post_id, space_id, seq, author_id, reply_to_id, title, blocks,
+  summary, lead, meta, created_at, published_at, edited_at, version, trashed, quiet_through`;
+
+export function toEntry(row: EntryRow): Entry {
+  return {
+    id: row.id,
+    post: row.post_id,
+    space: row.space_id,
+    seq: row.seq,
+    author: row.author_id,
+    replyTo: row.reply_to_id ?? undefined,
+    title: row.title,
+    blocks: JSON.parse(row.blocks) as Block[],
+    summary: row.summary,
+    lead: row.lead ? (JSON.parse(row.lead) as Lead) : undefined,
+    meta: row.meta ? (JSON.parse(row.meta) as EntryMeta) : undefined,
+    created: row.created_at,
+    published: row.published_at,
+    edited: row.edited_at ?? undefined,
+    version: row.version,
+    trashed: Boolean(row.trashed) || undefined,
+    quietThrough: row.quiet_through || undefined,
+  };
+}
+
+export interface ReactionRow {
+  entry_id: string;
+  member_id: string;
+  symbol: string;
+  post_id: string;
+  space_id: string;
+}
+
+export function toReaction(row: ReactionRow): Reaction {
+  return {
+    id: `${row.entry_id}:${row.member_id}:${row.symbol}`,
+    entry: row.entry_id,
+    member: row.member_id,
+    symbol: row.symbol,
+    post: row.post_id,
+    space: row.space_id,
+  };
+}
+
 export interface PagePreload {
   index: Link[];
   initialEntries: Entry[];
   reactions: Reaction[];
   handles: Handle[];
-  cards?: ReplyCardRow[];
+  cards?: ReplySummaryRow[];
 }
 
-export const COLLAB_SQL = `SELECT 1 FROM current e LEFT JOIN current t ON t.kind='trash' AND t.id=e.id
-  WHERE e.kind='entry' AND e.post=? AND e.author!=? AND (t.id IS NULL OR t.expires>?) LIMIT 1`;
+export const COLLAB_SQL = `SELECT 1 FROM entries e
+LEFT JOIN trash_posts t ON t.id = e.id
+WHERE e.post_id = ? AND e.author_id != ? AND (t.id IS NULL OR t.expires_at > ?)
+LIMIT 1`;
 
-const TARGET_SQL = `SELECT id, author, seq_num AS seq, ${staticSummary} AS summary,
-  json_extract(data,'$.lead') AS lead, ${metaCols("data", ["reference"])}
-  FROM current e WHERE kind='entry' AND post=? AND trashed=0 AND id IN (SELECT value FROM json_each(?))`;
+const TARGET_SQL = `SELECT e.id, e.author_id AS author, e.seq, ${staticSummary} AS summary, e.lead, e.meta
+FROM entries e
+WHERE e.post_id = ? AND e.trashed = 0 AND e.id IN (SELECT value FROM json_each(?))`;
 
 const pageSize = 30;
 
@@ -52,26 +123,32 @@ export function postBaseStmts(
     maxSeq,
   }: { narrowView?: "gallery" | "table"; defaultOldest?: boolean; maxSeq?: number },
 ) {
+  const limitClause = maxSeq !== undefined ? " AND seq <= ?" : "";
+  const indexArgs = maxSeq !== undefined ? [postId, maxSeq, postId, maxSeq] : [postId, postId];
   const stmts = [
     r.sql(
-      `SELECT id, seq_num AS seq, reply_to AS replyTo, (kind='anchor' OR trashed=1) AS unavailable
-       FROM current WHERE kind IN ('entry','anchor') AND post=?${maxSeq !== undefined ? " AND seq_num<=?" : ""} ORDER BY seq_num`,
-      ...(maxSeq !== undefined ? [postId, maxSeq] : [postId]),
+      `SELECT id, seq, reply_to_id AS replyTo, trashed AS unavailable
+       FROM entries WHERE post_id = ?${limitClause}
+       UNION ALL
+       SELECT id, seq, reply_to_id AS replyTo, 1 AS unavailable
+       FROM entry_anchors WHERE post_id = ?${limitClause}
+       ORDER BY seq`,
+      ...indexArgs,
     ),
-    r.sql("SELECT data FROM current WHERE kind='reaction' AND post=?", postId),
     r.sql(
-      "SELECT data FROM current WHERE kind='handle' AND post=? AND sub_kind='attachment'",
+      "SELECT entry_id, member_id, symbol, post_id, space_id FROM reactions WHERE post_id = ?",
       postId,
     ),
+    r.sql(`SELECT ${HANDLE_COLS} FROM handles WHERE post_id = ? AND kind = 'attachment'`, postId),
     r.sql(
       defaultOldest
-        ? "SELECT data FROM current WHERE kind='entry' AND post=? AND trashed=0 ORDER BY seq_num LIMIT 31"
-        : "SELECT data FROM current WHERE kind='entry' AND post=? AND seq_num=1 AND trashed=0",
+        ? `SELECT ${ENTRY_COLS} FROM entries WHERE post_id = ? AND trashed = 0 ORDER BY seq LIMIT 31`
+        : `SELECT ${ENTRY_COLS} FROM entries WHERE post_id = ? AND seq = 1 AND trashed = 0`,
       postId,
     ),
   ];
   if (narrowView) {
-    const q = replyCardsSql(postId, narrowView === "table");
+    const q = replySummarySql(postId);
     stmts.push(r.sql(q.sql, ...q.args));
   }
   return stmts;
@@ -84,27 +161,35 @@ export function parsePostBase(
   hasCards: boolean,
 ): PagePreload {
   const index = (
-    wave[offset].results as { id: string; seq: number; replyTo?: string; unavailable: number }[]
+    wave[offset].results as {
+      id: string;
+      seq: number;
+      replyTo: string | null;
+      unavailable: number;
+    }[]
   )
     .filter((row) => row.seq <= maxSeq)
-    .map((row) => ({ ...row, unavailable: Boolean(row.unavailable) }));
+    .map((row) => ({
+      id: row.id,
+      seq: row.seq,
+      replyTo: row.replyTo ?? undefined,
+      unavailable: Boolean(row.unavailable),
+    }));
   return {
     index,
-    reactions: parseRows<Reaction>(wave[offset + 1]),
-    handles: parseRows<Handle>(wave[offset + 2]),
-    initialEntries: parseRows<Entry>(wave[offset + 3]),
-    cards: hasCards ? (wave[offset + 4].results as ReplyCardRow[]) : undefined,
+    reactions: (wave[offset + 1].results as ReactionRow[]).map(toReaction),
+    handles: (wave[offset + 2].results as HandleRow[]).map(toHandle),
+    initialEntries: (wave[offset + 3].results as EntryRow[]).map(toEntry),
+    cards: hasCards ? (wave[offset + 4].results as ReplySummaryRow[]) : undefined,
   };
 }
 
-async function windowOf(rows: Position[], query: Query, key: string, member: string) {
+function windowOf(rows: Position[], query: Query) {
+  const view = query.view ?? "discussion";
   const order = query.order ?? "oldest";
-  const sign = (v: string) =>
-    digest(key, "page", member, query.id, query.view ?? "discussion", order, query.filter ?? "", v);
-  const encode = async (row: Position, side: string) => {
-    const v = `${side}.${row.group}.${row.seq}`;
-    return btoa(`${v}.${await sign(v)}`);
-  };
+  const filter = query.filter ?? "";
+  const encode = (row: Position, side: "before" | "after") =>
+    btoa(encodeURIComponent(JSON.stringify([view, order, filter, side, row.group, row.seq])));
   let start = 0;
   let end = pageSize;
   if (query.target) {
@@ -113,16 +198,27 @@ async function windowOf(rows: Position[], query: Query, key: string, member: str
     start = Math.max(0, Math.min(at - 15, rows.length - pageSize));
     end = start + pageSize;
   } else if (query.cursor) {
-    let value = "";
+    let parsed: unknown;
     try {
-      value = atob(query.cursor);
+      parsed = JSON.parse(decodeURIComponent(atob(query.cursor)));
     } catch {
       requireThat(false);
     }
-    const [side, group, seq, tag] = value.split(".");
-    requireThat(same(tag ?? "", await sign(`${side}.${group}.${seq}`)));
+    requireThat(
+      Array.isArray(parsed) &&
+        parsed.length === 6 &&
+        parsed[0] === view &&
+        parsed[1] === order &&
+        parsed[2] === filter &&
+        (parsed[3] === "before" || parsed[3] === "after") &&
+        Number.isInteger(parsed[4]) &&
+        Number.isInteger(parsed[5]),
+    );
+    const side = parsed[3] as "before" | "after";
+    const group = parsed[4] as number;
+    const seq = parsed[5] as number;
     const dir = order === "newest" ? -1 : 1;
-    const delta = (row: Position) => dir * (row.group - Number(group) || row.seq - Number(seq));
+    const delta = (row: Position) => dir * (row.group - group || row.seq - seq);
     if (side === "before") {
       end = rows.findLastIndex((row) => delta(row) < 0) + 1;
       start = Math.max(0, end - pageSize);
@@ -135,11 +231,8 @@ async function windowOf(rows: Position[], query: Query, key: string, member: str
   const items = rows.slice(start, end);
   return {
     items,
-    previous: start > 0 && items.length ? await encode(items[0], "before") : undefined,
-    next:
-      end < rows.length && items.length
-        ? await encode(items[items.length - 1], "after")
-        : undefined,
+    previous: start > 0 && items.length ? encode(items[0], "before") : undefined,
+    next: end < rows.length && items.length ? encode(items[items.length - 1], "after") : undefined,
   };
 }
 
@@ -170,8 +263,9 @@ type RawTarget = {
   refTarget: string | null;
 };
 
-// Deep batched loader for readPage: caches fetched rows across D1 waves so default
-// discussion completes in 2 RTTs and grouped/gallery/table in 3-4 RTTs.
+const MEMBER_COLS = `id, email, real_name, display_name, bio, contacts, avatar_handle_id,
+  org_admin, active, activation_at, profile_version, auth_version, name_keys`;
+
 class PageLoader {
   items = new Map<string, DriveItem>();
   members = new Map<string, Member>();
@@ -209,18 +303,51 @@ class PageLoader {
       ids: Iterable<string> | undefined,
       map: Map<string, T>,
       build: (missing: string[]) => D1PreparedStatement,
+      parse: (res: D1Result) => T[],
     ) => {
       const missing = [...new Set(ids ?? [])].filter((id) => !map.has(id));
       if (!missing.length) return;
       stmts.push(build(missing));
       fillers.push((res) => {
-        for (const row of parseRows<T>(res)) map.set(row.id, row);
+        for (const row of parse(res)) map.set(row.id, row);
       });
     };
-    add(req.items, this.items, (ids) => this.r.itemsIn(ids, this.visibleSpaces));
-    add(req.members, this.members, (ids) => this.r.inStmt("member", ids));
-    add(req.handles, this.handles, (ids) => this.r.inStmt("handle", ids));
-    add(req.entries, this.entries, (ids) => this.r.inStmt("entry", ids, "trashed=0"));
+    add(
+      req.items,
+      this.items,
+      (ids) => this.r.itemsIn(ids, this.visibleSpaces),
+      (res) => (res.results as DriveItemRow[]).map(toDriveItem),
+    );
+    add(
+      req.members,
+      this.members,
+      (ids) =>
+        this.r.sql(
+          `SELECT ${MEMBER_COLS} FROM members WHERE id IN (SELECT value FROM json_each(?))`,
+          JSON.stringify(ids),
+        ),
+      (res) => (res.results as MemberRow[]).map(toMember),
+    );
+    add(
+      req.handles,
+      this.handles,
+      (ids) =>
+        this.r.sql(
+          `SELECT ${HANDLE_COLS} FROM handles WHERE id IN (SELECT value FROM json_each(?))`,
+          JSON.stringify(ids),
+        ),
+      (res) => (res.results as HandleRow[]).map(toHandle),
+    );
+    add(
+      req.entries,
+      this.entries,
+      (ids) =>
+        this.r.sql(
+          `SELECT ${ENTRY_COLS} FROM entries WHERE trashed = 0 AND id IN (SELECT value FROM json_each(?))`,
+          JSON.stringify(ids),
+        ),
+      (res) => (res.results as EntryRow[]).map(toEntry),
+    );
     const extraStart = stmts.length;
     stmts.push(...(req.extra ?? []));
     if (!stmts.length) return [] as D1Result[];
@@ -233,18 +360,18 @@ class PageLoader {
     ordered: Position[],
     view: "gallery" | "table",
     filter: string,
-    cards?: ReplyCardRow[],
+    cards?: ReplySummaryRow[],
   ) {
     let rows = cards;
     if (!rows) {
-      const q = replyCardsSql(this.post.id, view === "table");
-      rows = (await this.r.batch([this.r.sql(q.sql, ...q.args)]))[0].results as ReplyCardRow[];
+      const q = replySummarySql(this.post.id);
+      rows = (await this.r.batch([this.r.sql(q.sql, ...q.args)]))[0].results as ReplySummaryRow[];
     }
     const items = new Set<string>();
     const members = new Set<string>();
     const handles = new Set<string>();
     for (const card of rows) {
-      const meta = parseEntryMeta(card.meta, card.blocks, false);
+      const meta = parseEntryMeta(card.meta, false);
       for (const id of meta.links) items.add(id);
       for (const id of meta.attachments) handles.add(id);
       if (filter.trim() && card.lead) {
@@ -252,7 +379,7 @@ class PageLoader {
       }
     }
     await this.fetch({ items, members, handles });
-    return filterCards(
+    return filterReplies(
       ordered,
       this.results,
       rows,
@@ -264,7 +391,6 @@ class PageLoader {
     );
   }
 
-  // Coalesce replyTo targets (known from index) and collab check into window-entry fetch.
   async loadWindow(neededIds: string[], firstId?: string) {
     const unavailable = new Set(this.results.filter((x) => x.unavailable).map((x) => x.id));
     const missing = neededIds.filter((id) => !unavailable.has(id) && !this.entries.has(id));
@@ -357,7 +483,7 @@ class PageLoader {
         extra: extraCitations.size
           ? [
               this.r.sql(
-                "SELECT id, seq_num AS seq FROM current WHERE kind='entry' AND post=? AND trashed=0 AND id IN (SELECT value FROM json_each(?))",
+                "SELECT id, seq FROM entries WHERE post_id = ? AND trashed = 0 AND id IN (SELECT value FROM json_each(?))",
                 this.post.id,
                 JSON.stringify([...extraCitations]),
               ),
@@ -439,14 +565,11 @@ class PageLoader {
     type Row = Omit<RawTarget, "lead" | "refTarget"> & {
       lead: string | null;
       meta: string | null;
-      blocks: string | null;
     };
     for (const row of (tgtIdx >= 0 ? secRes[tgtIdx].results : []) as Row[]) {
       const lead: Lead = !row.summary && row.lead ? JSON.parse(row.lead) : [];
       const refTarget =
-        !row.summary && !lead.length
-          ? (parseEntryMeta(row.meta, row.blocks, false).links[0] ?? null)
-          : null;
+        !row.summary && !lead.length ? (parseEntryMeta(row.meta, false).links[0] ?? null) : null;
       deps.rawTargets.push({ ...row, lead, refTarget });
     }
     return { shared, refIds: deps.refIds, rawTargets: deps.rawTargets };
@@ -455,7 +578,6 @@ class PageLoader {
 
 export async function readPage(
   r: ReadSession,
-  key: string,
   me: Member,
   post: Post,
   visibleSpaces: string[],
@@ -488,7 +610,7 @@ export async function readPage(
   const lost =
     refreshing && target ? results.find((row) => row.id === target && row.unavailable) : undefined;
   if (lost) target = (narrowed.rows.find((row) => row.seq >= lost.seq) ?? narrowed.rows.at(-1))?.id;
-  const { items, previous, next } = await windowOf(narrowed.rows, { ...query, target }, key, me.id);
+  const { items, previous, next } = windowOf(narrowed.rows, { ...query, target });
   const neededIds = [
     ...new Set([first?.id, ...items.map((row) => row.id)].filter((x): x is string => !!x)),
   ];

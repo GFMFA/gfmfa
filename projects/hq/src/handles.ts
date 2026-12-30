@@ -1,72 +1,115 @@
-import { type Change, requireThat } from "./database.ts";
+import { type Change, type DriveItemRow, requireThat, toDriveItem } from "./database.ts";
 import { attachment as isAttachment } from "./projections.ts";
 import type { Entry, Handle, Member } from "./records.ts";
-import { access } from "./scope.ts";
+import { access, loadMember } from "./scope.ts";
+
+export interface HandleRow {
+  id: string;
+  physical_id: string;
+  bytes: number;
+  name: string;
+  mime: string;
+  kind: Handle["kind"];
+  owner_id: string;
+  space_id: string;
+  post_id: string | null;
+  expires_at: number | null;
+}
+
+export const HANDLE_COLS =
+  "id, physical_id, bytes, name, mime, kind, owner_id, space_id, post_id, expires_at";
+
+export function toHandle(row: HandleRow): Handle {
+  return {
+    id: row.id,
+    physical: row.physical_id,
+    bytes: row.bytes,
+    name: row.name,
+    mime: row.mime,
+    kind: row.kind,
+    owner: row.owner_id,
+    space: row.space_id,
+    post: row.post_id ?? undefined,
+    expires: row.expires_at ?? undefined,
+  };
+}
+
+export async function loadHandle(tx: Change, id: string): Promise<Handle | undefined> {
+  const row = await tx
+    .sql(`SELECT ${HANDLE_COLS} FROM handles WHERE id = ?`, id)
+    .first<HandleRow>();
+  return row ? toHandle(row) : undefined;
+}
 
 export async function resolveHandle(tx: Change, me: Member, id: string) {
-  const handle = await tx.get("handle", id);
+  const handle = await loadHandle(tx, id);
   requireThat(handle);
   await access(tx, me, handle.space);
   if (handle.kind === "avatar") {
-    const profile = await tx.get("member", handle.owner);
+    const profile = await loadMember(tx, handle.owner);
     requireThat(profile?.active && profile.avatar === id);
     return handle;
   }
   if (handle.kind === "attachment") {
-    const entry = await tx.get("entry", handle.owner);
-    requireThat(entry && !entry.trashed);
-    const post = await tx.get("post", entry.post);
-    requireThat(post && !post.trashed);
+    const row = await tx
+      .sql(
+        `SELECT e.trashed AS entry_trashed, p.trashed AS post_trashed
+         FROM entries e JOIN posts p ON p.id = e.post_id
+         WHERE e.id = ?`,
+        handle.owner,
+      )
+      .first<{ entry_trashed: number; post_trashed: number }>();
+    requireThat(row && !row.entry_trashed && !row.post_trashed);
     return handle;
   }
-  const item = await tx.get("item", handle.owner);
+  const itemRow = await tx
+    .sql(
+      `SELECT id, space_id, parent_id, kind, name, handle_id, bytes, mime, creator_id, created_at, removed_root_id, version
+       FROM drive_items WHERE id = ?`,
+      handle.owner,
+    )
+    .first<DriveItemRow>();
+  const item = itemRow ? toDriveItem(itemRow) : undefined;
   requireThat(item?.handle === id && !item.removed);
   return { ...handle, name: item.name };
 }
 
 export function redact(tx: Change, owners: string[]) {
+  if (!owners.length) return;
   const targets = JSON.stringify(owners);
   tx.writes.push(
     tx.sql(
-      `INSERT INTO records(kind,id,since,data)
-    SELECT 'redacted',id,?,json_object('id',id,'state','REDACTED') FROM current h WHERE kind='handle'
-    AND owner IN (SELECT value FROM json_each(?))
-    AND NOT EXISTS (SELECT 1 FROM current r WHERE r.kind='redacted' AND r.id=h.id)`,
-      tx.revision + 1,
+      `INSERT OR IGNORE INTO redacted_uploads(upload_id)
+       SELECT t.id FROM upload_transfers t
+       JOIN handles h ON h.id = t.handle_id
+       WHERE h.owner_id IN (SELECT value FROM json_each(?))`,
       targets,
     ),
     tx.sql(
-      `INSERT INTO records(kind,id,since,data)
-       SELECT 'redacted','upload:'||id,?,json_object('id','upload:'||id,'state','REDACTED')
-       FROM current WHERE kind='transfer' AND handle_ref IN
-         (SELECT id FROM current WHERE kind='redacted' AND since=?)`,
-      tx.revision + 1,
-      tx.revision + 1,
+      `DELETE FROM upload_transfers
+       WHERE handle_id IN (SELECT id FROM handles WHERE owner_id IN (SELECT value FROM json_each(?)))`,
+      targets,
     ),
-    tx.sql(
-      `DELETE FROM records WHERE kind='transfer' AND handle_ref IN
-      (SELECT id FROM current WHERE kind='redacted' AND since=?)`,
-      tx.revision + 1,
-    ),
-    tx.sql(
-      `DELETE FROM records WHERE kind='handle' AND id IN (SELECT id FROM current WHERE kind='redacted' AND since=?)`,
-      tx.revision + 1,
-    ),
+    tx.sql("DELETE FROM handles WHERE owner_id IN (SELECT value FROM json_each(?))", targets),
   );
 }
 
-export const USAGE_SQL = `SELECT coalesce(sum(json_extract(h.data,'$.bytes')),0) AS bytes FROM current h
-   LEFT JOIN current i ON i.kind='item' AND i.id=h.owner
-   LEFT JOIN current r ON r.kind='recycled' AND r.id=i.removed
-   WHERE h.kind='handle' AND h.sub_kind IN ('attachment','file') AND h.space=?
-    AND (r.id IS NULL OR r.expires>?)
-    AND NOT EXISTS (SELECT 1 FROM current t WHERE t.kind='trash'
-     AND t.id IN (h.owner,h.post) AND t.expires<=?)`;
+export const USAGE_SQL = `SELECT coalesce(sum(h.bytes), 0) AS bytes
+FROM handles h
+LEFT JOIN drive_items i ON h.kind = 'file' AND i.id = h.owner_id
+LEFT JOIN trash_items r ON r.id = i.removed_root_id
+WHERE h.space_id = ?
+  AND h.kind IN ('attachment', 'file')
+  AND (r.id IS NULL OR r.expires_at > ?)
+  AND NOT EXISTS (
+    SELECT 1 FROM trash_posts t
+    WHERE t.id IN (h.owner_id, coalesce(h.post_id, '')) AND t.expires_at <= ?
+  )`;
 
 export async function claimAttachments(tx: Change, entry: Entry) {
   let firstName: string | undefined;
   for (const block of entry.blocks.filter(isAttachment)) {
-    const handle = await tx.get("handle", block.data.handle);
+    const handle = await loadHandle(tx, block.data.handle);
     requireThat(handle && handle.space === entry.space);
     firstName ??= handle.name;
     if (handle.kind === "attachment" && handle.owner === entry.id) continue;
@@ -77,13 +120,20 @@ export async function claimAttachments(tx: Change, entry: Entry) {
         handle.expires > tx.now,
     );
     requireThat(!handle.post || handle.post === entry.post);
-    tx.put("handle", {
-      ...handle,
-      owner: entry.id,
-      kind: "attachment",
-      post: entry.post,
-      expires: undefined,
-    });
+    tx.guard(
+      "SELECT 1 FROM handles WHERE id = ? AND kind = 'draft' AND owner_id = ? AND expires_at > ?",
+      handle.id,
+      entry.author,
+      tx.now,
+    );
+    tx.writes.push(
+      tx.sql(
+        "UPDATE handles SET owner_id = ?, kind = 'attachment', post_id = ?, expires_at = NULL WHERE id = ?",
+        entry.id,
+        entry.post,
+        handle.id,
+      ),
+    );
   }
   return firstName;
 }

@@ -1,13 +1,63 @@
 import type { Env } from "../cloudflare.config.ts";
-import { type Change, parseRows, readConsistent, requireThat, transact } from "./database.ts";
+import { type Change, readConsistent, requireThat, transact } from "./database.ts";
 import { ancestors, uniqueName } from "./drive.ts";
 import { bounded, inspectType, reserve, start, transmit } from "./google.ts";
 import type { Transfer, Upload } from "./records.ts";
-import { access, actor, readSpace, writable } from "./scope.ts";
+import { access, actor, loadMember, readSpace, singleSpaceStmts, writable } from "./scope.ts";
 import { opaque } from "./secrets.ts";
 
 const chunkSize = 8388608;
 const lease = 24 * 60 * 60 * 1000;
+
+interface TransferRow {
+  id: string;
+  batch_id: string;
+  member_id: string;
+  space_id: string;
+  parent_id: string | null;
+  post_id: string | null;
+  kind: Transfer["kind"];
+  name: string;
+  bytes: number;
+  sha256: string;
+  physical_id: string;
+  uri: string | null;
+  offset: number;
+  expires_at: number;
+  file_id: string | null;
+  handle_id: string | null;
+}
+
+const TRANSFER_COLS = `id, batch_id, member_id, space_id, parent_id, post_id, kind, name,
+  bytes, sha256, physical_id, uri, offset, expires_at, file_id, handle_id`;
+
+function toTransfer(row: TransferRow): Transfer {
+  return {
+    id: row.id,
+    batch: row.batch_id,
+    member: row.member_id,
+    space: row.space_id,
+    parent: row.parent_id ?? undefined,
+    post: row.post_id ?? undefined,
+    kind: row.kind,
+    name: row.name,
+    bytes: row.bytes,
+    sha256: row.sha256,
+    physical: row.physical_id,
+    uri: row.uri ?? undefined,
+    offset: row.offset,
+    expires: row.expires_at,
+    file: row.file_id ?? undefined,
+    handle: row.handle_id ?? undefined,
+  };
+}
+
+async function getTransfer(tx: Change, id: string): Promise<Transfer | undefined> {
+  const row = await tx
+    .sql(`SELECT ${TRANSFER_COLS} FROM upload_transfers WHERE id = ?`, id)
+    .first<TransferRow>();
+  return row ? toTransfer(row) : undefined;
+}
 
 function describe(row: Transfer) {
   const { id, batch, offset, bytes, file, handle, name } = row;
@@ -34,17 +84,23 @@ async function destination(tx: Change, input: Upload) {
   requireThat(!input.parent);
   if (!input.post) return;
   requireThat(input.kind === "attachment");
-  const post = await tx.get("post", input.post);
-  requireThat(post && !post.trashed && post.space === input.space);
+  const post = await tx
+    .sql("SELECT id, space_id, trashed, locked FROM posts WHERE id = ?", input.post)
+    .first<{ id: string; space_id: string; trashed: number; locked: number }>();
+  requireThat(post && !post.trashed && post.space_id === input.space);
   requireThat(!post.locked, "帖子已锁定，解锁后可以继续上传。", 409);
+  tx.guard("SELECT 1 FROM posts WHERE id = ? AND trashed = 0 AND locked = 0", input.post);
 }
 
 async function authorize(tx: Change, token: string, input: Upload, renew: boolean) {
   const me = await actor(tx, token);
   writable(await access(tx, me, input.space));
   await destination(tx, input);
-  requireThat(!(await tx.get("redacted", `upload:${input.id}`)));
-  const old = await tx.get("transfer", input.id);
+  const redacted = await tx
+    .sql("SELECT 1 FROM redacted_uploads WHERE upload_id = ? LIMIT 1", input.id)
+    .first();
+  requireThat(!redacted);
+  const old = await getTransfer(tx, input.id);
   if (old) {
     requireThat(
       old.member === me.id &&
@@ -89,24 +145,44 @@ async function allocate(env: Env, token: string, input: Upload, renew: boolean) 
     if (again) return describe(again);
     const member = (await actor(tx, token)).id;
     const expires = tx.now + lease;
-    tx.put("physical", {
-      id: physical,
-      bytes: input.bytes,
-      claim: 0,
-      sha256: input.sha256,
-      state: "leased",
-      expires,
-    });
-    const row = { ...input, physical, member, uri, offset: 0, expires };
-    tx.forget("transfer", input.id);
-    tx.put("transfer", row);
+    tx.writes.push(
+      tx.sql(
+        `INSERT INTO physical_objects(id, bytes, sha256, state, claim, failures, expires_at, created_at)
+         VALUES (?, ?, ?, 'uploading', 0, 0, ?, ?)`,
+        physical,
+        input.bytes,
+        input.sha256,
+        expires,
+        tx.now,
+      ),
+      tx.sql(
+        `INSERT OR REPLACE INTO upload_transfers(
+          id, batch_id, member_id, space_id, parent_id, post_id, kind, name,
+          bytes, sha256, physical_id, uri, offset, expires_at, file_id, handle_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL)`,
+        input.id,
+        input.batch,
+        member,
+        input.space,
+        input.parent ?? null,
+        input.post ?? null,
+        input.kind,
+        input.name,
+        input.bytes,
+        input.sha256,
+        physical,
+        uri,
+        expires,
+      ),
+    );
+    const row: Transfer = { ...input, physical, member, uri, offset: 0, expires };
     return describe(row);
   });
 }
 
 async function current(tx: Change, token: string, id: string, reselected = false) {
   const me = await actor(tx, token);
-  const row = await tx.get("transfer", id);
+  const row = await getTransfer(tx, id);
   requireThat(row?.member === me.id);
   writable(await access(tx, me, row.space));
   await destination(tx, row);
@@ -119,61 +195,95 @@ async function current(tx: Change, token: string, id: string, reselected = false
 }
 
 async function publish(tx: Change, row: Transfer, mime: string) {
-  const asset = await tx.get("physical", row.physical);
-  requireThat(asset?.state === "leased");
+  const asset = await tx
+    .sql("SELECT id, state FROM physical_objects WHERE id = ?", row.physical)
+    .first<{ id: string; state: string }>();
+  requireThat(asset?.state === "uploading");
+  tx.guard("SELECT 1 FROM physical_objects WHERE id = ? AND state = 'uploading'", row.physical);
+  tx.guard("SELECT 1 FROM upload_transfers WHERE id = ? AND handle_id IS NULL", row.id);
   const { space, physical, bytes, parent } = row;
   const file = row.kind === "file" ? opaque() : undefined;
   const name = file ? await uniqueName(tx, row) : row.name;
   const handle = opaque();
-  tx.put("physical", { ...asset, state: "live" });
+  tx.writes.push(tx.sql("UPDATE physical_objects SET state = 'live' WHERE id = ?", physical));
   if (file) {
-    tx.put("handle", { id: handle, kind: "file", name, space, bytes, physical, mime, owner: file });
-    tx.put("item", {
-      id: file,
-      kind: "file",
-      name,
-      space,
-      parent,
-      handle,
-      bytes,
-      mime,
-      creator: row.member,
-      created: tx.now,
-      version: 1,
-    });
+    tx.writes.push(
+      tx.sql(
+        `INSERT INTO handles(id, physical_id, bytes, name, mime, kind, owner_id, space_id, post_id, expires_at)
+         VALUES (?, ?, ?, ?, ?, 'file', ?, ?, NULL, NULL)`,
+        handle,
+        physical,
+        bytes,
+        name,
+        mime,
+        file,
+        space,
+      ),
+      tx.sql(
+        `INSERT INTO drive_items(id, space_id, parent_id, kind, name, handle_id, bytes, mime, creator_id, created_at, removed_root_id, version)
+         VALUES (?, ?, ?, 'file', ?, ?, ?, ?, ?, ?, NULL, 1)`,
+        file,
+        space,
+        parent ?? null,
+        name,
+        handle,
+        bytes,
+        mime,
+        row.member,
+        tx.now,
+      ),
+    );
   } else if (row.kind === "avatar") {
     requireThat(mime.startsWith("image/"), "请选择 JPEG、PNG、GIF、WebP 或 AVIF 图片。", 400);
-    const member = await tx.get("member", row.member);
+    const member = await loadMember(tx, row.member);
     requireThat(member?.active);
-    if (member.avatar) tx.remove("handle", member.avatar);
-    tx.put("handle", {
-      id: handle,
-      kind: "avatar",
-      name,
-      space,
-      bytes,
-      physical,
-      mime,
-      owner: member.id,
-    });
-    tx.put("member", { ...member, avatar: handle });
+    if (member.avatar) tx.writes.push(tx.sql("DELETE FROM handles WHERE id = ?", member.avatar));
+    tx.writes.push(
+      tx.sql(
+        `INSERT INTO handles(id, physical_id, bytes, name, mime, kind, owner_id, space_id, post_id, expires_at)
+         VALUES (?, ?, ?, ?, ?, 'avatar', ?, ?, NULL, NULL)`,
+        handle,
+        physical,
+        bytes,
+        name,
+        mime,
+        member.id,
+        space,
+      ),
+      tx.sql(
+        "UPDATE members SET avatar_handle_id = ?, updated_at = ? WHERE id = ?",
+        handle,
+        tx.mark,
+        member.id,
+      ),
+    );
   } else {
-    tx.put("handle", {
-      id: handle,
-      kind: "draft",
-      name,
-      space,
-      bytes,
-      physical,
-      mime,
-      owner: row.member,
-      post: row.post,
-      expires: tx.now + lease * 7,
-    });
+    tx.writes.push(
+      tx.sql(
+        `INSERT INTO handles(id, physical_id, bytes, name, mime, kind, owner_id, space_id, post_id, expires_at)
+         VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)`,
+        handle,
+        physical,
+        bytes,
+        name,
+        mime,
+        row.member,
+        space,
+        row.post ?? null,
+        tx.now + lease * 7,
+      ),
+    );
   }
-  const complete = { ...row, offset: bytes, uri: undefined, file, handle };
-  tx.forget("transfer", row.id);
-  tx.put("transfer", complete);
+  const complete: Transfer = { ...row, offset: bytes, uri: undefined, file, handle };
+  tx.writes.push(
+    tx.sql(
+      "UPDATE upload_transfers SET offset = ?, uri = NULL, file_id = ?, handle_id = ? WHERE id = ?",
+      bytes,
+      file ?? null,
+      handle,
+      row.id,
+    ),
+  );
   return describe(complete);
 }
 
@@ -243,14 +353,28 @@ async function accept(
     return transact(env, async (tx) => {
       const live = await current(tx, token, row.id);
       if (live.handle || live.offset !== row.offset || live.uri !== row.uri) return describe(live);
-      const next = {
+      const nextUri = result.uri ?? live.uri ?? null;
+      const nextExpires = tx.now + lease;
+      tx.guard(
+        "SELECT 1 FROM upload_transfers WHERE id = ? AND handle_id IS NULL AND offset = ?",
+        live.id,
+        live.offset,
+      );
+      tx.writes.push(
+        tx.sql(
+          "UPDATE upload_transfers SET uri = ?, offset = ?, expires_at = ? WHERE id = ?",
+          nextUri,
+          result.offset,
+          nextExpires,
+          live.id,
+        ),
+      );
+      return describe({
         ...live,
-        uri: result.uri ?? live.uri,
+        uri: nextUri ?? undefined,
         offset: result.offset,
-        expires: tx.now + lease,
-      };
-      tx.put("transfer", next);
-      return describe(next);
+        expires: nextExpires,
+      });
     });
   }
   requireThat(
@@ -272,32 +396,37 @@ async function accept(
 async function outstanding(tx: Change, token: string, space: string) {
   const me = await actor(tx, token);
   await access(tx, me, space);
-  return tx.list(
-    "transfer",
-    `space=? AND member_ref=? AND handle_ref IS NULL AND sub_kind='file'`,
-    space,
-    me.id,
-  );
+  const { results } = await tx
+    .sql(
+      `SELECT ${TRANSFER_COLS} FROM upload_transfers
+       WHERE space_id = ? AND member_id = ? AND handle_id IS NULL AND kind = 'file'`,
+      space,
+      me.id,
+    )
+    .all<TransferRow>();
+  return results.map(toTransfer);
 }
 
 export async function pending(env: Env, token: string, { space }: { space: string }) {
   return readConsistent(env, async (r) => {
-    const [actorRes, spaceRes, pendingRes] = await r.batch([
+    const wave = await r.batch([
       r.actor(token),
-      r.getStmt("space", space),
+      ...singleSpaceStmts(r, space),
       r.sql(
-        `SELECT t.data FROM current s
-         JOIN current m ON m.kind='member' AND m.id=s.member_ref
-         JOIN current t ON t.kind='transfer' AND t.space=? AND t.member_ref=m.id
-           AND t.handle_ref IS NULL AND t.sub_kind='file'
-         WHERE s.kind='session' AND s.id=? AND s.expires>? AND m.active=1`,
+        `SELECT t.id, t.batch_id, t.member_id, t.space_id, t.parent_id, t.post_id, t.kind,
+          t.name, t.bytes, t.sha256, t.physical_id, t.uri, t.offset, t.expires_at, t.file_id, t.handle_id
+         FROM sessions s
+         JOIN members m ON m.id = s.member_id
+         JOIN upload_transfers t ON t.space_id = ? AND t.member_id = m.id
+           AND t.handle_id IS NULL AND t.kind = 'file'
+         WHERE s.id = ? AND s.expires_at > ? AND m.active = 1`,
         space,
         token,
         r.now,
       ),
     ]);
-    readSpace(actorRes, spaceRes);
-    return parseRows<Transfer>(pendingRes).map(describe);
+    readSpace(wave[0], [wave[1], wave[2], wave[3], wave[4]]);
+    return (wave[5].results as TransferRow[]).map((row) => describe(toTransfer(row)));
   });
 }
 
@@ -309,9 +438,14 @@ export async function closeBatch(
   return transact(env, async (tx) => {
     for (const row of await outstanding(tx, token, space)) {
       if (row.batch !== batch) continue;
-      tx.forget("transfer", row.id);
-      const asset = await tx.get("physical", row.physical);
-      if (asset?.state === "leased") tx.put("physical", { ...asset, expires: tx.now });
+      tx.writes.push(
+        tx.sql("DELETE FROM upload_transfers WHERE id = ?", row.id),
+        tx.sql(
+          "UPDATE physical_objects SET expires_at = ? WHERE id = ? AND state = 'uploading'",
+          tx.now,
+          row.physical,
+        ),
+      );
     }
   });
 }
