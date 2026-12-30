@@ -144,6 +144,11 @@ export async function publish(env: Env, token: string, input: Submission) {
     requireThat(!current?.locked, "帖子已锁定，暂时不能回复。", 409);
     const seq = (current?.last ?? 0) + 1;
     await checkTargets(tx, me, post, seq, blocks, input.replyTo);
+    tx.guard(
+      "SELECT 1 FROM spaces WHERE id = ? AND content_version = ?",
+      space.id,
+      space.contentVersion ?? 1,
+    );
     const entry = opaque();
     if (current) {
       tx.guard(

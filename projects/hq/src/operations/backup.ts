@@ -284,6 +284,11 @@ export async function backup(
   if (!inst || inst.schema_version !== SCHEMA_VERSION) {
     throw new OperatorError("Missing or incompatible installation metadata.");
   }
+  if (inst.incident === "restore-incomplete") {
+    throw new OperatorError(
+      "Cannot back up an incomplete restore. Provision a fresh D1 database and re-run restore.",
+    );
+  }
   const auditSeqMax = Number((results[1].results[0] as { seq: number } | undefined)?.seq ?? 0);
   const tables = {} as Record<DurableTable, Record<string, unknown>[]>;
   const counts = {} as Record<DurableTable, number>;
@@ -371,6 +376,10 @@ export async function verifySnapshot(bytes: Uint8Array): Promise<BackupPayload> 
   }
   if (data.tables.physical_objects.some((p) => p.state === "uploading")) {
     throw new OperatorError("Snapshot unexpectedly contains uncommitted uploading objects.");
+  }
+  const physicalIds = new Set(data.tables.physical_objects.map((p) => String(p.id)));
+  if (data.tables.handles.some((h) => !physicalIds.has(String(h.physical_id)))) {
+    throw new OperatorError("Snapshot contains handles referencing missing physical objects.");
   }
   const computed = await checksum(
     snapshotDigestInput({

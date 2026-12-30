@@ -93,14 +93,39 @@ function createRestEnv(env: NodeJS.ProcessEnv): Env {
   }
 
   async function readConsistencyStamp() {
-    const inst = await execSql("SELECT closed, epoch FROM installation WHERE id = 1", []);
+    const inst = await execSql("SELECT closed, epoch, incident FROM installation WHERE id = 1", []);
     const spaces = await execSql(
-      "SELECT id, state_version, content_version, drive_version FROM spaces ORDER BY id",
+      "SELECT id, state_version, content_version, drive_version, updated_at FROM spaces ORDER BY id",
       [],
     );
-    const members = await execSql("SELECT count(*) AS n, max(updated_at) AS u FROM members", []);
-    const auditMax = await execSql("SELECT max(seq) AS s FROM audit_log", []);
-    return JSON.stringify([inst.results, spaces.results, members.results, auditMax.results]);
+    const members = await execSql(
+      `SELECT count(*) AS n, coalesce(sum(updated_at), 0) AS u,
+       coalesce(sum(read_updated_at), 0) AS r, coalesce(sum(profile_version + auth_version), 0) AS v
+       FROM members`,
+      [],
+    );
+    const objects = await execSql(
+      `SELECT count(*) AS n, coalesce(sum(claim), 0) AS c, coalesce(sum(failures), 0) AS f,
+       coalesce(sum(CASE WHEN state = 'live' THEN 1 ELSE 0 END), 0) AS l,
+       coalesce(sum(CASE WHEN state = 'deleting' THEN 1 ELSE 0 END), 0) AS d
+       FROM physical_objects`,
+      [],
+    );
+    const handles = await execSql("SELECT count(*) AS n FROM handles WHERE kind != 'draft'", []);
+    const auditLog = await execSql(
+      "SELECT count(*) AS n, coalesce(max(seq), 0) AS s FROM audit_log",
+      [],
+    );
+    const redacted = await execSql("SELECT count(*) AS n FROM redacted_uploads", []);
+    return JSON.stringify([
+      inst.results,
+      spaces.results,
+      members.results,
+      objects.results,
+      handles.results,
+      auditLog.results,
+      redacted.results,
+    ]);
   }
 
   function prepare(sql: string) {

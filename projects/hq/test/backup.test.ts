@@ -145,11 +145,12 @@ test("cold restore validates foreign keys, clears ephemeral rows and expired Tra
   const restored = await restoreSnapshot(closedTarget, receipt.key, Date.now());
   assert.equal(restored.scrubbedTrash, 2);
 
-  // Incomplete restore marker blocks reopen until replaced with a fresh restore
+  // Incomplete restore marker blocks both reopen and backup until replaced with a fresh restore
   await target.env.DB.prepare(
     "UPDATE installation SET incident = 'restore-incomplete' WHERE id = 1",
   ).run();
   await assert.rejects(reopen(target.env), /Restore did not finish cleanly/);
+  await assert.rejects(backup(target.env, Date.now(), false), /incomplete restore/i);
   await target.env.DB.prepare("UPDATE installation SET incident = 'restore' WHERE id = 1").run();
 
   // Zero FK violations
