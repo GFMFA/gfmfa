@@ -119,23 +119,34 @@ function withinGap(container: HTMLElement, x: number, y: number, margin = 28) {
   )
     return false;
   const base = container.getBoundingClientRect();
+  const vTop = base.top + container.clientTop + top - container.scrollTop;
+  const vLeft = base.left + container.clientLeft + left - container.scrollLeft;
   return (
-    x >= base.left + left - margin &&
-    x <= base.left + left + width + margin &&
-    y >= base.top + top - margin &&
-    y <= base.top + top + height + margin
+    x >= vLeft - margin &&
+    x <= vLeft + width + margin &&
+    y >= vTop - margin &&
+    y <= vTop + height + margin
   );
+}
+
+function matchItem(container: HTMLElement, target: EventTarget | null, selector: string) {
+  if (!(target instanceof Element) || !container.contains(target)) return null;
+  for (const el of container.querySelectorAll<HTMLElement>(selector)) {
+    if (el.contains(target)) return el;
+  }
+  return null;
+}
+
+function isOtherInteractive(container: HTMLElement, target: EventTarget | null) {
+  if (!(target instanceof Element)) return false;
+  const hit = target.closest("a, button, input, select, textarea, summary, [popover]");
+  return !!hit && hit !== container && container.contains(hit);
 }
 
 export function glideHandlers(selector: string, options: { skip?: string } = {}) {
   function update(container: HTMLElement, target: EventTarget | null) {
-    const item = target instanceof Element ? target.closest<HTMLElement>(selector) : null;
-    if (
-      !item ||
-      !container.contains(item) ||
-      (options.skip && item.matches(options.skip)) ||
-      item.matches(":disabled")
-    ) {
+    const item = matchItem(container, target, selector);
+    if (!item || (options.skip && item.matches(options.skip)) || item.matches(":disabled")) {
       container.style.removeProperty("--glide-visible");
       delete container.dataset.glide;
       return;
@@ -143,8 +154,10 @@ export function glideHandlers(selector: string, options: { skip?: string } = {})
     const entering = !container.dataset.glide;
     const base = container.getBoundingClientRect();
     const box = item.getBoundingClientRect();
-    container.style.setProperty("--glide-top", `${box.top - base.top}px`);
-    container.style.setProperty("--glide-left", `${box.left - base.left}px`);
+    const top = box.top - base.top - container.clientTop + container.scrollTop;
+    const left = box.left - base.left - container.clientLeft + container.scrollLeft;
+    container.style.setProperty("--glide-top", `${top}px`);
+    container.style.setProperty("--glide-left", `${left}px`);
     container.style.setProperty("--glide-width", `${box.width}px`);
     container.style.setProperty("--glide-height", `${box.height}px`);
     container.style.setProperty("--glide-visible", "1");
@@ -163,9 +176,11 @@ export function glideHandlers(selector: string, options: { skip?: string } = {})
     onPointerOver(event: PointerEvent<HTMLElement>) {
       if (event.pointerType === "touch") return;
       const container = event.currentTarget;
+      const item = matchItem(container, event.target, selector);
       if (
-        event.target === container &&
+        !item &&
         container.dataset.glide &&
+        !isOtherInteractive(container, event.target) &&
         withinGap(container, event.clientX, event.clientY)
       )
         return;
@@ -173,9 +188,13 @@ export function glideHandlers(selector: string, options: { skip?: string } = {})
     },
     onPointerMove(event: PointerEvent<HTMLElement>) {
       const container = event.currentTarget;
-      if (event.pointerType === "touch" || event.target !== container || !container.dataset.glide)
-        return;
-      if (!withinGap(container, event.clientX, event.clientY)) update(container, null);
+      if (event.pointerType === "touch" || !container.dataset.glide) return;
+      if (matchItem(container, event.target, selector)) return;
+      if (
+        !isOtherInteractive(container, event.target) &&
+        !withinGap(container, event.clientX, event.clientY)
+      )
+        update(container, null);
     },
     onPointerLeave(event: PointerEvent<HTMLElement>) {
       update(event.currentTarget, null);

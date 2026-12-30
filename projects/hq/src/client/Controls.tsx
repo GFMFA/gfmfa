@@ -368,6 +368,9 @@ export function Popover({
   const id = useId();
   const ref = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLSpanElement>(null);
+  const menuGlide = glideHandlers(
+    ":scope > button:enabled, :scope > .extra-formats > button:enabled",
+  );
   useLayoutEffect(() => {
     if (open !== undefined) panel.current?.togglePopover(open);
   }, [open]);
@@ -462,9 +465,16 @@ export function Popover({
       <span
         id={id}
         ref={panel}
-        className="panel popover"
+        className={preview ? "panel popover" : "panel popover glide-y"}
         popover="auto"
-        onToggle={(e) => onOpenChange?.(e.newState === "open")}
+        {...(preview ? {} : menuGlide)}
+        onToggle={(e) => {
+          if (e.newState !== "open" && panel.current) {
+            panel.current.style.removeProperty("--glide-visible");
+            delete panel.current.dataset.glide;
+          }
+          onOpenChange?.(e.newState === "open");
+        }}
       >
         {children}
       </span>

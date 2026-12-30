@@ -6,7 +6,7 @@ import { ErrorText, FormDialog, hidePopover, MoreIcon, Popover } from "./Control
 import { useReturnToWriting } from "./draft.ts";
 import { type EditorStyles, format, insert, plainTextOnly, relabel, tokens } from "./editor.ts";
 import { Picker } from "./Picker.tsx";
-import { Icon } from "./ui.tsx";
+import { glideHandlers, Icon } from "./ui.tsx";
 
 type Trigger = "" | "@" | "#" | "link";
 
@@ -216,9 +216,13 @@ export function Insert(
     editor.current?.focus();
   }, [editor, setPicker]);
   const plain = plainTextOnly(options.styles.block);
+  const toolGlide = glideHandlers(
+    ":scope > button:enabled:not(.check-draft), :scope > .format-wide > button:enabled, :scope > .target > button:enabled",
+    { skip: '[aria-pressed="true"], :has(+ :popover-open)' },
+  );
   return (
     <>
-      <div className="row wrap format-tools">
+      <div className="row wrap format-tools glide-x" {...toolGlide}>
         <Formatting editor={editor} styles={options.styles} />
         <span aria-hidden="true" className="divider" />
         <button

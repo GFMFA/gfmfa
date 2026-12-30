@@ -121,10 +121,11 @@ function Theme() {
   const [theme, setTheme] = useState(
     () => deviceStorage(() => localStorage.getItem("theme")) ?? "light dark",
   );
+  const glide = glideHandlers(".choice:has(input:enabled)");
   return (
     <fieldset className="appearance">
       <legend>外观</legend>
-      <div className="row wrap">
+      <div className="row wrap glide-x" {...glide}>
         {Object.entries({ "light dark": "跟随系统", light: "浅色", dark: "深色" }).map(
           ([key, label]) => (
             <label className="choice" key={key}>

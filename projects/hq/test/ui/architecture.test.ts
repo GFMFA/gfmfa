@@ -530,3 +530,85 @@ test("standalone UI links share rounded padded hover boxes and keep breadcrumb s
     }
   }
 });
+
+test("Drive popover menu, sort OptionMenu, and theme choices glide continuously without breaking fixed layout", async (t) => {
+  const { page, env, me: owner } = await open(t);
+  google(t);
+  await stored(env, owner, "场记.txt", Buffer.from("场记内容\n"));
+
+  // 1. Drive ... popover menu (exact scenario with divider gap before destructive item)
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  await page.getByRole("button", { name: "场记.txt的操作" }).click();
+  const driveMenu = page.locator(".popover:popover-open");
+  await driveMenu.waitFor();
+  assert.equal(await driveMenu.evaluate((el) => getComputedStyle(el).position), "fixed");
+  const shareBtn = driveMenu.getByRole("button", { name: "分享到帖子" });
+  const eraseBtn = driveMenu.getByRole("button", { name: "立即永久删除" });
+  const sb = await shareBtn.boundingBox();
+  const eb = await eraseBtn.boundingBox();
+  assert.ok(sb && eb);
+  await page.mouse.move(sb.x + sb.width / 2, sb.y + sb.height / 2);
+  await page.waitForFunction(
+    () => document.querySelector<HTMLElement>(".popover:popover-open")?.dataset.glide === "move",
+  );
+  const topShare = await driveMenu.evaluate((el) => el.style.getPropertyValue("--glide-top"));
+  // Move onto destructive item across the divider gap; must stay in "move" mode.
+  await page.mouse.move(eb.x + eb.width / 2, eb.y + eb.height / 2);
+  const eraseState = await driveMenu.evaluate((el) => ({
+    glide: el.dataset.glide,
+    visible: el.style.getPropertyValue("--glide-visible"),
+    top: el.style.getPropertyValue("--glide-top"),
+  }));
+  assert.equal(eraseState.glide, "move");
+  assert.equal(eraseState.visible, "1");
+  assert.notEqual(eraseState.top, topShare);
+
+  // Closing and reopening clears stale glide coordinates.
+  await page.keyboard.press("Escape");
+  await driveMenu.waitFor({ state: "detached" }).catch(() => {});
+  await page.getByRole("button", { name: "场记.txt的操作" }).click();
+  await driveMenu.waitFor();
+  assert.equal(await driveMenu.evaluate((el) => el.style.getPropertyValue("--glide-visible")), "");
+  await page.keyboard.press("Escape");
+
+  // 2. Sort OptionMenu popover
+  await page.goto(env.ORIGIN);
+  await page.getByRole("button", { name: "帖子排列" }).click();
+  const sortMenu = page.locator(".popover:popover-open");
+  await sortMenu.waitFor();
+  const opt1 = sortMenu.getByRole("button", { name: "最近活跃" });
+  const opt2 = sortMenu.getByRole("button", { name: "最新发布" });
+  const o1 = await opt1.boundingBox();
+  const o2 = await opt2.boundingBox();
+  assert.ok(o1 && o2);
+  await page.mouse.move(o1.x + o1.width / 2, o1.y + o1.height / 2);
+  await page.waitForFunction(
+    () => document.querySelector<HTMLElement>(".popover:popover-open")?.dataset.glide === "move",
+  );
+  const top1 = await sortMenu.evaluate((el) => el.style.getPropertyValue("--glide-top"));
+  await page.mouse.move(o2.x + o2.width / 2, o2.y + o2.height / 2);
+  assert.equal(await sortMenu.evaluate((el) => el.dataset.glide), "move");
+  assert.notEqual(await sortMenu.evaluate((el) => el.style.getPropertyValue("--glide-top")), top1);
+  await page.keyboard.press("Escape");
+
+  // 3. Personal theme radio choice group (.appearance .glide-x)
+  await page.goto(`${env.ORIGIN}/me`);
+  const themeGroup = page.locator(".appearance .glide-x");
+  const c1 = themeGroup.locator(".choice").nth(0);
+  const c2 = themeGroup.locator(".choice").nth(2);
+  await c1.waitFor();
+  const cb1 = await c1.boundingBox();
+  const cb2 = await c2.boundingBox();
+  assert.ok(cb1 && cb2);
+  await page.mouse.move(cb1.x + cb1.width / 2, cb1.y + cb1.height / 2);
+  await page.waitForFunction(
+    () => document.querySelector<HTMLElement>(".appearance .glide-x")?.dataset.glide === "move",
+  );
+  const left1 = await themeGroup.evaluate((el) => el.style.getPropertyValue("--glide-left"));
+  await page.mouse.move(cb2.x + cb2.width / 2, cb2.y + cb2.height / 2);
+  assert.equal(await themeGroup.evaluate((el) => el.dataset.glide), "move");
+  assert.notEqual(
+    await themeGroup.evaluate((el) => el.style.getPropertyValue("--glide-left")),
+    left1,
+  );
+});

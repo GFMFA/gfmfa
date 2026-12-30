@@ -6,7 +6,7 @@ import { call, useLoad, useTask } from "./api.ts";
 import { Blocks, ReadContext, Text } from "./Blocks.tsx";
 import { Confirm, Dialog, ErrorText, hidePopover, MoreIcon, Popover } from "./Controls.tsx";
 import { historicalName } from "./Profiles.tsx";
-import { formatDate, Icon, type Summary } from "./ui.tsx";
+import { formatDate, glideHandlers, Icon, type Summary } from "./ui.tsx";
 
 const choices = ["👍", "👀", "❤", "🎉", "🤔"];
 const Toggle = createContext((symbol: string) => {
@@ -77,6 +77,7 @@ export function Responses({ entry, reading, me, disabled, children }: ResponsePr
 
 export function ReactionPicker() {
   const toggle = useContext(Toggle);
+  const glide = glideHandlers("button:enabled");
   return (
     <Popover
       label="表情回应"
@@ -89,7 +90,7 @@ export function ReactionPicker() {
         />
       }
     >
-      <span className="reactions row">
+      <span className="reactions row glide-x" {...glide}>
         {choices.map((symbol) => (
           <button
             key={symbol}

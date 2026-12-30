@@ -3,7 +3,7 @@ import type { Asset } from "../handles.ts";
 import type { DriveItem } from "../records.ts";
 import { call, useLoad } from "./api.ts";
 import { ErrorText } from "./Controls.tsx";
-import { Icon, spacePath } from "./ui.tsx";
+import { glideHandlers, Icon, spacePath } from "./ui.tsx";
 
 export interface Picture extends Asset {
   drive?: DriveItem;
@@ -190,6 +190,7 @@ export function Folders({
   collapsed?: boolean;
 }) {
   const list = useLoad("drive", { space, parent });
+  const glide = glideHandlers("button:enabled");
   if (collapsed) {
     if (list.error) return <ErrorText message={list.error} retry={list.reload} />;
     return (
@@ -217,7 +218,7 @@ export function Folders({
         ))}
       </div>
       <ErrorText message={list.error} retry={list.reload} />
-      <div className="picker folder-picker">
+      <div className="picker folder-picker glide-y" {...glide}>
         {list.data?.items
           .filter((item) => item.kind === "folder" && item.id !== omit)
           .map((item) => (

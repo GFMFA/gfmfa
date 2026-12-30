@@ -4,6 +4,7 @@ import { matches } from "../recognition.ts";
 import { useLoad } from "./api.ts";
 import { Dialog, ErrorText, MemberSearch } from "./Controls.tsx";
 import { Identity } from "./Profiles.tsx";
+import { glideHandlers } from "./ui.tsx";
 import "./identity.css";
 
 export type Person = Calls["directory"]["output"][number];
@@ -60,6 +61,7 @@ export function Picker({
   close: () => void;
 }) {
   const [query, search] = useState("");
+  const glide = glideHandlers("button:enabled");
   const results = people.filter((p) => matches(p, query));
   const choice = (person: Person) => (
     <button type="button" key={person.id} onClick={() => select(person)}>
@@ -70,7 +72,7 @@ export function Picker({
     <Dialog title={title} close={close}>
       <div className="stack">
         <MemberSearch value={query} onChange={search} />
-        <div className="picker">
+        <div className="picker glide-y" {...glide}>
           {mentionSpace ? (
             <PrivateMentions space={mentionSpace} people={results} choice={choice} />
           ) : (

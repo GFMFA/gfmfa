@@ -202,8 +202,10 @@ button.irreversible:enabled {
 }
 .glide-y,
 .glide-x {
-  position: relative;
   isolation: isolate;
+}
+:where(.glide-y, .glide-x):not(.popover) {
+  position: relative;
 }
 :where(
   .row-hit,
@@ -298,6 +300,33 @@ button.row-hit:enabled:is(:active, [data-touch]) {
     & > a:not(.brand, .personal, :active, [data-touch]):hover::before {
       background: transparent;
     }
+  }
+  .popover.glide-y,
+  .picker.glide-y {
+    --glide-inset-y: 2px;
+    --glide-inset-x: 0px;
+    & :where(button, .extra-formats > button):not(:active, [data-touch]):hover::before {
+      background: transparent;
+    }
+  }
+  .popover nav.glide-y a:not(:active, [data-touch]):hover::before {
+    background: transparent;
+  }
+  .popover.glide-y button:enabled:not([aria-pressed="true"], :active, [data-touch]):hover,
+  .picker.glide-y button:enabled:not(:active, [data-touch]):hover,
+  .reactions.glide-x button:enabled:not(:active, [data-touch]):hover,
+  .appearance .glide-x .choice:has(input:enabled):not(:active, [data-touch]):hover,
+  .format-tools.glide-x
+    > :where(button:not(.check-draft), .format-wide > button, .target > button):enabled:not(
+      [aria-pressed="true"],
+      :has(+ :popover-open),
+      :active,
+      [data-touch]
+    ):hover,
+  .popover.glide-y
+    .extra-formats
+    > button:enabled:not([aria-pressed="true"], :active, [data-touch]):hover {
+    background-color: transparent;
   }
 }
 @media (min-width: 768px) and (pointer: fine) {
