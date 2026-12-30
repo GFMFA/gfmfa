@@ -52,9 +52,9 @@ Run these commands from `projects/hq` after verifying the target account and bin
 The Worker fails closed with HTTP `503` whenever the `installation` metadata table is missing or holds an incompatible `schema_version`. Before merging any breaking schema rewrite into `main`:
 
 1. Set the `hq` GitHub Environment variable `HQ_MAINTENANCE` to `closed` and dispatch [the HQ workflow](../../../.github/workflows/hq.yml) so both origins stop serving traffic before the cutover begins.
-2. Provision a fresh empty D1 database or reset the empty Day-0 D1 database, update `HQ_D1_ID` in the `hq` Environment if provisioning a new database, and configure the R2 bucket's 90-day lifecycle expiration rule on `backups/` while clearing retired legacy prefixes.
-3. Merge the schema change to `main` so [the HQ workflow](../../../.github/workflows/hq.yml) applies [migrations](../migrations/) and deploys the closed Worker against the fresh relational schema.
-4. Confirm `status` via [the operator guide](operations.md) reports `schemaVersion: 2`, set `HQ_MAINTENANCE` back to `open`, dispatch [the HQ workflow](../../../.github/workflows/hq.yml), and have `OWNER` complete verified-email bootstrap.
+2. Provision a fresh empty D1 database or reset an unbootstrapped D1 database, update `HQ_D1_ID` in the `hq` Environment when switching databases, and confirm the R2 bucket's 90-day lifecycle expiration rule covers `backups/`.
+3. Merge the schema change to `main` so [the HQ workflow](../../../.github/workflows/hq.yml) applies [migrations](../migrations/) and deploys the closed Worker against the new schema.
+4. Confirm `status` via [the operator guide](operations.md) reports the expected `schemaVersion`, set `HQ_MAINTENANCE` back to `open`, dispatch [the HQ workflow](../../../.github/workflows/hq.yml), and have `OWNER` complete verified-email bootstrap if starting from an empty database.
 
 ## Continuous deployment
 

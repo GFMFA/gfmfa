@@ -3,16 +3,7 @@ import { z } from "zod";
 import type { Env } from "../cloudflare.config.ts";
 import { completeOperatorRecovery, startOperatorRecovery } from "../src/operations/account.ts";
 import { backup, restoreSnapshot, sanitize } from "../src/operations/backup.ts";
-import {
-  audit,
-  OperatorError,
-  pause,
-  type Query,
-  reopen,
-  status,
-} from "../src/operations/control.ts";
-
-export type { Query };
+import { audit, OperatorError, pause, reopen, status } from "../src/operations/control.ts";
 
 const accountFields = {
   member: z.uuid(),

@@ -5,13 +5,14 @@ import {
   Refusal,
   readConsistent,
   requireThat,
-  tagRevision,
+  tagRead,
   toDriveItem,
 } from "./database.ts";
 import type { DriveItem, Member } from "./records.ts";
 import {
   access,
   canRead,
+  guardSpaceDrive,
   loadSpaces,
   memberTx,
   readAccess,
@@ -20,6 +21,7 @@ import {
   spaceListStmts,
   spaceTx,
   summary,
+  touchSpaceDrive,
   writable,
 } from "./scope.ts";
 import { opaque } from "./secrets.ts";
@@ -119,7 +121,8 @@ export async function uniqueName(tx: Change, destination: FolderInput, except = 
 }
 
 export async function folder(env: Env, token: string, input: FolderInput) {
-  return spaceTx(env, token, input.space, { write: true }, async (tx, me) => {
+  return spaceTx(env, token, input.space, { write: true }, async (tx, me, space) => {
+    guardSpaceDrive(tx, space);
     await ancestors(tx, input);
     const item: DriveItem = {
       id: opaque(),
@@ -143,6 +146,7 @@ export async function folder(env: Env, token: string, input: FolderInput) {
         item.created,
       ),
     );
+    touchSpaceDrive(tx, space.id);
     return item;
   });
 }
@@ -154,7 +158,9 @@ export async function organize(env: Env, token: string, input: Move) {
       .first<DriveItemRow>();
     const item = row ? toDriveItem(row) : undefined;
     requireThat(item && !item.removed);
-    writable(await access(tx, me, item.space));
+    const space = await access(tx, me, item.space);
+    writable(space);
+    guardSpaceDrive(tx, space);
     requireThat(input.version === item.version, "项目已更新，请刷新后再试。", 409);
     tx.guard(
       "SELECT 1 FROM drive_items WHERE id = ? AND version = ? AND removed_root_id IS NULL",
@@ -178,6 +184,7 @@ export async function organize(env: Env, token: string, input: Move) {
         changed.id,
       ),
     );
+    touchSpaceDrive(tx, space.id);
     return changed;
   });
 }
@@ -194,7 +201,7 @@ export async function drive(env: Env, token: string, input: Path & { item?: stri
         ...(parent ? [r.sql(ANCESTORS_SQL, parent)] : []),
         r.sql(CHILDREN_SQL, input.space, parent ?? ""),
       ]);
-      readSpace(wave[0], [wave[1], wave[2], wave[3], wave[4]]);
+      readSpace(r, wave[0], [wave[1], wave[2], wave[3], wave[4]]);
       listing = wave.slice(5);
     } else {
       const wave = await r.batch([
@@ -202,7 +209,7 @@ export async function drive(env: Env, token: string, input: Path & { item?: stri
         ...singleSpaceStmts(r, input.space),
         r.sql(`SELECT ${ITEM_COLS} FROM drive_items WHERE id = ?`, itemId),
       ]);
-      readSpace(wave[0], [wave[1], wave[2], wave[3], wave[4]]);
+      readSpace(r, wave[0], [wave[1], wave[2], wave[3], wave[4]]);
       const itemRow = wave[5].results[0] as DriveItemRow | undefined;
       const item = itemRow ? toDriveItem(itemRow) : undefined;
       requireThat(item && item.kind === "file" && item.space === input.space && !item.removed);
@@ -217,7 +224,7 @@ export async function drive(env: Env, token: string, input: Path & { item?: stri
     }
     const path = parent ? buildPath(listing[0].results as DriveItemRow[], input.space, parent) : [];
     const items = (listing[parent ? 1 : 0].results as DriveItemRow[]).map(toDriveItem);
-    return tagRevision({ path, items }, r.revision);
+    return tagRead({ path, items }, r.revision, r.token);
   });
 }
 
@@ -238,7 +245,7 @@ interface LinkQuery {
 export async function links(env: Env, token: string, { ids, destination }: LinkQuery) {
   const unique = [...new Set(ids)];
   return readConsistent(env, async (r) => {
-    const stmts: D1PreparedStatement[] = [r.actor(token), ...spaceListStmts(r)];
+    const stmts: D1PreparedStatement[] = [r.actor(token), ...spaceListStmts(r, token)];
     if (destination?.post) {
       stmts.push(r.sql("SELECT id, space_id, trashed FROM posts WHERE id = ?", destination.post));
     }
@@ -251,7 +258,7 @@ export async function links(env: Env, token: string, { ids, destination }: LinkQ
       );
     }
     const results = await r.batch(stmts);
-    const { me, visible } = readAccess(results[0], [
+    const { me, visible } = readAccess(r, results[0], [
       results[1],
       results[2],
       results[3],

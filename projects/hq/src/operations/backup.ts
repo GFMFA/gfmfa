@@ -49,6 +49,7 @@ const TABLE_COLUMNS: Record<DurableTable, readonly string[]> = {
     "profile_version",
     "auth_version",
     "updated_at",
+    "read_updated_at",
     "name_keys",
   ],
   spaces: [
@@ -63,6 +64,9 @@ const TABLE_COLUMNS: Record<DurableTable, readonly string[]> = {
     "created_at",
     "version",
     "state_version",
+    "content_version",
+    "drive_version",
+    "updated_at",
   ],
   space_members: ["space_id", "member_id", "joined_at"],
   space_managers: ["space_id", "member_id"],
@@ -195,9 +199,23 @@ export interface BackupPayload {
   installation: string;
   date: string;
   at: number;
+  auditSeqMax: number;
   counts: Record<DurableTable, number>;
   sha256: string;
   tables: Record<DurableTable, Record<string, unknown>[]>;
+}
+
+function snapshotDigestInput(data: Omit<BackupPayload, "sha256">) {
+  return JSON.stringify({
+    version: data.version,
+    schemaVersion: data.schemaVersion,
+    installation: data.installation,
+    date: data.date,
+    at: data.at,
+    auditSeqMax: data.auditSeqMax,
+    counts: data.counts,
+    tables: data.tables,
+  });
 }
 
 export interface BackupReceipt {
@@ -228,6 +246,14 @@ export async function gunzipText(bytes: Uint8Array): Promise<string> {
 
 function selectSql(table: DurableTable) {
   const cols = TABLE_COLUMNS[table].join(", ");
+  if (table === "physical_objects") {
+    return `SELECT ${cols} FROM physical_objects
+      WHERE state != 'uploading'
+        AND (
+          EXISTS (SELECT 1 FROM handles h WHERE h.physical_id = physical_objects.id AND h.kind != 'draft')
+          OR NOT EXISTS (SELECT 1 FROM handles h WHERE h.physical_id = physical_objects.id)
+        )`;
+  }
   if (table === "handles") return `SELECT ${cols} FROM handles WHERE kind != 'draft'`;
   if (table === "audit_log") return `SELECT ${cols} FROM audit_log ORDER BY seq`;
   return `SELECT ${cols} FROM ${table}`;
@@ -245,6 +271,12 @@ export async function backup(
   }
   const stmts = [
     env.DB.prepare(INSTALLATION_SQL),
+    env.DB.prepare(
+      `SELECT max(
+         coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'audit_log'), 0),
+         coalesce((SELECT max(seq) FROM audit_log), 0)
+       ) AS seq`,
+    ),
     ...DURABLE_TABLES.map((table) => env.DB.prepare(selectSql(table))),
   ];
   const results = await env.DB.batch(stmts);
@@ -252,30 +284,36 @@ export async function backup(
   if (!inst || inst.schema_version !== SCHEMA_VERSION) {
     throw new OperatorError("Missing or incompatible installation metadata.");
   }
+  const auditSeqMax = Number((results[1].results[0] as { seq: number } | undefined)?.seq ?? 0);
   const tables = {} as Record<DurableTable, Record<string, unknown>[]>;
   const counts = {} as Record<DurableTable, number>;
   for (let i = 0; i < DURABLE_TABLES.length; i++) {
     const table = DURABLE_TABLES[i];
-    const rows = results[i + 1].results as Record<string, unknown>[];
+    const rows = results[i + 2].results as Record<string, unknown>[];
     tables[table] = rows;
     counts[table] = rows.length;
   }
   if (!tables.spaces.some((s) => s.id === "commons") || !tables.members.length) {
     return undefined;
   }
-  const sha256 = await checksum(JSON.stringify(tables));
-  const payload: BackupPayload = {
+  const body: Omit<BackupPayload, "sha256"> = {
     version: 2,
     schemaVersion: SCHEMA_VERSION,
     installation: inst.installation,
     date,
     at: time,
+    auditSeqMax,
     counts,
-    sha256,
     tables,
   };
+  const sha256 = await checksum(snapshotDigestInput(body));
+  const payload: BackupPayload = { ...body, sha256 };
   const compressed = await gzipBytes(JSON.stringify(payload));
-  await env.VAULT.put(key, compressed, { httpMetadata: { contentType: "application/gzip" } });
+  const putResult = await env.VAULT.put(key, compressed, {
+    httpMetadata: { contentType: "application/gzip" },
+    ...(daily ? { onlyIf: { etagDoesNotMatch: "*" } } : {}),
+  });
+  if (daily && !putResult) return undefined;
   return { key, date, at: time, bytes: compressed.byteLength, sha256, counts };
 }
 
@@ -298,6 +336,9 @@ export async function verifySnapshot(bytes: Uint8Array): Promise<BackupPayload> 
     !data.installation ||
     typeof data.date !== "string" ||
     typeof data.at !== "number" ||
+    typeof data.auditSeqMax !== "number" ||
+    !Number.isInteger(data.auditSeqMax) ||
+    data.auditSeqMax < 0 ||
     typeof data.sha256 !== "string" ||
     !data.tables ||
     typeof data.tables !== "object" ||
@@ -311,6 +352,16 @@ export async function verifySnapshot(bytes: Uint8Array): Promise<BackupPayload> 
     if (!Array.isArray(rows) || rows.length !== data.counts[table]) {
       throw new OperatorError(`Snapshot table "${table}" is missing or count-mismatched.`);
     }
+    const cols = TABLE_COLUMNS[table];
+    for (const row of rows) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) {
+        throw new OperatorError(`Snapshot table "${table}" contains an invalid row.`);
+      }
+      const keys = Object.keys(row);
+      if (keys.length !== cols.length || cols.some((col) => !Object.hasOwn(row, col))) {
+        throw new OperatorError(`Snapshot table "${table}" has a malformed row schema.`);
+      }
+    }
   }
   if (!data.tables.members.length || !data.tables.spaces.some((s) => s.id === "commons")) {
     throw new OperatorError("Snapshot is missing bootstrapped Organization state.");
@@ -318,7 +369,21 @@ export async function verifySnapshot(bytes: Uint8Array): Promise<BackupPayload> 
   if (data.tables.handles.some((h) => h.kind === "draft")) {
     throw new OperatorError("Snapshot unexpectedly contains ephemeral draft handles.");
   }
-  const computed = await checksum(JSON.stringify(data.tables));
+  if (data.tables.physical_objects.some((p) => p.state === "uploading")) {
+    throw new OperatorError("Snapshot unexpectedly contains uncommitted uploading objects.");
+  }
+  const computed = await checksum(
+    snapshotDigestInput({
+      version: data.version,
+      schemaVersion: data.schemaVersion,
+      installation: data.installation,
+      date: data.date,
+      at: data.at,
+      auditSeqMax: data.auditSeqMax,
+      counts: data.counts,
+      tables: data.tables,
+    }),
+  );
   if (computed !== data.sha256) {
     throw new OperatorError("Snapshot checksum mismatch. Archive may be corrupted.");
   }
@@ -403,6 +468,9 @@ export async function restoreSnapshot(env: Env, source: string | Uint8Array, tim
   if (memberCount > 0 || spaceCount > 0) {
     throw new OperatorError("Target D1 database must be empty before restoring a snapshot.");
   }
+  await env.DB.prepare(
+    "UPDATE installation SET incident = 'restore-incomplete', epoch = epoch + 1 WHERE id = 1 AND closed = 1",
+  ).run();
   const statements: D1PreparedStatement[] = [];
   let restoredRows = 0;
   for (const table of DURABLE_TABLES) {
@@ -412,10 +480,18 @@ export async function restoreSnapshot(env: Env, source: string | Uint8Array, tim
     const placeholders = cols.map(() => "?").join(", ");
     const sql = `INSERT INTO ${table}(${cols.join(", ")}) VALUES (${placeholders})`;
     for (const row of rows) {
-      const values = cols.map((c) => (row[c] === undefined ? null : row[c]));
+      const values = cols.map((c) => row[c]);
       statements.push(env.DB.prepare(sql).bind(...values));
       restoredRows++;
     }
+  }
+  if (snapshot.auditSeqMax > 0) {
+    statements.push(
+      env.DB.prepare("DELETE FROM sqlite_sequence WHERE name = 'audit_log'"),
+      env.DB.prepare("INSERT INTO sqlite_sequence(name, seq) VALUES ('audit_log', ?)").bind(
+        snapshot.auditSeqMax,
+      ),
+    );
   }
   statements.push(
     env.DB.prepare("UPDATE installation SET installation = ? WHERE id = 1").bind(
@@ -433,6 +509,9 @@ export async function restoreSnapshot(env: Env, source: string | Uint8Array, tim
     );
   }
   const sanitized = await sanitize(env, time);
+  await env.DB.prepare(
+    "UPDATE installation SET incident = 'restore' WHERE id = 1 AND closed = 1 AND incident = 'restore-incomplete'",
+  ).run();
   return {
     installation: snapshot.installation,
     date: snapshot.date,

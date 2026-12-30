@@ -1,5 +1,12 @@
 import type { Env } from "../cloudflare.config.ts";
-import { type Change, readConsistent, requireActor, requireThat, transact } from "./database.ts";
+import {
+  type Change,
+  readConsistent,
+  requireActor,
+  requireThat,
+  tagRead,
+  transact,
+} from "./database.ts";
 import { USAGE_SQL } from "./handles.ts";
 import {
   access,
@@ -57,16 +64,20 @@ export async function overview(env: Env, token: string, { id }: { id: string }) 
       ...singleSpaceStmts(r, id),
       r.sql(USAGE_SQL, id, r.now, r.now),
     ]);
-    const { me, space } = readSpace(res[0], [res[1], res[2], res[3], res[4]]);
+    const { me, space } = readSpace(r, res[0], [res[1], res[2], res[3], res[4]]);
     const bytes = (res[5].results[0] as { bytes: number } | undefined)?.bytes ?? 0;
-    return {
-      ...summary(space, me),
-      bytes: steward(space, me) ? bytes : undefined,
-      description: space.description,
-      version: space.version,
-      managers: space.managers,
-      members: Object.keys(space.joined),
-    };
+    return tagRead(
+      {
+        ...summary(space, me),
+        bytes: steward(space, me) ? bytes : undefined,
+        description: space.description,
+        version: space.version,
+        managers: space.managers,
+        members: Object.keys(space.joined),
+      },
+      r.revision,
+      r.token,
+    );
   });
 }
 
@@ -92,7 +103,13 @@ export async function follow(
         tx.sql("DELETE FROM space_follows WHERE space_id = ? AND member_id = ?", id, me.id),
       );
     }
-    tx.writes.push(tx.sql("UPDATE spaces SET state_version = state_version + 1 WHERE id = ?", id));
+    tx.writes.push(
+      tx.sql(
+        "UPDATE spaces SET state_version = state_version + 1, updated_at = max(updated_at + 1, ?) WHERE id = ?",
+        tx.mark,
+        id,
+      ),
+    );
   });
 }
 
@@ -104,25 +121,48 @@ export async function archive(
   return spaceTx(env, token, input.id, { manage: true }, async (tx, me, space) => {
     requireThat(!space.commons);
     if (input.archive === !!space.archived) return;
-    let name = space.name;
-    let version = space.version;
-    if (!input.archive) {
-      name = input.name?.trim() || space.name;
-      if (name !== space.name) version++;
+    if (input.archive) {
+      tx.writes.push(
+        tx.sql(
+          `UPDATE spaces
+           SET archived_at = ?, quiet_through = ?, state_version = state_version + 1,
+               updated_at = max(updated_at + 1, ?)
+           WHERE id = ?`,
+          tx.now,
+          tx.mark,
+          tx.mark,
+          space.id,
+        ),
+      );
+    } else {
+      const name = input.name?.trim() || space.name;
       await available(tx, name, space.private, space.id);
+      if (name !== space.name) {
+        tx.guard("SELECT 1 FROM spaces WHERE id = ? AND version = ?", space.id, space.version);
+        tx.writes.push(
+          tx.sql(
+            `UPDATE spaces
+             SET name = ?, version = version + 1, archived_at = NULL,
+                 state_version = state_version + 1, updated_at = max(updated_at + 1, ?)
+             WHERE id = ?`,
+            name,
+            tx.mark,
+            space.id,
+          ),
+        );
+      } else {
+        tx.writes.push(
+          tx.sql(
+            `UPDATE spaces
+             SET archived_at = NULL, state_version = state_version + 1,
+                 updated_at = max(updated_at + 1, ?)
+             WHERE id = ?`,
+            tx.mark,
+            space.id,
+          ),
+        );
+      }
     }
-    tx.writes.push(
-      tx.sql(
-        `UPDATE spaces
-         SET name = ?, version = ?, archived_at = ?, quiet_through = ?, state_version = state_version + 1
-         WHERE id = ?`,
-        name,
-        version,
-        input.archive ? tx.now : null,
-        input.archive ? tx.mark : (space.quietThrough ?? 0),
-        space.id,
-      ),
-    );
     tx.audit(me.id, input.archive ? "archive" : "unarchive", space.id, space.id);
   });
 }
@@ -140,9 +180,10 @@ export async function editSpace(
     else await available(tx, name, space.private, space.id);
     tx.writes.push(
       tx.sql(
-        "UPDATE spaces SET name = ?, description = ?, version = version + 1 WHERE id = ?",
+        "UPDATE spaces SET name = ?, description = ?, version = version + 1, updated_at = max(updated_at + 1, ?) WHERE id = ?",
         name,
         input.description?.trim() ?? "",
+        tx.mark,
         space.id,
       ),
     );
@@ -194,7 +235,13 @@ export async function membership(
         tx.audit(me.id, "dismiss", member, id);
       }
     }
-    tx.writes.push(tx.sql("UPDATE spaces SET state_version = state_version + 1 WHERE id = ?", id));
+    tx.writes.push(
+      tx.sql(
+        "UPDATE spaces SET state_version = state_version + 1, updated_at = max(updated_at + 1, ?) WHERE id = ?",
+        tx.mark,
+        id,
+      ),
+    );
     tx.audit(me.id, add ? "add" : "remove", member, id);
   });
 }
@@ -227,7 +274,11 @@ export async function leave(
     if (becomingOrphan) orphan(tx, me.id, space);
     else
       tx.writes.push(
-        tx.sql("UPDATE spaces SET state_version = state_version + 1 WHERE id = ?", id),
+        tx.sql(
+          "UPDATE spaces SET state_version = state_version + 1, updated_at = max(updated_at + 1, ?) WHERE id = ?",
+          tx.mark,
+          id,
+        ),
       );
     tx.audit(me.id, "leave", me.id, id);
   });
@@ -258,7 +309,13 @@ export async function manager(
         tx.sql("DELETE FROM space_managers WHERE space_id = ? AND member_id = ?", id, member),
       );
     }
-    tx.writes.push(tx.sql("UPDATE spaces SET state_version = state_version + 1 WHERE id = ?", id));
+    tx.writes.push(
+      tx.sql(
+        "UPDATE spaces SET state_version = state_version + 1, updated_at = max(updated_at + 1, ?) WHERE id = ?",
+        tx.mark,
+        id,
+      ),
+    );
     const event = appoint ? "appoint" : member === me.id ? "step-down" : "dismiss";
     tx.audit(me.id, event, member, id);
   });
@@ -356,7 +413,8 @@ function recordPrivateTransition(
 ) {
   tx.writes.push(
     tx.sql(
-      "UPDATE spaces SET is_private = 1, state_version = state_version + 1 WHERE id = ?",
+      "UPDATE spaces SET is_private = 1, state_version = state_version + 1, updated_at = max(updated_at + 1, ?) WHERE id = ?",
+      tx.mark,
       space.id,
     ),
     tx.sql("DELETE FROM space_follows WHERE space_id = ?", space.id),
@@ -430,6 +488,17 @@ export async function makePrivate(
       managers.length && managers.every((m) => members.includes(m)),
       "请在所选成员中指定至少一位空间负责人。",
       409,
+    );
+    tx.guard(
+      "SELECT 1 FROM spaces WHERE id = ? AND content_version = ? AND drive_version = ?",
+      space.id,
+      space.contentVersion ?? 1,
+      space.driveVersion ?? 1,
+    );
+    tx.guard(
+      "SELECT 1 WHERE (SELECT count(*) FROM members WHERE active = 1 AND id IN (SELECT value FROM json_each(?))) = ?",
+      JSON.stringify(members),
+      members.length,
     );
     recordPrivateTransition(tx, me.id, space, members, managers);
   });

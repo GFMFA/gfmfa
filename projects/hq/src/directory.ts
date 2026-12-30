@@ -1,18 +1,16 @@
 import type { Env } from "../cloudflare.config.ts";
 import {
+  MEMBER_COLS,
   type MemberRow,
   readConsistent,
   requireActor,
   requireThat,
-  tagRevision,
+  tagRead,
   toMember,
 } from "./database.ts";
 import { matches } from "./recognition.ts";
 import type { Member } from "./records.ts";
 import { memberTx } from "./scope.ts";
-
-const MEMBER_COLS = `id, email, real_name, display_name, bio, contacts, avatar_handle_id,
-  org_admin, active, activation_at, profile_version, auth_version, name_keys`;
 
 export async function people(members: Member[]) {
   const needsPinyin = members.some((m) => !m.keys?.length);
@@ -41,11 +39,14 @@ export async function directory(
         ? r.sql(`SELECT ${MEMBER_COLS} FROM members WHERE id = ? AND active = 1`, member)
         : r.sql(`SELECT ${MEMBER_COLS} FROM members WHERE active = 1`),
     ]);
-    requireActor(actorRes);
+    const me = requireActor(actorRes);
     const members = (membersRes.results as MemberRow[]).map(toMember);
-    return tagRevision(
+    const maxMark = Math.max(0, ...members.map((m) => m.updatedAt ?? 0));
+    r.observe(me, [], undefined, maxMark);
+    return tagRead(
       (await people(members)).filter((m) => matches(m, query)),
       r.revision,
+      r.token,
     );
   });
 }

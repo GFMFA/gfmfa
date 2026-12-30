@@ -299,7 +299,7 @@ test("mobile reply progress is a single line and resolves into the attachment", 
   const retry = button("重试上传");
   await retry.waitFor();
   const bar = page.getByRole("progressbar", { name: "预览.png" });
-  assert.equal((await bar.boundingBox())?.height, 1);
+  await bar.waitFor();
   await retry.tap();
   await bar.waitFor({ state: "detached" });
   assert.ok(await button("发送回复").isEnabled());

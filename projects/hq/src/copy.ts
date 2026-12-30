@@ -4,7 +4,7 @@ import type { Path } from "./drive.ts";
 import { ancestors, uniqueName } from "./drive.ts";
 import { resolveHandle } from "./handles.ts";
 import type { Member } from "./records.ts";
-import { access, memberTx, writable } from "./scope.ts";
+import { access, guardSpaceDrive, memberTx, touchSpaceDrive, writable } from "./scope.ts";
 import { checksum, digest, opaque, same } from "./secrets.ts";
 
 interface Selection extends Path {
@@ -43,6 +43,7 @@ async function proposal(tx: Change, key: string, me: Member, input: Selection) {
   );
   return {
     original,
+    to,
     preview: {
       name: original.name,
       destination: to.name,
@@ -60,7 +61,8 @@ export async function copy(env: Env, token: string, input: Choice) {
   return memberTx(env, token, async (tx, me) => {
     const key = await checksum(JSON.stringify([me.id, input.operation]));
     const { space, parent } = input;
-    const { original, preview } = await proposal(tx, env.KEY, me, input);
+    const { original, to, preview } = await proposal(tx, env.KEY, me, input);
+    guardSpaceDrive(tx, to);
     requireThat(same(input.audience, preview.audience), "可见范围已更改，请重新确认。", 409);
     requireThat(
       !preview.wider || input.confirmed,
@@ -110,6 +112,7 @@ export async function copy(env: Env, token: string, input: Choice) {
         id,
       ),
     );
+    touchSpaceDrive(tx, to.id);
     return { id };
   });
 }

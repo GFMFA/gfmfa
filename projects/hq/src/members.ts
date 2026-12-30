@@ -26,6 +26,15 @@ export async function revokeIssued(tx: Change, by: string, issuer: string) {
     );
     tx.audit(by, "auto-revoke", row.auditId);
   }
+  tx.postGuard("SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM challenges WHERE issuer_id = ?)", issuer);
+  tx.postGuard(
+    `SELECT 1 WHERE NOT EXISTS (
+       SELECT 1 FROM invitations
+       WHERE issuer_id = ? AND revoked = 0 AND expires_at > ? AND json_array_length(redeemed) < uses
+     )`,
+    issuer,
+    tx.now,
+  );
 }
 
 async function keepOrgAdmin(tx: Change, id: string) {
@@ -181,10 +190,22 @@ export async function resetSpaces(tx: Change, by: string, id: string) {
     }
     if (stateChanged) {
       tx.writes.push(
-        tx.sql("UPDATE spaces SET state_version = state_version + 1 WHERE id = ?", space.id),
+        tx.sql(
+          "UPDATE spaces SET state_version = state_version + 1, updated_at = max(updated_at + 1, ?) WHERE id = ?",
+          tx.mark,
+          space.id,
+        ),
       );
     }
   }
+  tx.postGuard(
+    `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM space_members WHERE member_id = ?)
+     AND NOT EXISTS (SELECT 1 FROM space_managers WHERE member_id = ?)
+     AND NOT EXISTS (SELECT 1 FROM space_follows WHERE member_id = ?)`,
+    id,
+    id,
+    id,
+  );
 }
 
 export function resetIdentity(

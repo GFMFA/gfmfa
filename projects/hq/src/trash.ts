@@ -8,24 +8,49 @@ import {
   toDriveItem,
   transact,
 } from "./database.ts";
-import { ancestors, ITEM_COLS, uniqueName } from "./drive.ts";
+import { ITEM_COLS } from "./drive.ts";
 import { redact } from "./handles.ts";
 import { COLLAB_SQL } from "./page.ts";
-import type { DriveItem, Member, Recycled, Removal } from "./records.ts";
-import { access, memberTx, readAccess, spaceListStmts, steward, writable } from "./scope.ts";
+import type { Member, Removal } from "./records.ts";
+import {
+  access,
+  memberTx,
+  readAccess,
+  spaceListStmts,
+  steward,
+  touchSpaceContent,
+  writable,
+} from "./scope.ts";
 import { opaque } from "./secrets.ts";
+import {
+  canUndo,
+  checkRemoval,
+  DAY_MS,
+  expireDriveTrash,
+  notify,
+  restoreDrive,
+  scrubReasons,
+  TRASH_ITEM_COLS,
+  type TrashItemRow,
+  toRecycled,
+} from "./trash-drive.ts";
 import { labelReferences, staticSummary } from "./view-index.ts";
+
+export { eraseItem, notify, scrubItems, scrubReasons, trashItem } from "./trash-drive.ts";
 
 export type Target = { kind: "post" | "entry"; id: string };
 
-const day = 86400000;
+const TRASH_POST_COLS =
+  "id, removal_id, kind, post_id, space_id, actor_id, steward, trashed_at, expires_at";
 
 interface PostRow {
   id: string;
   space_id: string;
+  last_seq: number;
   locked: number;
   pinned_at: number | null;
   trashed: number;
+  updated_at: number;
 }
 
 interface EntryBrief {
@@ -49,38 +74,12 @@ interface TrashPostRow {
   expires_at: number;
 }
 
-interface TrashItemRow {
-  id: string;
-  removal_id: string;
-  kind: "file" | "folder";
-  parent_id: string | null;
-  space_id: string;
-  actor_id: string;
-  steward: number;
-  trashed_at: number;
-  expires_at: number;
-}
-
 function toRemoval(row: TrashPostRow): Removal {
   return {
     id: row.id,
     removal: row.removal_id,
     kind: row.kind,
     post: row.post_id,
-    space: row.space_id,
-    actor: row.actor_id,
-    steward: Boolean(row.steward),
-    at: row.trashed_at,
-    expires: row.expires_at,
-  };
-}
-
-function toRecycled(row: TrashItemRow): Recycled {
-  return {
-    id: row.id,
-    removal: row.removal_id,
-    kind: row.kind,
-    parent: row.parent_id ?? undefined,
     space: row.space_id,
     actor: row.actor_id,
     steward: Boolean(row.steward),
@@ -116,11 +115,12 @@ async function authorize(tx: Change, me: Member, target: Target) {
   requireThat(entry || target.kind === "post");
   const post = await tx
     .sql(
-      "SELECT id, space_id, locked, pinned_at, trashed FROM posts WHERE id = ?",
+      "SELECT id, space_id, last_seq, locked, pinned_at, trashed, updated_at FROM posts WHERE id = ?",
       entry?.post_id ?? target.id,
     )
     .first<PostRow>();
   requireThat(post);
+  tx.advance(post.updated_at);
   const space = await access(tx, me, post.space_id);
   writable(space);
   const manages = steward(space, me);
@@ -136,42 +136,6 @@ async function authorize(tx: Change, me: Member, target: Target) {
     manages,
     moderation: me.id !== entry?.author_id || !!(shared && target.kind === "post"),
   };
-}
-
-function canUndo(row: Pick<Removal, "actor" | "steward">, me: Member, manages: boolean) {
-  return manages || (!row.steward && row.actor === me.id);
-}
-
-function checkRemoval(row: Pick<Removal, "removal">, removal?: string) {
-  requireThat(row.removal === removal, "回收站内容已变化，请刷新后重新确认。", 409);
-}
-
-export function notify(
-  tx: Change,
-  kind: "trash" | "purge",
-  by: string,
-  space: string,
-  id: string,
-  recipients: string[],
-  reason?: string,
-) {
-  for (const recipient of new Set(recipients)) {
-    if (recipient !== by) {
-      tx.writes.push(
-        tx.sql(
-          "INSERT INTO notices(id, recipient_id, kind, space_id, target_id, reason, mark, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-          opaque(),
-          recipient,
-          kind,
-          space,
-          id,
-          reason ?? null,
-          tx.mark,
-          tx.now,
-        ),
-      );
-    }
-  }
 }
 
 async function affectedAuthors(
@@ -199,15 +163,18 @@ export async function trash(env: Env, token: string, target: Target & { reason?:
     const whole = target.kind === "post";
     requireThat(!post.trashed && (whole || (entry && !entry.trashed)));
     tx.guard(
-      "SELECT 1 FROM posts WHERE id = ? AND trashed = 0 AND locked = ?",
+      "SELECT 1 FROM posts WHERE id = ? AND trashed = 0 AND locked = ? AND last_seq = ?",
       post.id,
       post.locked,
+      post.last_seq,
     );
+    if (whole && !manages) {
+      tx.guard(`SELECT 1 WHERE NOT EXISTS (${COLLAB_SQL})`, post.id, me.id, tx.now);
+    }
     const removal = opaque();
     tx.writes.push(
       tx.sql(
-        `INSERT INTO trash_posts(id, removal_id, kind, post_id, space_id, actor_id, steward, trashed_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO trash_posts(${TRASH_POST_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         target.id,
         removal,
         target.kind,
@@ -216,7 +183,7 @@ export async function trash(env: Env, token: string, target: Target & { reason?:
         me.id,
         Number(moderation),
         tx.now,
-        tx.now + 30 * day,
+        tx.now + 30 * DAY_MS,
       ),
     );
     if (moderation) {
@@ -231,6 +198,7 @@ export async function trash(env: Env, token: string, target: Target & { reason?:
         target.reason?.trim(),
       );
     }
+    touchSpaceContent(tx, post.space_id);
     if (whole) {
       if (post.pinned_at !== null) tx.audit(me.id, "unpin", post.id, post.space_id);
       tx.writes.push(
@@ -267,10 +235,7 @@ export async function restore(
 ) {
   return memberTx(env, token, async (tx, me) => {
     const raw = await tx
-      .sql(
-        "SELECT id, removal_id, kind, post_id, space_id, actor_id, steward, trashed_at, expires_at FROM trash_posts WHERE id = ?",
-        id,
-      )
+      .sql(`SELECT ${TRASH_POST_COLS} FROM trash_posts WHERE id = ?`, id)
       .first<TrashPostRow>();
     if (!raw) return restoreDrive(tx, me, id, removal);
     const row = toRemoval(raw);
@@ -282,10 +247,15 @@ export async function restore(
     checkRemoval(row, removal);
     tx.guard("SELECT 1 FROM trash_posts WHERE id = ? AND removal_id = ?", row.id, row.removal);
     const post = await tx
-      .sql("SELECT id, space_id, locked, pinned_at, trashed FROM posts WHERE id = ?", row.post)
+      .sql(
+        "SELECT id, space_id, last_seq, locked, pinned_at, trashed, updated_at FROM posts WHERE id = ?",
+        row.post,
+      )
       .first<PostRow>();
     requireThat(post);
+    tx.advance(post.updated_at);
     requireThat(!post.locked || manages, "帖子已锁定，请先联系空间负责人。", 409);
+    if (!manages) tx.guard("SELECT 1 FROM posts WHERE id = ? AND locked = 0", post.id);
     if (row.kind === "post") {
       tx.writes.push(
         tx.sql("UPDATE posts SET trashed = 0, updated_at = ? WHERE id = ?", tx.mark, post.id),
@@ -301,6 +271,7 @@ export async function restore(
     }
     if (me.id !== row.actor || row.steward) tx.audit(me.id, "restore", row.id, row.space);
     tx.writes.push(tx.sql("DELETE FROM trash_posts WHERE id = ?", row.id));
+    touchSpaceContent(tx, row.space);
   });
 }
 
@@ -308,16 +279,14 @@ export async function bin(env: Env, token: string, { space }: { space: string })
   return readConsistent(env, async (r) => {
     const wave1 = await r.batch([
       r.actor(token),
-      ...spaceListStmts(r),
+      ...spaceListStmts(r, token),
       r.sql(
-        `SELECT id, removal_id, kind, post_id, space_id, actor_id, steward, trashed_at, expires_at
-         FROM trash_posts WHERE space_id = ? AND expires_at > ? ORDER BY trashed_at DESC`,
+        `SELECT ${TRASH_POST_COLS} FROM trash_posts WHERE space_id = ? AND expires_at > ? ORDER BY trashed_at DESC`,
         space,
         r.now,
       ),
       r.sql(
-        `SELECT id, removal_id, kind, parent_id, space_id, actor_id, steward, trashed_at, expires_at
-         FROM trash_items WHERE space_id = ? AND expires_at > ? ORDER BY trashed_at DESC`,
+        `SELECT ${TRASH_ITEM_COLS} FROM trash_items WHERE space_id = ? AND expires_at > ? ORDER BY trashed_at DESC`,
         space,
         r.now,
       ),
@@ -326,7 +295,7 @@ export async function bin(env: Env, token: string, { space }: { space: string })
       me,
       visibleSpaces,
       space: scope,
-    } = readAccess(wave1[0], [wave1[1], wave1[2], wave1[3], wave1[4]], space);
+    } = readAccess(r, wave1[0], [wave1[1], wave1[2], wave1[3], wave1[4]], space);
     requireThat(scope);
     const manages = steward(scope, me);
     const allowed = (wave1[5].results as TrashPostRow[])
@@ -442,16 +411,6 @@ export async function bin(env: Env, token: string, { space }: { space: string })
 
 export type Permanent = Target & { removal?: string; fromTrash: boolean; confirm: boolean };
 
-export function scrubReasons(tx: Change, targets: string[]) {
-  if (!targets.length) return;
-  tx.writes.push(
-    tx.sql(
-      "UPDATE notices SET reason = NULL WHERE target_id IN (SELECT value FROM json_each(?))",
-      JSON.stringify(targets),
-    ),
-  );
-}
-
 async function erasePostTarget(
   tx: Change,
   subject: string,
@@ -476,7 +435,6 @@ async function erasePostTarget(
   }
   if (whole) {
     scrubReasons(tx, [postId, ...targets]);
-    // Deleting the Post cascades entries, entry_anchors, entry_editions, reactions, read_states, alerts, and trash_posts.
     tx.writes.push(tx.sql("DELETE FROM posts WHERE id = ?", postId));
     return;
   }
@@ -511,10 +469,7 @@ export async function erase(env: Env, token: string, input: Permanent) {
     requireThat(input.confirm, "请确认永久删除。", 400);
     const { entry, post, manages, moderation } = await authorize(tx, me, input);
     const raw = await tx
-      .sql(
-        "SELECT id, removal_id, kind, post_id, space_id, actor_id, steward, trashed_at, expires_at FROM trash_posts WHERE id = ?",
-        input.id,
-      )
+      .sql(`SELECT ${TRASH_POST_COLS} FROM trash_posts WHERE id = ?`, input.id)
       .first<TrashPostRow>();
     const row = raw ? toRemoval(raw) : undefined;
     requireThat(
@@ -526,6 +481,13 @@ export async function erase(env: Env, token: string, input: Permanent) {
     }
     const whole = input.kind === "post";
     requireThat(whole || !post.trashed);
+    tx.guard(
+      "SELECT 1 FROM posts WHERE id = ? AND trashed = ? AND locked = ? AND last_seq = ?",
+      post.id,
+      post.trashed,
+      post.locked,
+      post.last_seq,
+    );
     if (whole && !manages) {
       const moderated = await tx
         .sql(
@@ -535,10 +497,21 @@ export async function erase(env: Env, token: string, input: Permanent) {
         )
         .first();
       requireThat(!moderated, "有回复已由空间负责人移除，请联系空间负责人。", 403);
+      tx.guard(`SELECT 1 WHERE NOT EXISTS (${COLLAB_SQL})`, post.id, me.id, tx.now);
+      tx.guard(
+        "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM trash_posts WHERE post_id = ? AND steward = 1 AND expires_at > ?)",
+        post.id,
+        tx.now,
+      );
+    }
+    if (!whole) {
+      requireThat(entry);
+      tx.guard("SELECT 1 FROM entries WHERE id = ? AND trashed = ?", entry.id, entry.trashed);
     }
     if (input.fromTrash) requireThat(!post.locked || manages);
     const authors = moderation ? await affectedAuthors(tx, post.id, entry, whole, true) : [];
     await erasePostTarget(tx, input.id, post.id, post.space_id, whole);
+    touchSpaceContent(tx, post.space_id);
     if (whole && post.pinned_at !== null) tx.audit(me.id, "unpin", post.id, post.space_id);
     if (moderation) {
       tx.audit(me.id, "purge", input.id, post.space_id);
@@ -554,246 +527,30 @@ export async function expireTrash(env: Env, time: number, offline = false) {
       const due = (
         await tx
           .sql(
-            "SELECT id, kind, post_id, space_id FROM trash_posts WHERE expires_at <= ? ORDER BY expires_at LIMIT 20",
+            "SELECT id, removal_id, kind, post_id, space_id FROM trash_posts WHERE expires_at <= ? ORDER BY expires_at LIMIT 20",
             time,
           )
-          .all<{ id: string; kind: "post" | "entry"; post_id: string; space_id: string }>()
+          .all<{
+            id: string;
+            removal_id: string;
+            kind: "post" | "entry";
+            post_id: string;
+            space_id: string;
+          }>()
       ).results;
       for (const row of due) {
+        tx.guard(
+          "SELECT 1 FROM trash_posts WHERE id = ? AND removal_id = ? AND expires_at <= ?",
+          row.id,
+          row.removal_id,
+          time,
+        );
         await erasePostTarget(tx, row.id, row.post_id, row.space_id, row.kind === "post");
+        touchSpaceContent(tx, row.space_id);
       }
-      const items = (
-        await tx
-          .sql(
-            "SELECT id FROM trash_items WHERE expires_at <= ? ORDER BY expires_at LIMIT 20",
-            time,
-          )
-          .all<{ id: string }>()
-      ).results;
-      for (const item of items) {
-        const rootRow = await tx
-          .sql(`SELECT ${ITEM_COLS} FROM drive_items WHERE id = ?`, item.id)
-          .first<DriveItemRow>();
-        if (rootRow) {
-          const root = toDriveItem(rootRow);
-          removeTree(tx, await descendants(tx, root));
-        } else {
-          tx.writes.push(tx.sql("DELETE FROM trash_items WHERE id = ?", item.id));
-        }
-      }
-      return due.length + items.length;
+      const items = await expireDriveTrash(tx, time);
+      return due.length + items;
     },
     offline,
   );
-}
-
-async function descendants(tx: Change, root: DriveItem) {
-  const { results } = await tx
-    .sql(
-      `WITH RECURSIVE tree(id) AS (
-         SELECT ?
-         UNION
-         SELECT d.id FROM drive_items d JOIN tree ON d.parent_id = tree.id
-       ) SELECT ${ITEM_COLS} FROM drive_items WHERE id IN (SELECT id FROM tree)`,
-      root.id,
-    )
-    .all<DriveItemRow>();
-  const rows = results.map(toDriveItem);
-  requireThat(rows.every((item) => item.space === root.space));
-  return rows;
-}
-
-async function treeAuthority(tx: Change, me: Member, root: DriveItem) {
-  const space = await access(tx, me, root.space);
-  writable(space);
-  const governs = steward(space, me);
-  const tree = await descendants(tx, root);
-  const moderation = tree.some((item) => item.creator !== me.id);
-  if (!governs) {
-    const priority = await tx
-      .sql(
-        "SELECT 1 FROM trash_items WHERE id IN (SELECT value FROM json_each(?)) AND steward = 1 LIMIT 1",
-        JSON.stringify(tree.map((item) => item.id)),
-      )
-      .first();
-    requireThat(
-      !moderation && !priority,
-      "包含其他成员的内容或由空间负责人移除的项目，请联系空间负责人。",
-      403,
-    );
-  }
-  return { tree, moderation, governs };
-}
-
-export async function trashItem(
-  env: Env,
-  token: string,
-  input: { id: string; version: number; reason?: string },
-) {
-  return memberTx(env, token, async (tx, me) => {
-    const rootRow = await tx
-      .sql(`SELECT ${ITEM_COLS} FROM drive_items WHERE id = ?`, input.id)
-      .first<DriveItemRow>();
-    const root = rootRow ? toDriveItem(rootRow) : undefined;
-    requireThat(root && !root.removed && root.version === input.version);
-    tx.guard(
-      "SELECT 1 FROM drive_items WHERE id = ? AND version = ? AND removed_root_id IS NULL",
-      root.id,
-      root.version,
-    );
-    const { tree, moderation } = await treeAuthority(tx, me, root);
-    const live = tree.filter((item) => !item.removed);
-    const removal = opaque();
-    tx.writes.push(
-      tx.sql(
-        `INSERT INTO trash_items(id, removal_id, kind, parent_id, space_id, actor_id, steward, trashed_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        root.id,
-        removal,
-        root.kind,
-        root.parent ?? null,
-        root.space,
-        me.id,
-        Number(moderation),
-        tx.now,
-        tx.now + 30 * day,
-      ),
-    );
-    for (const item of live) {
-      tx.writes.push(
-        tx.sql(
-          "UPDATE drive_items SET removed_root_id = ?, version = version + 1 WHERE id = ?",
-          root.id,
-          item.id,
-        ),
-      );
-    }
-    if (moderation) {
-      notify(
-        tx,
-        "trash",
-        me.id,
-        root.space,
-        root.id,
-        live.map((item) => item.creator),
-        input.reason?.trim(),
-      );
-      tx.audit(me.id, "trash", root.id, root.space);
-    }
-    return { removal };
-  });
-}
-
-async function restoreDrive(tx: Change, me: Member, id: string, removal: string) {
-  const raw = await tx
-    .sql(
-      "SELECT id, removal_id, kind, parent_id, space_id, actor_id, steward, trashed_at, expires_at FROM trash_items WHERE id = ?",
-      id,
-    )
-    .first<TrashItemRow>();
-  const row = raw ? toRecycled(raw) : undefined;
-  const rootRow = await tx
-    .sql(`SELECT ${ITEM_COLS} FROM drive_items WHERE id = ?`, id)
-    .first<DriveItemRow>();
-  const root = rootRow ? toDriveItem(rootRow) : undefined;
-  requireThat(row && row.expires > tx.now && root?.removed === id);
-  const { tree, governs } = await treeAuthority(tx, me, root);
-  requireThat(canUndo(row, me, governs));
-  checkRemoval(row, removal);
-  tx.guard("SELECT 1 FROM trash_items WHERE id = ? AND removal_id = ?", id, removal);
-  if (root.parent) {
-    const parent = await tx
-      .sql("SELECT removed_root_id FROM drive_items WHERE id = ?", root.parent)
-      .first<{ removed_root_id: string | null }>();
-    requireThat(parent && !parent.removed_root_id, "请先恢复上级文件夹。", 409);
-  }
-  await ancestors(tx, root);
-  await uniqueName(tx, root);
-  for (const item of tree) {
-    if (item.removed === id) {
-      tx.writes.push(
-        tx.sql(
-          "UPDATE drive_items SET removed_root_id = NULL, version = version + 1 WHERE id = ?",
-          item.id,
-        ),
-      );
-    }
-  }
-  tx.writes.push(tx.sql("DELETE FROM trash_items WHERE id = ?", id));
-  if (row.steward || row.actor !== me.id) tx.audit(me.id, "restore", id, root.space);
-}
-
-interface EraseItem {
-  removal?: string;
-  id: string;
-  version?: number;
-  fromTrash: boolean;
-  confirm: boolean;
-}
-
-export function scrubItems(tx: Change, targets: string[]) {
-  if (!targets.length) return;
-  const encoded = JSON.stringify(targets);
-  redact(tx, targets);
-  tx.writes.push(
-    tx.sql(
-      "UPDATE copies SET space_id = NULL, file_id = NULL, redacted = 1 WHERE file_id IN (SELECT value FROM json_each(?))",
-      encoded,
-    ),
-  );
-  scrubReasons(tx, targets);
-  tx.writes.push(
-    tx.sql("DELETE FROM drive_items WHERE id IN (SELECT value FROM json_each(?))", encoded),
-  );
-}
-
-function removeTree(tx: Change, tree: DriveItem[]) {
-  scrubItems(
-    tx,
-    tree.map((node) => node.id),
-  );
-}
-
-export async function eraseItem(env: Env, token: string, input: EraseItem) {
-  return memberTx(env, token, async (tx, me) => {
-    const rootRow = await tx
-      .sql(`SELECT ${ITEM_COLS} FROM drive_items WHERE id = ?`, input.id)
-      .first<DriveItemRow>();
-    const root = rootRow ? toDriveItem(rootRow) : undefined;
-    requireThat(root && input.confirm);
-    const { tree, moderation, governs } = await treeAuthority(tx, me, root);
-    if (input.fromTrash) {
-      const raw = await tx
-        .sql(
-          "SELECT id, removal_id, kind, parent_id, space_id, actor_id, steward, trashed_at, expires_at FROM trash_items WHERE id = ?",
-          root.id,
-        )
-        .first<TrashItemRow>();
-      const row = raw ? toRecycled(raw) : undefined;
-      requireThat(
-        root.removed === root.id && row && row.expires > tx.now && canUndo(row, me, governs),
-      );
-      checkRemoval(row, input.removal);
-      tx.guard("SELECT 1 FROM trash_items WHERE id = ? AND removal_id = ?", root.id, row.removal);
-    } else {
-      requireThat(!root.removed && root.version === input.version);
-      tx.guard(
-        "SELECT 1 FROM drive_items WHERE id = ? AND version = ? AND removed_root_id IS NULL",
-        root.id,
-        root.version,
-      );
-    }
-    removeTree(tx, tree);
-    if (moderation) {
-      notify(
-        tx,
-        "purge",
-        me.id,
-        root.space,
-        root.id,
-        tree.map((node) => node.creator),
-      );
-      tx.audit(me.id, "purge", root.id, root.space);
-    }
-  });
 }

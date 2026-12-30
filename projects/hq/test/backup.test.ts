@@ -14,7 +14,7 @@ import {
   sanitize,
   verifySnapshot,
 } from "../src/operations/backup.ts";
-import { pause, reopen } from "../src/operations/control.ts";
+import { audit, pause, reopen } from "../src/operations/control.ts";
 import { posts, publish } from "../src/posts.ts";
 import { createSpace } from "../src/spaces.ts";
 import { begin } from "../src/transfer.ts";
@@ -23,8 +23,6 @@ import { opening } from "./post-data.ts";
 import { exchange, google, png, sendUpload, stored, upload } from "./provider.ts";
 import { bootstrap, codeFor, login, site } from "./site.ts";
 
-// #160 Acceptance Criterion #4: daily gzipped JSON snapshot excludes all ephemeral state
-// and rejects corrupted or incomplete snapshots.
 test("daily R2 backup writes one consistent gzipped JSON snapshot excluding ephemeral state", async (t) => {
   const { env, messages } = await site();
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 15, 8) });
@@ -85,17 +83,27 @@ test("daily R2 backup writes one consistent gzipped JSON snapshot excluding ephe
   await worker.scheduled({ scheduledTime: Date.now() }, env);
   assert.equal((await env.VAULT.head(key))?.etag, etagBefore);
 
-  // Corrupted / tampered / incomplete snapshots are rejected
+  // Corrupted, tampered, or schema-incomplete snapshots are rejected
+  assert.equal(
+    verified.tables.physical_objects.length,
+    1,
+    "Backup must exclude uploading and draft-only physical objects",
+  );
   await assert.rejects(verifySnapshot(new Uint8Array([1, 2, 3, 4])), /Corrupted/);
   const tampered = JSON.parse(text);
   tampered.tables.members[0].real_name = "篡改";
   await assert.rejects(verifySnapshot(await gzipBytes(JSON.stringify(tampered))), /checksum/i);
+  const tamperedMeta = JSON.parse(text);
+  tamperedMeta.date = "2020-01-01";
+  await assert.rejects(verifySnapshot(await gzipBytes(JSON.stringify(tamperedMeta))), /checksum/i);
+  const missingKey = JSON.parse(text);
+  delete missingKey.tables.members[0].bio;
+  await assert.rejects(verifySnapshot(await gzipBytes(JSON.stringify(missingKey))), /schema/i);
   const incomplete = JSON.parse(text);
   delete incomplete.tables.posts;
   await assert.rejects(verifySnapshot(await gzipBytes(JSON.stringify(incomplete))), /missing/i);
 });
 
-// #160 Acceptance Criterion #5: cold restore into empty D1 under HQ_MAINTENANCE=closed.
 test("cold restore validates foreign keys, clears ephemeral rows and expired Trash, and handles missing Drive originals", async (t) => {
   const source = await site();
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 2, 1, 10) });
@@ -132,8 +140,17 @@ test("cold restore validates foreign keys, clears ephemeral rows and expired Tra
   await assert.rejects(restoreSnapshot(closedTarget, receipt.key), /Pause/);
 
   await pause(closedTarget, { incident: "restore" });
+  const auditBefore = await audit(source.env, 0);
+  const lastSeqBefore = auditBefore.at(-1)?.revision ?? 0;
   const restored = await restoreSnapshot(closedTarget, receipt.key, Date.now());
   assert.equal(restored.scrubbedTrash, 2);
+
+  // Incomplete restore marker blocks reopen until replaced with a fresh restore
+  await target.env.DB.prepare(
+    "UPDATE installation SET incident = 'restore-incomplete' WHERE id = 1",
+  ).run();
+  await assert.rejects(reopen(target.env), /Restore did not finish cleanly/);
+  await target.env.DB.prepare("UPDATE installation SET incident = 'restore' WHERE id = 1").run();
 
   // Zero FK violations
   const fk = await target.env.DB.prepare("PRAGMA foreign_key_check").all();
@@ -188,34 +205,50 @@ test("cold restore validates foreign keys, clears ephemeral rows and expired Tra
   assert.equal(missingMedia.status, 404);
   const newUpload = await stored(target.env, freshSession, "恢复后新图.png", png);
   assert.ok(newUpload.file);
+  await createSpace(target.env, freshSession, { name: "恢复后空间" });
+  const auditAfter = await audit(target.env, lastSeqBefore);
+  assert.ok(auditAfter.length > 0 && auditAfter[0].revision > lastSeqBefore);
 });
 
-// #160 Acceptance Criterion #6: D1 Time Travel post-restore sanitize clears all ephemeral state
-// and scrubs expired Trash items.
-test("sanitize after D1 Time Travel clears all ephemeral credentials, outbox jobs, draft handles, and expired Trash", async (t) => {
+test("sanitize after D1 Time Travel clears live credentials, outbox jobs, draft handles, and expired Trash", async (t) => {
   const { env, messages } = await site();
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 4, 1, 12) });
   const orgAdmin = await bootstrap(env, messages);
   google(t);
-  const inv = await invite(env, orgAdmin, { email: "invitee@example.org" });
-  await mediaCode(env, orgAdmin);
-  await exchange(env, orgAdmin);
-  await sendUpload(env, orgAdmin, "草稿.png", png, { kind: "attachment" });
-  await begin(env, orgAdmin, upload("上传中.png", png));
+  const p = await publish(env, orgAdmin, opening("回收站帖子"));
+  await trash(env, orgAdmin, { id: p.post, kind: "post" });
+  const f = await stored(env, orgAdmin, "回收站文件.png", png);
+  await trashItem(env, orgAdmin, { id: f.file, version: 1 });
+
+  // Advance past 30-day Trash expiry, then create live unexpired credentials and a pending email retry
+  t.mock.timers.tick(31 * 86400000);
+  const liveSession = await login({ env, messages }, env.OWNER);
+  const inv = await invite(env, liveSession, { email: "invitee@example.org" });
+  await mediaCode(env, liveSession);
+  await exchange(env, liveSession);
+  await sendUpload(env, liveSession, "草稿.png", png, { kind: "attachment" });
+  await begin(env, liveSession, upload("上传中.png", png));
   await requestCode(env, { invitation: inv.id, email: "invitee@example.org" });
   await verifyCode(env, {
     invitation: inv.id,
     email: "invitee@example.org",
     code: codeFor(messages, "invitee@example.org"),
   });
-  await requestCode(env, { email: env.OWNER });
-  const p = await publish(env, orgAdmin, opening("回收站帖子"));
-  await trash(env, orgAdmin, { id: p.post, kind: "post" });
-  const f = await stored(env, orgAdmin, "回收站文件.png", png);
-  await trashItem(env, orgAdmin, { id: f.file, version: 1 });
+  const transientErr = Object.assign(new Error("rate limited"), { code: "E_RATE_LIMIT_EXCEEDED" });
+  const failingEmailEnv: typeof env = {
+    ...env,
+    EMAIL: {
+      async send() {
+        throw transientErr;
+      },
+    },
+  };
+  await requestCode(failingEmailEnv, { email: env.OWNER });
+  const dueChallenge = await env.DB.prepare("SELECT due_at FROM challenges WHERE id = ?")
+    .bind(env.OWNER)
+    .first<{ due_at: number | null }>();
+  assert.ok(dueChallenge?.due_at !== null, "Expected pending outbox challenge before sanitize");
 
-  // Simulate Time Travel restore followed by clock past 30-day Trash expiry
-  t.mock.timers.tick(31 * 86400000);
   await assert.rejects(sanitize(env, Date.now()), /HQ_MAINTENANCE=closed/);
   const closedEnv = { ...env, MAINTENANCE: "closed" };
   await assert.rejects(sanitize(closedEnv, Date.now()), /Pause/);
@@ -240,11 +273,9 @@ test("sanitize after D1 Time Travel clears all ephemeral credentials, outbox job
   }
   const drafts = await env.DB.prepare(
     "SELECT count(*) AS n FROM handles WHERE kind = 'draft'",
-  ).first<{
-    n: number;
-  }>();
+  ).first<{ n: number }>();
   assert.equal(drafts?.n, 0);
 
   await reopen(env);
-  await assert.rejects(home(env, orgAdmin));
+  await assert.rejects(home(env, liveSession));
 });

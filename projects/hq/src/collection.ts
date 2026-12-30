@@ -57,10 +57,13 @@ async function acquire(env: Env, time: number) {
       const nextClaim = asset.claim + 1;
       const nextExpires = time + quarter;
       tx.guard(
-        "SELECT 1 FROM physical_objects WHERE id = ? AND state = ? AND claim = ?",
+        `SELECT 1 FROM physical_objects
+         WHERE id = ? AND state = ? AND claim = ? AND (state = 'live' OR expires_at <= ?) AND ${UNREFERENCED_SQL}`,
         asset.id,
         asset.state,
         asset.claim,
+        time,
+        time,
       );
       tx.writes.push(
         tx.sql(
@@ -122,8 +125,15 @@ async function remove(env: Env, claim: Physical, time: number) {
       time,
     );
     if (result?.ok || absent) {
-      // Once Drive deletion is confirmed, delete the row so retired objects never trigger future API calls.
-      tx.writes.push(tx.sql("DELETE FROM physical_objects WHERE id = ?", claim.id));
+      // Remove retired transfer rows referencing this physical object before deleting it.
+      tx.writes.push(
+        tx.sql(
+          "DELETE FROM upload_transfers WHERE physical_id = ? AND (handle_id IS NOT NULL OR expires_at <= ?)",
+          claim.id,
+          time,
+        ),
+        tx.sql("DELETE FROM physical_objects WHERE id = ?", claim.id),
+      );
       return;
     }
     const failures = claim.failures + 1;
@@ -154,10 +164,19 @@ async function releaseExpired(env: Env, time: number) {
     const ids = JSON.stringify(results.map((row) => row.id));
     tx.writes.push(
       tx.sql(
-        "DELETE FROM upload_transfers WHERE handle_id IN (SELECT value FROM json_each(?))",
+        `DELETE FROM upload_transfers
+         WHERE handle_id IN (
+           SELECT id FROM handles
+           WHERE id IN (SELECT value FROM json_each(?)) AND kind = 'draft' AND expires_at <= ?
+         )`,
         ids,
+        time,
       ),
-      tx.sql("DELETE FROM handles WHERE id IN (SELECT value FROM json_each(?))", ids),
+      tx.sql(
+        "DELETE FROM handles WHERE id IN (SELECT value FROM json_each(?)) AND kind = 'draft' AND expires_at <= ?",
+        ids,
+        time,
+      ),
     );
   });
 }

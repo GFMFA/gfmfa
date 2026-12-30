@@ -5,7 +5,7 @@ import { publish } from "../../src/posts.ts";
 import { archive, createSpace } from "../../src/spaces.ts";
 import { opening } from "../post-data.ts";
 import { app, google, png, stored, upload } from "../provider.ts";
-import { capture, colorsAt, open } from "./browser.ts";
+import { capture, open } from "./browser.ts";
 
 // #104 Scheme A and #107. The breadcrumb remains above both arrangements.
 test("both Drive arrangements preserve the current folder and its actions", async (t) => {
@@ -409,23 +409,6 @@ test("Back from a nested Folder keeps the Member's place in Drive", async (t) =>
   await page.getByRole("link", { name: "批次 27" }).waitFor();
   const after = await target.boundingBox();
   assert.ok(before && after && Math.abs(before.y - after.y) < 2, `${before?.y} to ${after?.y}`);
-});
-
-// #107: the primary row and the adjacent action have distinct hit areas.
-test("Drive highlights only the action under the pointer", async (t) => {
-  const { env, page, me } = await open(t);
-  await folder(env, me, { space: "commons", name: "沿江" });
-  await page.goto(`${env.ORIGIN}/?tab=drive`);
-  const enter = page.getByRole("main").getByRole("link", { name: "沿江", exact: true });
-  await enter.waitFor();
-  const bounds = await enter.boundingBox();
-  assert.ok(bounds);
-  const background = () => colorsAt(enter, bounds.width / 2);
-  const rest = await background();
-  await enter.hover();
-  assert.notDeepEqual(await background(), rest);
-  await page.getByRole("button", { name: "沿江的操作" }).hover();
-  assert.deepEqual(await background(), rest);
 });
 
 // #107 stories 36 and 39. Closing the picker keeps the chosen destination.

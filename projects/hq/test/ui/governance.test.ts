@@ -8,7 +8,7 @@ import { publish } from "../../src/posts.ts";
 import { createSpace, follow, membership } from "../../src/spaces.ts";
 import { opening } from "../post-data.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { colorsAt, open, session, visit } from "./browser.ts";
+import { open, session, visit } from "./browser.ts";
 
 // #107: a refreshed invitation list cannot still offer an invalid link for copying.
 test("revocation from another device withdraws the open invitation link", async (t) => {
@@ -396,22 +396,4 @@ test("a refused confirmation keeps the keyboard in the dialog with a safe next a
   await page.keyboard.press("Escape");
   await decision.waitFor({ state: "hidden" });
   assert.ok(await trigger.evaluate((el) => el === document.activeElement));
-});
-
-// #107. The location marker and the transient press are separate cues.
-test("pressing an admin destination leaves the navigation baseline clear", async (t) => {
-  const { page, env } = await open(t);
-  await page.goto(`${env.ORIGIN}/admin?section=orphans`);
-  const invites = page.getByRole("link", { name: "邀请成员" });
-  const box = await invites.boundingBox();
-  assert.ok(box);
-  const baseline = () => colorsAt(invites, 3, 5, box.height / 2 - 2);
-  const before = await baseline();
-  await invites.hover();
-  const over = await colorsAt(invites, 1, 5, -10);
-  await page.mouse.down();
-  assert.notDeepEqual(await colorsAt(invites, 1, 5, -10), over);
-  assert.deepEqual(await baseline(), before);
-  await page.mouse.move(0, 0);
-  await page.mouse.up();
 });

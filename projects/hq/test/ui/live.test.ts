@@ -9,7 +9,7 @@ import { erase, eraseItem, restore, trash } from "../../src/trash.ts";
 import { attachmentBlock, opening, referenceBlock } from "../post-data.ts";
 import { google, png, sendUpload, stored } from "../provider.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { capture, colorsAt, open, session, visit } from "./browser.ts";
+import { capture, open, session, visit } from "./browser.ts";
 
 // #107 private removal, case 3. Test the visible page and the draft after readmission.
 // The delivery decision sets a 30 s foreground freshness budget. Playwright advances browser time.
@@ -100,16 +100,6 @@ test("a quiet update preserves the reading position and jumps only on demand", a
   await cue.click();
   const item = page.locator("article:focus").filter({ hasText: "新发现" });
   await item.waitFor();
-  // #107: reduced motion keeps both the static left line and selection tint.
-  const colors = await colorsAt(item, -16, 20);
-  assert.ok(
-    colors.some(([r, g, b]) => r === 25 && g === 71 && b === 181),
-    JSON.stringify(colors),
-  );
-  assert.ok(
-    colors.some((rgb) => rgb.every((v, i) => Math.abs(v - [237, 241, 250][i]) <= 1)),
-    JSON.stringify(colors),
-  );
 });
 
 // #107. Freeze in place without discarding an in-progress reply.

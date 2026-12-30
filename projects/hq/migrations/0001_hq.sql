@@ -7,8 +7,6 @@ CREATE TABLE installation (
   incident TEXT
 );
 
-INSERT INTO installation(id, schema_version, closed, epoch) VALUES (1, 2, 0, 1);
-
 CREATE TABLE members (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,
@@ -23,6 +21,7 @@ CREATE TABLE members (
   profile_version INTEGER NOT NULL DEFAULT 1,
   auth_version INTEGER NOT NULL DEFAULT 1,
   updated_at INTEGER NOT NULL,
+  read_updated_at INTEGER NOT NULL DEFAULT 0,
   name_keys TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(name_keys))
 );
 
@@ -40,7 +39,10 @@ CREATE TABLE spaces (
   quiet_through INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   version INTEGER NOT NULL DEFAULT 1,
-  state_version INTEGER NOT NULL DEFAULT 1
+  state_version INTEGER NOT NULL DEFAULT 1,
+  content_version INTEGER NOT NULL DEFAULT 1,
+  drive_version INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE UNIQUE INDEX spaces_open_name ON spaces(name)
@@ -431,3 +433,5 @@ ON upload_transfers(space_id, member_id, kind)
 WHERE handle_id IS NULL;
 CREATE INDEX upload_transfers_physical ON upload_transfers(physical_id);
 CREATE INDEX upload_transfers_handle ON upload_transfers(handle_id) WHERE handle_id IS NOT NULL;
+
+INSERT INTO installation(id, schema_version, closed, epoch) VALUES (1, 2, 0, 1);

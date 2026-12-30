@@ -3,11 +3,12 @@ import { elements } from "./content.ts";
 import {
   batchMap,
   type Change,
+  MEMBER_COLS,
   type MemberRow,
   type ReadSession,
   readConsistent,
-  requireActor,
   requireThat,
+  tagRead,
   toMember,
 } from "./database.ts";
 import type { Entry, Notice, Space } from "./records.ts";
@@ -38,9 +39,7 @@ export async function signal(tx: Change, space: Space, entry: Entry, previous?: 
   if (!targets.size) return;
   const { results } = await tx
     .sql(
-      `SELECT id, email, real_name, display_name, bio, contacts, avatar_handle_id,
-       org_admin, active, activation_at, profile_version, auth_version, name_keys
-       FROM members WHERE id IN (SELECT value FROM json_each(?))`,
+      `SELECT ${MEMBER_COLS} FROM members WHERE id IN (SELECT value FROM json_each(?))`,
       JSON.stringify([...targets]),
     )
     .all<MemberRow>();
@@ -142,7 +141,7 @@ function inboxDetailsStmt(db: Env["DB"], token: string, now: number) {
           THEN 1 ELSE 0 END AS direct,
         ${attribution}
       FROM hits
-      JOIN entries e ON e.id = hits.entry_id
+      CROSS JOIN entries e ON e.id = hits.entry_id
       JOIN posts p ON p.id = e.post_id
       JOIN vis ON vis.id = e.space_id
       CROSS JOIN me
@@ -278,7 +277,7 @@ export async function activity(env: Env, token: string) {
   return readConsistent(env, async (r) => {
     const wave1 = await r.batch([
       r.actor(token),
-      ...spaceListStmts(r),
+      ...spaceListStmts(r, token),
       r.sql(
         `SELECT n.id, n.recipient_id, n.kind, n.space_id, n.target_id, n.reason, n.mark, n.created_at
          FROM sessions s
@@ -295,7 +294,7 @@ export async function activity(env: Env, token: string) {
       me: member,
       visible,
       visibleSpaces,
-    } = readAccess(wave1[0], [wave1[1], wave1[2], wave1[3], wave1[4]]);
+    } = readAccess(r, wave1[0], [wave1[1], wave1[2], wave1[3], wave1[4]]);
     const notices = (wave1[5].results as NoticeRow[]).map(toNotice);
     const current = notices.filter((row) => {
       if (!row.space) return true;
@@ -303,6 +302,12 @@ export async function activity(env: Env, token: string) {
       return space && (!space.private || row.revision >= space.joined[member.id]);
     });
     const results = wave1[6].results as Item[];
+    const extraMark = Math.max(
+      0,
+      ...current.map((n) => n.revision),
+      ...results.map((item) => Math.max(item.published, item.revision ?? 0)),
+    );
+    if (extraMark > r.revision) r.observe(member, visible, undefined, extraMark);
     const subjects = await loadActivitySupplement(r, visibleSpaces, current, results);
     const direct = results
       .filter((item) => item.direct)
@@ -313,14 +318,18 @@ export async function activity(env: Env, token: string) {
       .sort((a, b) => b.published - a.published)
       .map(summarizeSignal);
     const previews = Object.fromEntries(results.map((row) => [row.entry, row.summary]));
-    return {
-      direct,
-      ambient,
-      previews,
-      subjects,
-      through: r.revision,
-      notices: current.map((row) => ({ ...row, text: descriptions[row.kind] })),
-    };
+    return tagRead(
+      {
+        direct,
+        ambient,
+        previews,
+        subjects,
+        through: r.revision,
+        notices: current.map((row) => ({ ...row, text: descriptions[row.kind] })),
+      },
+      r.revision,
+      r.token,
+    );
   });
 }
 
@@ -331,16 +340,12 @@ export async function acknowledge(
 ) {
   return memberTx(env, token, async (tx, member) => {
     const target = await tx
-      .sql("SELECT id, space_id, trashed FROM posts WHERE id = ?", post)
-      .first<{ id: string; space_id: string; trashed: number }>();
-    requireThat(
-      target &&
-        !target.trashed &&
-        Number.isSafeInteger(through) &&
-        through >= 0 &&
-        through <= tx.mark,
-    );
+      .sql("SELECT id, space_id, trashed, updated_at FROM posts WHERE id = ?", post)
+      .first<{ id: string; space_id: string; trashed: number; updated_at: number }>();
+    requireThat(target && !target.trashed);
     await access(tx, member, target.space_id);
+    tx.advance(target.updated_at);
+    requireThat(Number.isSafeInteger(through) && through >= 0 && through <= tx.mark);
     tx.writes.push(
       tx.sql(
         `INSERT INTO read_states(member_id, post_id, space_id, through_at)
@@ -351,21 +356,31 @@ export async function acknowledge(
         target.space_id,
         through,
       ),
+      tx.sql(
+        "UPDATE members SET read_updated_at = max(read_updated_at + 1, ?) WHERE id = ?",
+        tx.mark,
+        member.id,
+      ),
     );
   });
 }
 
 export async function unreadWithRevision(env: Env, token: string) {
   return readConsistent(env, async (r) => {
-    const [actorRes, countRes] = await r.batch([
+    const res = await r.batch([
       r.actor(token),
+      ...spaceListStmts(r, token),
       unreadCountSql(r.db, token, r.now),
     ]);
-    requireActor(actorRes);
-    return {
-      count: (countRes.results[0] as { n: number } | undefined)?.n ?? 0,
-      revision: r.revision,
-    };
+    readAccess(r, res[0], [res[1], res[2], res[3], res[4]]);
+    return tagRead(
+      {
+        count: (res[5].results[0] as { n: number } | undefined)?.n ?? 0,
+        revision: r.revision,
+      },
+      r.revision,
+      r.token,
+    );
   });
 }
 

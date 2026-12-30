@@ -2,9 +2,11 @@ import type { Env } from "../cloudflare.config.ts";
 import { unreadCountSql } from "./activity.ts";
 import {
   type Change,
+  MEMBER_COLS,
   type MemberRow,
   readConsistent,
   requireThat,
+  tagRead,
   toMember,
   transact,
 } from "./database.ts";
@@ -132,15 +134,11 @@ export function invitationState(item: Invitation, now: number) {
 
 async function recipient(tx: Change, env: Env, email: string, invitation?: string) {
   const memberRow = await tx
-    .sql(
-      `SELECT id, email, real_name, display_name, bio, contacts, avatar_handle_id,
-       org_admin, active, activation_at, profile_version, auth_version, name_keys
-       FROM members WHERE email = ?`,
-      email,
-    )
+    .sql(`SELECT ${MEMBER_COLS} FROM members WHERE email = ?`, email)
     .first<MemberRow>();
   if (memberRow) {
     const member = toMember(memberRow);
+    tx.advance(member.updatedAt);
     return member.active && email.includes("@") ? member : null;
   }
   if (invitation) {
@@ -450,8 +448,15 @@ export async function join(
         .first<InvitationRow>();
       requireThat(inviteRow);
       const invite = toInvitation(inviteRow);
+      requireThat(
+        invitationState(invite, tx.now) === "valid" &&
+          (!invite.email || invite.email === claim.email),
+        "邀请已失效，请联系组织管理员。",
+        409,
+      );
       tx.guard(
-        "SELECT 1 FROM invitations WHERE id = ? AND version = ? AND revoked = 0 AND expires_at > ?",
+        `SELECT 1 FROM invitations
+         WHERE id = ? AND version = ? AND revoked = 0 AND expires_at > ? AND json_array_length(redeemed) < uses`,
         invite.id,
         invite.version ?? 1,
         tx.now,
@@ -477,22 +482,26 @@ export async function home(
   return readConsistent(env, async (r) => {
     const res = await r.batch([
       r.actor(token),
-      ...spaceListStmts(r),
+      ...spaceListStmts(r, token),
       unreadCountSql(r.db, token, r.now),
     ]);
-    const { me, visible } = readAccess(res[0], [res[1], res[2], res[3], res[4]]);
+    const { me, visible } = readAccess(r, res[0], [res[1], res[2], res[3], res[4]]);
     const unread = (res[5].results[0] as { n: number } | undefined)?.n ?? 0;
     const spaces = visible.sort(
       (a, b) => Number(b.commons) - Number(a.commons) || a.created - b.created,
     );
-    return {
-      me,
-      unread,
-      revision: r.revision,
-      spaces: spaces.map((space) => ({
-        ...summary(space, me),
-        ...(descriptions && { description: space.description }),
-      })),
-    };
+    return tagRead(
+      {
+        me,
+        unread,
+        revision: r.revision,
+        spaces: spaces.map((space) => ({
+          ...summary(space, me),
+          ...(descriptions && { description: space.description }),
+        })),
+      },
+      r.revision,
+      r.token,
+    );
   });
 }

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Env } from "../cloudflare.config.ts";
+import { OperatorError } from "../src/operations/control.ts";
 import { runOperatorAction } from "./operator.ts";
 
 function required(env: NodeJS.ProcessEnv, name: string) {
@@ -11,6 +12,25 @@ function required(env: NodeJS.ProcessEnv, name: string) {
 interface BoundStmt {
   sql: string;
   params: unknown[];
+}
+
+function isMutatingSql(sql: string) {
+  return /^\s*(?:INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql);
+}
+
+async function verifyMaintenanceOrigin(origin: string, path: string, label: string) {
+  const url = `${origin.replace(/\/$/, "")}${path}`;
+  let response: Response;
+  try {
+    response = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(15000) });
+  } catch {
+    throw new OperatorError(`Could not reach ${label} to confirm HTTP 503 maintenance closure.`);
+  }
+  if (response.status !== 503) {
+    throw new OperatorError(
+      `${label} returned HTTP ${response.status} instead of 503. Deploy HQ_MAINTENANCE=closed first.`,
+    );
+  }
 }
 
 function createRestEnv(env: NodeJS.ProcessEnv): Env {
@@ -72,6 +92,17 @@ function createRestEnv(env: NodeJS.ProcessEnv): Env {
     return parsed.data.result[0];
   }
 
+  async function readConsistencyStamp() {
+    const inst = await execSql("SELECT closed, epoch FROM installation WHERE id = 1", []);
+    const spaces = await execSql(
+      "SELECT id, state_version, content_version, drive_version FROM spaces ORDER BY id",
+      [],
+    );
+    const members = await execSql("SELECT count(*) AS n, max(updated_at) AS u FROM members", []);
+    const auditMax = await execSql("SELECT max(seq) AS s FROM audit_log", []);
+    return JSON.stringify([inst.results, spaces.results, members.results, auditMax.results]);
+  }
+
   function prepare(sql: string) {
     const make = (params: unknown[]) => ({
       __stmt: { sql, params } as BoundStmt,
@@ -91,11 +122,38 @@ function createRestEnv(env: NodeJS.ProcessEnv): Env {
   const DB = {
     prepare,
     async batch(stmts: { __stmt: BoundStmt }[]) {
-      const out = [];
-      for (const s of stmts) {
-        out.push(await execSql(s.__stmt.sql, s.__stmt.params));
+      const mutating = stmts.some((s) => isMutatingSql(s.__stmt.sql));
+      if (mutating) {
+        if (stmts.length > 1) {
+          const gate = await execSql("SELECT closed FROM installation WHERE id = 1", []);
+          const closed = (gate.results[0] as { closed?: number } | undefined)?.closed;
+          if (closed !== 1) {
+            throw new OperatorError(
+              "Multi-statement REST writes require a paused installation. Pause HQ first.",
+            );
+          }
+        }
+        const out = [];
+        for (const s of stmts) {
+          out.push(await execSql(s.__stmt.sql, s.__stmt.params));
+        }
+        return out;
       }
-      return out;
+      if (stmts.length <= 1) {
+        return stmts.length ? [await execSql(stmts[0].__stmt.sql, stmts[0].__stmt.params)] : [];
+      }
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const before = await readConsistencyStamp();
+        const out = [];
+        for (const s of stmts) {
+          out.push(await execSql(s.__stmt.sql, s.__stmt.params));
+        }
+        const after = await readConsistencyStamp();
+        if (before === after) return out;
+      }
+      throw new OperatorError(
+        "Database changed while reading snapshot over REST. Retry or pause HQ first.",
+      );
     },
   } as unknown as Env["DB"];
 
@@ -140,6 +198,16 @@ function createRestEnv(env: NodeJS.ProcessEnv): Env {
 }
 
 export async function consoleCommand(input: Record<string, unknown>, env: NodeJS.ProcessEnv) {
+  if (input.action === "restore" || input.action === "sanitize") {
+    if (env.ORIGIN) await verifyMaintenanceOrigin(env.ORIGIN, "/", "ORIGIN");
+    if (env.MEDIA_ORIGIN) {
+      await verifyMaintenanceOrigin(
+        env.MEDIA_ORIGIN,
+        "/m/00000000-0000-0000-0000-000000000000",
+        "MEDIA_ORIGIN",
+      );
+    }
+  }
   return runOperatorAction(createRestEnv(env), input, { sendNow: false });
 }
 

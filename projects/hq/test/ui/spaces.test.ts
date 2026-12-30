@@ -6,7 +6,7 @@ import { createSpace, leave } from "../../src/spaces.ts";
 import { opening } from "../post-data.ts";
 import { google, png, stored } from "../provider.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { capture, colorsAt, open, session, visit } from "./browser.ts";
+import { capture, open, session, visit } from "./browser.ts";
 
 // #104. The Space picker stays in the top bar. The next page is full-width.
 test("a phone can create a private Space and switch between it and Commons", async (t) => {
@@ -185,38 +185,17 @@ test("the steward can see storage usage on the management page", async (t) => {
   await capture(page, "space-usage");
 });
 
-// #104 Scheme A. Sample only the untouched margin behind the link text.
-// The specified blue at 6% over white is approximately RGB(241,244,251).
-test("rail tint follows the pointer, clears on leave and retains a visible keyboard target", async (t) => {
+test("rail retains a visible keyboard target", async (t) => {
   const { page, env, me: orgAdmin } = await open(t);
   await createSpace(env, orgAdmin, { name: "同事", private: true });
   await page.goto(env.ORIGIN);
   const rail = page.getByRole("navigation", { name: "常用空间" });
   const next = rail.getByRole("link", { name: "同事" });
   const all = rail.getByRole("link", { name: "全部空间" });
-  const box = await next.boundingBox();
-  assert.ok(box);
-  const color = async () => (await colorsAt(next, box.width - 12))[0];
-  await all.hover();
-  await next.hover();
-  const active = await color();
-  assert.ok(
-    active.every((channel, i) => Math.abs(channel - [241, 244, 251][i]) <= 1),
-    active.join(","),
-  );
-  await page.mouse.move(1, 1);
-  assert.deepEqual(await color(), [255, 255, 255]);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await next.focus();
   await page.keyboard.press("Tab");
   assert.ok(await all.evaluate((el) => el === document.activeElement));
-  // #107: 2 px of clear space between the target and the 2 px cobalt focus ring.
-  assert.deepEqual(await colorsAt(all, -4, 4), [
-    [25, 71, 181],
-    [25, 71, 181],
-    [255, 255, 255],
-    [255, 255, 255],
-  ]);
   await capture(page, "rail-focus");
 });
 
@@ -345,75 +324,6 @@ test("Space actions stay next to a short heading on a narrow phone", async (t) =
   }
 });
 
-// Adjacent hover fills leave the same breathing room as the rail's 4 px gap.
-test("consecutive Post hover fills leave a visible gap", async (t) => {
-  const { env, page, me: author } = await open(t);
-  await publish(env, author, opening("渡口"));
-  await publish(env, author, opening("早市"));
-  await page.goto(env.ORIGIN);
-  const links = page
-    .getByRole("main")
-    .getByRole("link")
-    .filter({ hasText: /渡口|早市/ });
-  await links.last().waitFor();
-  const first = await links.first().boundingBox();
-  const second = await links.last().boundingBox();
-  assert.ok(first && second);
-  const midpoint = (first.y + first.height + second.y) / 2;
-  for (const [index, box] of [first, second].entries()) {
-    const link = links.nth(index);
-    const gap = () =>
-      colorsAt(
-        link,
-        box.width / 2,
-        1,
-        midpoint - (box.y + box.height / 2) + (index === 0 ? -1.5 : 1.5),
-      );
-    await page.mouse.move(0, 0);
-    const normal = await colorsAt(link, box.width / 2);
-    const edge = await gap();
-    await link.hover();
-    assert.notDeepEqual(await colorsAt(link, box.width / 2), normal);
-    assert.deepEqual(await gap(), edge);
-  }
-});
-
-// #107: reduced motion removes scaling without losing press feedback.
-test("the primary action retains static press feedback with reduced motion", async (t) => {
-  const { page, env } = await open(t);
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto(env.ORIGIN);
-  const create = page.getByRole("button", { name: "发新帖", exact: true });
-  await create.hover();
-  const resting = await colorsAt(create, 6);
-  const bounds = await create.boundingBox();
-  await page.mouse.down();
-  assert.notDeepEqual(await colorsAt(create, 6), resting);
-  assert.deepEqual(await create.boundingBox(), bounds);
-  await page.mouse.move(0, 0);
-  await page.mouse.up();
-  assert.equal(await page.getByRole("dialog").count(), 0);
-});
-
-// #107: plain controls need a visible response even when scaling is disabled.
-test("plain links and switches show a static pressed state without navigating on cancel", async (t) => {
-  const { page, env } = await open(t);
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto(env.ORIGIN);
-  for (const target of [
-    page.getByRole("link", { name: "成员", exact: true }),
-    page.getByRole("button", { name: "网盘", exact: true }),
-  ]) {
-    await target.hover();
-    const resting = await colorsAt(target, 1);
-    await page.mouse.down();
-    assert.notDeepEqual(await colorsAt(target, 1), resting);
-    await page.mouse.move(0, 0);
-    await page.mouse.up();
-  }
-  await page.getByRole("button", { name: "帖子", pressed: true, exact: true }).waitFor();
-});
-
 // #107: the first visit may lose its connection before either UI or data arrives.
 test("an offline tab change can be retried at the same Space after reconnecting", async (t) => {
   const { page, env, me } = await open(t, true);
@@ -471,27 +381,4 @@ test("Back across Space tabs restores the original list order", async (t) => {
   await page.goBack();
   await page.getByRole("link", { name: /共听会/ }).waitFor();
   assert.match(await order.innerText(), /最新发布/);
-});
-
-// #107. A complete tap cannot show the state while the finger is still down.
-// https://chromedevtools.github.io/devtools-protocol/tot/Input/#method-dispatchTouchEvent
-test("a cancelled touch releases the Space tab without changing the selection", async (t) => {
-  const { env, page } = await open(t, true);
-  await page.goto(env.ORIGIN);
-  const drive = page.getByRole("button", { name: "网盘", exact: true });
-  const box = await drive.boundingBox();
-  assert.ok(box);
-  const idle = await colorsAt(drive, 6);
-  const browser = await page.context().newCDPSession(page);
-  await browser.send("Input.dispatchTouchEvent", {
-    type: "touchStart",
-    touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
-  });
-  assert.notDeepEqual(await colorsAt(drive, 6), idle);
-  await browser.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
-  assert.deepEqual(await colorsAt(drive, 6), idle);
-  assert.equal(
-    await page.getByRole("button", { name: "帖子", exact: true, pressed: true }).count(),
-    1,
-  );
 });

@@ -1,6 +1,7 @@
 import { type Block, elements, type Lead } from "./content.ts";
 import {
   type DriveItemRow,
+  MEMBER_COLS,
   type MemberRow,
   type ReadSession,
   requireThat,
@@ -262,9 +263,6 @@ type RawTarget = {
   lead: Lead;
   refTarget: string | null;
 };
-
-const MEMBER_COLS = `id, email, real_name, display_name, bio, contacts, avatar_handle_id,
-  org_admin, active, activation_at, profile_version, auth_version, name_keys`;
 
 class PageLoader {
   items = new Map<string, DriveItem>();

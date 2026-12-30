@@ -2,8 +2,17 @@ import type { Env } from "../cloudflare.config.ts";
 import { type Change, readConsistent, requireThat, transact } from "./database.ts";
 import { ancestors, uniqueName } from "./drive.ts";
 import { bounded, inspectType, reserve, start, transmit } from "./google.ts";
-import type { Transfer, Upload } from "./records.ts";
-import { access, actor, loadMember, readSpace, singleSpaceStmts, writable } from "./scope.ts";
+import type { Space, Transfer, Upload } from "./records.ts";
+import {
+  access,
+  actor,
+  guardSpaceDrive,
+  loadMember,
+  readSpace,
+  singleSpaceStmts,
+  touchSpaceDrive,
+  writable,
+} from "./scope.ts";
 import { opaque } from "./secrets.ts";
 
 const chunkSize = 8388608;
@@ -184,17 +193,18 @@ async function current(tx: Change, token: string, id: string, reselected = false
   const me = await actor(tx, token);
   const row = await getTransfer(tx, id);
   requireThat(row?.member === me.id);
-  writable(await access(tx, me, row.space));
+  const space = await access(tx, me, row.space);
+  writable(space);
   await destination(tx, row);
   requireThat(
     reselected || row.handle || row.expires > tx.now,
     "上传已过期，请重新选择文件。",
     409,
   );
-  return row;
+  return { row, space };
 }
 
-async function publish(tx: Change, row: Transfer, mime: string) {
+async function publish(tx: Change, row: Transfer, spaceObj: Space, mime: string) {
   const asset = await tx
     .sql("SELECT id, state FROM physical_objects WHERE id = ?", row.physical)
     .first<{ id: string; state: string }>();
@@ -203,6 +213,7 @@ async function publish(tx: Change, row: Transfer, mime: string) {
   tx.guard("SELECT 1 FROM upload_transfers WHERE id = ? AND handle_id IS NULL", row.id);
   const { space, physical, bytes, parent } = row;
   const file = row.kind === "file" ? opaque() : undefined;
+  if (file) guardSpaceDrive(tx, spaceObj);
   const name = file ? await uniqueName(tx, row) : row.name;
   const handle = opaque();
   tx.writes.push(tx.sql("UPDATE physical_objects SET state = 'live' WHERE id = ?", physical));
@@ -233,6 +244,7 @@ async function publish(tx: Change, row: Transfer, mime: string) {
         tx.now,
       ),
     );
+    touchSpaceDrive(tx, spaceObj.id);
   } else if (row.kind === "avatar") {
     requireThat(mime.startsWith("image/"), "请选择 JPEG、PNG、GIF、WebP 或 AVIF 图片。", 400);
     const member = await loadMember(tx, row.member);
@@ -288,7 +300,7 @@ async function publish(tx: Change, row: Transfer, mime: string) {
 }
 
 export async function chunk(env: Env, token: string, id: string, request: Request) {
-  const row = await transact(env, (tx) => current(tx, token, id));
+  const { row } = await transact(env, (tx) => current(tx, token, id));
   if (row.handle) return describe(row);
   const length = Math.min(chunkSize, row.bytes - row.offset);
   const range = `bytes ${row.offset}-${row.offset + length - 1}/${row.bytes}`;
@@ -308,7 +320,7 @@ export async function chunk(env: Env, token: string, id: string, request: Reques
 }
 
 export async function resume(env: Env, token: string, input: Upload) {
-  const row = await transact(env, (tx) => current(tx, token, input.id, true));
+  const { row } = await transact(env, (tx) => current(tx, token, input.id, true));
   requireThat(
     row.space === input.space &&
       row.kind === input.kind &&
@@ -351,7 +363,7 @@ async function accept(
       503,
     );
     return transact(env, async (tx) => {
-      const live = await current(tx, token, row.id);
+      const { row: live } = await current(tx, token, row.id);
       if (live.handle || live.offset !== row.offset || live.uri !== row.uri) return describe(live);
       const nextUri = result.uri ?? live.uri ?? null;
       const nextExpires = tx.now + lease;
@@ -386,10 +398,10 @@ async function accept(
   );
   const mime = await inspectType(env, result.id);
   return transact(env, async (tx) => {
-    const live = await current(tx, token, row.id);
+    const { row: live, space } = await current(tx, token, row.id);
     if (live.handle) return describe(live);
     requireThat(row.physical === live.physical);
-    return publish(tx, live, mime);
+    return publish(tx, live, space, mime);
   });
 }
 
@@ -425,7 +437,7 @@ export async function pending(env: Env, token: string, { space }: { space: strin
         r.now,
       ),
     ]);
-    readSpace(wave[0], [wave[1], wave[2], wave[3], wave[4]]);
+    readSpace(r, wave[0], [wave[1], wave[2], wave[3], wave[4]]);
     return (wave[5].results as TransferRow[]).map((row) => describe(toTransfer(row)));
   });
 }

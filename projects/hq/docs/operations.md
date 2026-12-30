@@ -4,7 +4,7 @@ Only the infrastructure operator runs these procedures. Use the existing trusted
 
 ## Run a command
 
-In `projects/hq`, set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `HQ_D1_ID` for the intended installation. Use a token scoped to [D1 queries](https://developers.cloudflare.com/api/d1/methods/query/) and, for backup or restore commands, [R2 object reads](https://developers.cloudflare.com/api/r2/objects/methods/get/) and [writes](https://developers.cloudflare.com/api/r2/objects/methods/put/). Set `HQ_R2_BUCKET` for `backup` and `restore`. Set `HQ_MAINTENANCE=closed` when running `restore` or `sanitize` against a closed deployment.
+In `projects/hq`, set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `HQ_D1_ID` for the intended installation. Use a token scoped to [D1 queries](https://developers.cloudflare.com/api/d1/methods/query/) and, for backup or restore commands, [R2 object reads](https://developers.cloudflare.com/api/r2/objects/methods/get/) and [writes](https://developers.cloudflare.com/api/r2/objects/methods/put/). Set `HQ_R2_BUCKET` for `backup` and `restore`. Set `HQ_MAINTENANCE=closed`, `ORIGIN`, and `MEDIA_ORIGIN` when running `restore` or `sanitize` so the CLI confirms both live origins return HTTP `503` before writing to D1.
 
 Pipe one UTF-8 JSON object to `pnpm --silent ops`. Every command runs synchronously and returns its JSON result directly without an asynchronous job queue.
 
@@ -98,11 +98,11 @@ Keep `HQ_MAINTENANCE=closed` deployed on both hosts and stop other writers befor
 
 1. Provision a fresh empty D1 database, apply [migrations](../migrations/) with `pnpm exec cf d1 migrations apply $env:HQ_D1_ID`, and point the closed Worker and `HQ_D1_ID` at it.
 2. Pause the empty target database with `Invoke-HqOperation @{ action = 'pause'; subject = 'restore' }`.
-3. Run `Invoke-HqOperation @{ action = 'restore'; key = 'backups/YYYY-MM-DD.json.gz' }` (or pass `file = 'C:\path\to\backup.json.gz'` for a local copy). HQ verifies gzip integrity, schema version, row counts, and SHA-256 checksum, imports all durable tables in foreign-key order, checks `PRAGMA foreign_key_check` for zero violations, and runs `sanitize`.
+3. Run `Invoke-HqOperation @{ action = 'restore'; key = 'backups/YYYY-MM-DD.json.gz' }` (or pass `file = 'C:\path\to\backup.json.gz'` for a local copy). HQ verifies gzip integrity, schema version, row counts, and SHA-256 checksum, imports all durable tables in foreign-key order, restores `audit_log` sequence numbering, checks `PRAGMA foreign_key_check` for zero violations, and runs `sanitize`. If a restore fails mid-import, `incident` remains `restore-incomplete` and `reopen` refuses to open the database; provision a fresh empty D1 database and repeat from step 1.
 
 ### Required pre-reopen manual check
 
-Restoring an earlier Time Travel bookmark or daily R2 snapshot rolls D1 state back to that recovery point without mechanical ledger replay. Before reopening traffic, review every security-sensitive action taken after the chosen recovery point and manually reapply any urgent changes:
+Restoring an earlier Time Travel bookmark or daily R2 snapshot rolls D1 state back to that recovery point without mechanical ledger replay. Before opening HQ to general member traffic, put a temporary Cloudflare WAF allowlist rule on both `ORIGIN` and `MEDIA_ORIGIN` restricting access to the operator and verifying Org Admin, reopen the D1 gate and `HQ_MAINTENANCE=open` behind that allowlist, and have the Org Admin sign in fresh to review and reapply every urgent post-recovery-point change:
 
 - Member deactivations, email changes, or Org Admin role revocations.
 - Private Space member removals, Space Manager dismissals, or open-to-private Space conversions.
@@ -112,7 +112,8 @@ Because Google Drive originals are not mirrored by HQ, restored relational rows 
 
 ## Reopen
 
-1. Complete the pre-reopen manual check above and confirm `status` shows the expected `installation` and `schemaVersion`.
+1. Confirm `status` shows the expected `installation`, `schemaVersion`, and a completed recovery state (not `restore-incomplete`).
 2. Run `Invoke-HqOperation @{ action = 'reopen' }` and confirm `paused` is `false`.
-3. Set `HQ_MAINTENANCE` back to `open` in the `hq` GitHub Environment and dispatch the HQ workflow.
-4. Verify a fresh sign-in session, denial of old sessions and old media URLs, expected Org Admin access, and one fresh snapshot via `Invoke-HqOperation @{ action = 'backup' }`.
+3. Set `HQ_MAINTENANCE` back to `open` in the `hq` GitHub Environment and dispatch the HQ workflow while keeping the temporary Cloudflare edge allowlist active until the pre-reopen manual check finishes.
+4. Remove the temporary Cloudflare edge allowlist once the Org Admin finishes reapplying urgent post-recovery-point changes.
+5. Verify a fresh sign-in session, denial of old sessions and old media URLs, expected Org Admin access, and one fresh snapshot via `Invoke-HqOperation @{ action = 'backup' }`.

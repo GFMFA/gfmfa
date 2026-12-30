@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { home } from "../src/admission.ts";
+import { copy, copyPlan } from "../src/copy.ts";
+import { folder, organize } from "../src/drive.ts";
 import { changeEmail, finishRecovery, startChange, startRecovery } from "../src/email.ts";
 import { invitations, invite } from "../src/invitations.ts";
 import { deactivate, forceSignOut, setOrgAdmin, signOut } from "../src/members.ts";
@@ -21,7 +23,6 @@ import { opening } from "./post-data.ts";
 import { google, png, stored } from "./provider.ts";
 import { codeFor, colleague, login, noWrites, pair } from "./site.ts";
 
-// #160: D1 batch guards serialize racing Org Admin demotions without a global revisions table.
 test("racing peer demotions leave one active Org Admin and revoke the loser's invitations", async () => {
   const { env, admin: first, member: second } = await pair();
   const a = (await home(env, first)).me;
@@ -64,8 +65,6 @@ test("all sign-out scopes work independently of R2 availability", async () => {
   assert.equal((await home(env, await login(setup, "li@example.org"))).me.id, id);
 });
 
-// #160: fault-injection proof that all previously ledger-coupled mutations commit to D1
-// with zero synchronous R2 writes even while R2 rejects every put().
 test("all previously ledger-coupled operations commit to D1 during an R2 write outage", async (t) => {
   const setup = await pair("peer@example.org", "周青");
   const { env, messages, admin } = setup;
@@ -156,25 +155,109 @@ test("all previously ledger-coupled operations commit to D1 during an R2 write o
   await dispose(brokenR2, admin, { id: openRoom.id, blind: false, confirm: true });
   await assert.rejects(overview(env, admin, openRoom));
 
-  // 7. Immediate sensitive purge (Post, Entry, Drive File)
+  // Immediate sensitive purge (Post, Entry, Drive File)
   const p = await publish(brokenR2, admin, opening("敏感主帖"));
   const r = await publish(brokenR2, admin, { ...opening("敏感回复"), post: p.post });
   await erase(brokenR2, admin, { id: r.entry, kind: "entry", confirm: true, fromTrash: false });
   await erase(brokenR2, admin, { id: p.post, kind: "post", confirm: true, fromTrash: false });
   const f = await stored(brokenR2, admin, "机密.png", png);
   await eraseItem(brokenR2, admin, { id: f.file, version: 1, confirm: true, fromTrash: false });
+  assert.equal(
+    (await env.DB.prepare("SELECT count(*) AS n FROM posts").first<{ n: number }>())?.n,
+    0,
+  );
+  assert.equal(
+    (await env.DB.prepare("SELECT count(*) AS n FROM drive_items").first<{ n: number }>())?.n,
+    0,
+  );
 
-  // 8. Background Trash expiry
+  // Background Trash expiry
   const p2 = await publish(brokenR2, admin, opening("过期帖子"));
   await trash(brokenR2, admin, { id: p2.post, kind: "post" });
   const f2 = await stored(brokenR2, admin, "过期.png", png);
   await trashItem(brokenR2, admin, { id: f2.file, version: 1 });
   const expired = await expireTrash(brokenR2, Date.now() + 31 * 86400000);
   assert.equal(expired, 2);
+  assert.equal(
+    (await env.DB.prepare("SELECT count(*) AS n FROM trash_posts").first<{ n: number }>())?.n,
+    0,
+  );
+  assert.equal(
+    (await env.DB.prepare("SELECT count(*) AS n FROM trash_items").first<{ n: number }>())?.n,
+    0,
+  );
 
   assert.equal(
     r2PutCalls,
     0,
     "Member mutations and Trash expiry must perform zero synchronous R2 writes",
   );
+});
+
+test("D1 batch guards serialize racing collaborator replies, folder cycles, and copy-vs-erase", async (t) => {
+  const { env, admin, member } = await pair();
+  google(t);
+
+  // Solo author erasing a whole Post racing against a collaborator reply
+  const own = await publish(env, member, opening("我的帖子"));
+  const [replyRes, eraseRes] = await Promise.allSettled([
+    publish(env, admin, { ...opening("协作回复"), post: own.post }),
+    erase(env, member, { id: own.post, kind: "post", confirm: true, fromTrash: false }),
+  ]);
+  const postStillExists = Boolean(
+    await env.DB.prepare("SELECT 1 FROM posts WHERE id = ?").bind(own.post).first(),
+  );
+  if (replyRes.status === "fulfilled") {
+    assert.equal(eraseRes.status, "rejected", "Author erase must fail once a reply exists");
+    assert.equal(postStillExists, true);
+  } else {
+    assert.equal(eraseRes.status, "fulfilled");
+    assert.equal(postStillExists, false);
+  }
+
+  // Concurrent mutual folder moves cannot create a parent cycle
+  const folderA = await folder(env, admin, { space: "commons", name: "甲" });
+  const folderB = await folder(env, admin, { space: "commons", name: "乙" });
+  const moveResults = await Promise.allSettled([
+    organize(env, admin, { id: folderA.id, version: 1, parent: folderB.id, name: "甲" }),
+    organize(env, admin, { id: folderB.id, version: 1, parent: folderA.id, name: "乙" }),
+  ]);
+  assert.equal(moveResults.filter((r) => r.status === "fulfilled").length, 1);
+  const rows = (
+    await env.DB.prepare("SELECT id, parent_id FROM drive_items WHERE id IN (?, ?)")
+      .bind(folderA.id, folderB.id)
+      .all<{ id: string; parent_id: string | null }>()
+  ).results;
+  const parents = Object.fromEntries(rows.map((r) => [r.id, r.parent_id]));
+  assert.notEqual(
+    parents[folderA.id] === folderB.id && parents[folderB.id] === folderA.id,
+    true,
+    "drive_items must remain acyclic",
+  );
+
+  // Concurrent copy vs source erase never leaves a dangling handle
+  const src = await stored(env, admin, "源图.png", png);
+  const plan = await copyPlan(env, admin, { space: "commons", handle: src.handle });
+  const [copyRes, purgeRes] = await Promise.allSettled([
+    copy(env, admin, {
+      space: "commons",
+      handle: src.handle,
+      name: "副本.png",
+      operation: crypto.randomUUID(),
+      audience: plan.audience,
+      confirmed: false,
+    }),
+    eraseItem(env, admin, { id: src.file, version: 1, confirm: true, fromTrash: false }),
+  ]);
+  assert.equal(purgeRes.status, "fulfilled");
+  const fk = await env.DB.prepare("PRAGMA foreign_key_check").all();
+  assert.deepEqual(fk.results, []);
+  if (copyRes.status === "fulfilled") {
+    const copied = await env.DB.prepare(
+      "SELECT h.id, p.state FROM drive_items i JOIN handles h ON h.id = i.handle_id JOIN physical_objects p ON p.id = h.physical_id WHERE i.id = ?",
+    )
+      .bind(copyRes.value.id)
+      .first<{ id: string; state: string }>();
+    assert.equal(copied?.state, "live");
+  }
 });

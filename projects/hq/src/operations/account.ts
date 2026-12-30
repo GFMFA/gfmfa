@@ -1,6 +1,6 @@
 import type { Env } from "../../cloudflare.config.ts";
 import { deliver, getChallenge, pinFor, putChallenge } from "../admission.ts";
-import { type Change, type MemberRow, toMember, transact } from "../database.ts";
+import { type Change, MEMBER_COLS, type MemberRow, toMember, transact } from "../database.ts";
 import { endSessions, resetIdentity, resetSpaces, revokeIssued } from "../members.ts";
 import { checksum, opaque, same } from "../secrets.ts";
 import { OperatorError, requirePaused } from "./control.ts";
@@ -18,18 +18,16 @@ async function eligible(tx: Change, input: OperatorRecoveryRequest) {
     throw new OperatorError("Verify the account holder over an independent trusted route first.");
   }
   const { results } = await tx
-    .sql(
-      `SELECT id, email, real_name, display_name, bio, contacts, avatar_handle_id,
-       org_admin, active, activation_at, profile_version, auth_version, name_keys
-       FROM members WHERE active = 1 AND org_admin = 1`,
-    )
+    .sql(`SELECT ${MEMBER_COLS} FROM members WHERE active = 1 AND org_admin = 1`)
     .all<MemberRow>();
   if (results.length !== 1 || results[0].id !== member) {
     throw new OperatorError("Use normal Org Admin recovery with an active peer.");
   }
   const existing = await tx.sql("SELECT 1 FROM members WHERE email = ? LIMIT 1", email).first();
   if (existing) throw new OperatorError("Select an unused address.");
-  return toMember(results[0]);
+  const target = toMember(results[0]);
+  tx.advance(target.updatedAt);
+  return target;
 }
 
 export async function startOperatorRecovery(

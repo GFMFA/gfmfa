@@ -3,6 +3,7 @@ import {
   type BatchReader,
   batchMap,
   type DriveItemRow,
+  MEMBER_COLS,
   type MemberRow,
   toDriveItem,
   toMember,
@@ -57,14 +58,14 @@ export function leadRefs(lead: Lead) {
   return { mentions, citations };
 }
 
-function extractBlockMeta(blocks: Block[], includeSources: boolean) {
+function extractBlockMeta(blocks: Block[]) {
   const attachments: string[] = [];
   const links: string[] = [];
   const urls: string[] = [];
   for (const block of blocks) {
     if (isAttachment(block)) attachments.push(block.data.handle);
     else if (isReference(block)) links.push(block.data.target);
-    else if (includeSources && isProse(block)) {
+    else if (isProse(block)) {
       for (const item of elements([block])) if (item.kind === "web") urls.push(item.url);
     }
   }
@@ -72,7 +73,7 @@ function extractBlockMeta(blocks: Block[], includeSources: boolean) {
 }
 
 export function computeEntryMeta(blocks: Block[]): EntryMeta | undefined {
-  const { attachments, links, urls } = extractBlockMeta(blocks, true);
+  const { attachments, links, urls } = extractBlockMeta(blocks);
   const meta: EntryMeta = {
     ...(attachments.length && { attachments }),
     ...(links.length && { links }),
@@ -135,9 +136,7 @@ export async function labelReferences(
       items: targetIds.length ? r.itemsIn(targetIds, visibleSpaces) : undefined,
       members: memberIds.length
         ? r.sql(
-            `SELECT id, email, real_name, display_name, bio, contacts, avatar_handle_id,
-             org_admin, active, activation_at, profile_version, auth_version, name_keys
-             FROM members WHERE id IN (SELECT value FROM json_each(?))`,
+            `SELECT ${MEMBER_COLS} FROM members WHERE id IN (SELECT value FROM json_each(?))`,
             JSON.stringify(memberIds),
           )
         : undefined,

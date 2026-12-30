@@ -3,7 +3,9 @@ import {
   ACTOR_SQL,
   type BatchReader,
   type Change,
+  MEMBER_COLS,
   type MemberRow,
+  type ReadSession,
   requireActor,
   requireThat,
   toMember,
@@ -24,15 +26,28 @@ export interface SpaceRow {
   created_at: number;
   version: number;
   state_version: number;
+  content_version: number;
+  drive_version: number;
+  updated_at: number;
 }
 
-export const SPACES_SQL =
-  "SELECT id, name, description, is_commons, is_private, archived_at, orphaned_at, quiet_through, created_at, version, state_version FROM spaces";
+export const SPACES_SQL = `SELECT id, name, description, is_commons, is_private, archived_at,
+  orphaned_at, quiet_through, created_at, version, state_version, content_version, drive_version, updated_at
+FROM spaces`;
 export const SPACE_MANAGERS_SQL = "SELECT space_id, member_id FROM space_managers";
 export const SPACE_MEMBERS_SQL = "SELECT space_id, member_id, joined_at FROM space_members";
 export const SPACE_FOLLOWS_SQL = "SELECT space_id, member_id, followed_at FROM space_follows";
 
-export function spaceListStmts(r: BatchReader) {
+export function spaceListStmts(r: BatchReader, sessionToken?: string) {
+  if (sessionToken) {
+    const memberSub = "(SELECT member_id FROM sessions WHERE id = ?)";
+    return [
+      r.sql(SPACES_SQL),
+      r.sql(SPACE_MANAGERS_SQL),
+      r.sql(`${SPACE_MEMBERS_SQL} WHERE member_id = ${memberSub}`, sessionToken),
+      r.sql(`${SPACE_FOLLOWS_SQL} WHERE member_id = ${memberSub}`, sessionToken),
+    ] as const;
+  }
   return [
     r.sql(SPACES_SQL),
     r.sql(SPACE_MANAGERS_SQL),
@@ -94,6 +109,9 @@ export function hydrateSpaces(
     created: row.created_at,
     version: row.version,
     stateVersion: row.state_version,
+    contentVersion: row.content_version,
+    driveVersion: row.drive_version,
+    updatedAt: row.updated_at,
     managers: managersBySpace.get(row.id) ?? [],
     joined: joinedBySpace.get(row.id) ?? {},
     follows: followsBySpace.get(row.id) ?? {},
@@ -101,6 +119,7 @@ export function hydrateSpaces(
 }
 
 export function readAccess(
+  r: ReadSession,
   actorRes: D1Result,
   spaceResults: [D1Result, D1Result, D1Result, D1Result],
   spaceId?: string,
@@ -110,45 +129,51 @@ export function readAccess(
   const visible = allSpaces.filter((s) => canRead(s, me));
   const space = spaceId ? allSpaces.find((s) => s.id === spaceId) : undefined;
   if (spaceId) requireThat(space && canRead(space, me));
+  r.observe(me, visible, space);
   return { me, allSpaces, visible, visibleSpaces: visible.map((s) => s.id), space };
 }
 
 export function readSpace(
+  r: ReadSession,
   actorRes: D1Result,
   spaceResults: [D1Result, D1Result, D1Result, D1Result],
 ) {
   const me = requireActor(actorRes);
   const [space] = hydrateSpaces(...spaceResults);
   requireThat(space && canRead(space, me));
+  r.observe(me, [space], space);
   return { me, space };
 }
 
 export async function loadSpace(tx: Change, id: string): Promise<Space | undefined> {
   const res = await tx.batch([...singleSpaceStmts(tx, id)]);
-  return hydrateSpaces(res[0], res[1], res[2], res[3])[0];
+  const space = hydrateSpaces(res[0], res[1], res[2], res[3])[0];
+  if (space) tx.advance(space.updatedAt);
+  return space;
 }
 
 export async function loadSpaces(tx: Change): Promise<Space[]> {
   const res = await tx.batch([...spaceListStmts(tx)]);
-  return hydrateSpaces(res[0], res[1], res[2], res[3]);
+  const spaces = hydrateSpaces(res[0], res[1], res[2], res[3]);
+  tx.advance(...spaces.map((s) => s.updatedAt));
+  return spaces;
 }
 
 export async function loadMember(tx: Change, id: string): Promise<Member | undefined> {
   const row = await tx
-    .sql(
-      `SELECT id, email, real_name, display_name, bio, contacts, avatar_handle_id,
-       org_admin, active, activation_at, profile_version, auth_version, name_keys
-       FROM members WHERE id = ?`,
-      id,
-    )
+    .sql(`SELECT ${MEMBER_COLS} FROM members WHERE id = ?`, id)
     .first<MemberRow>();
-  return row ? toMember(row) : undefined;
+  if (!row) return undefined;
+  const member = toMember(row);
+  tx.advance(member.updatedAt, member.readUpdatedAt);
+  return member;
 }
 
 export async function actor(tx: Change, token: string): Promise<Member> {
   const row = await tx.sql(ACTOR_SQL, token, tx.now).first<MemberRow>();
   requireThat(row && row.active === 1, "请重新登录。", 401);
   const member = toMember(row);
+  tx.advance(member.updatedAt, member.readUpdatedAt);
   tx.guard(
     `SELECT 1 FROM sessions s
      JOIN members m ON m.id = s.member_id
@@ -161,8 +186,6 @@ export async function actor(tx: Change, token: string): Promise<Member> {
   return member;
 }
 
-// Parse-Don't-Validate transaction seams: validate session, role, Space access,
-// and archival state once before entering domain mutations.
 export function memberTx<T>(env: Env, token: string, plan: (tx: Change, me: Member) => Promise<T>) {
   return transact(env, async (tx) => plan(tx, await actor(tx, token)));
 }
@@ -201,6 +224,9 @@ export function newSpace(
     id: creator ? opaque() : "commons",
     version: 1,
     stateVersion: 1,
+    contentVersion: 1,
+    driveVersion: 1,
+    updatedAt: tx.mark,
     name,
     description,
     commons: !creator,
@@ -215,8 +241,10 @@ export function newSpace(
 export function insertSpace(tx: Change, space: Space) {
   tx.writes.push(
     tx.sql(
-      `INSERT INTO spaces(id, name, description, is_commons, is_private, archived_at, orphaned_at, quiet_through, created_at, version, state_version)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO spaces(
+         id, name, description, is_commons, is_private, archived_at, orphaned_at,
+         quiet_through, created_at, version, state_version, content_version, drive_version, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       space.id,
       space.name,
       space.description,
@@ -228,6 +256,9 @@ export function insertSpace(tx: Change, space: Space) {
       space.created,
       space.version,
       space.stateVersion ?? 1,
+      space.contentVersion ?? 1,
+      space.driveVersion ?? 1,
+      space.updatedAt ?? tx.mark,
     ),
   );
   for (const memberId of space.managers) {
@@ -255,6 +286,34 @@ export function insertSpace(tx: Change, space: Space) {
       ),
     );
   }
+}
+
+export function touchSpaceContent(tx: Change, spaceId: string) {
+  tx.writes.push(
+    tx.sql(
+      "UPDATE spaces SET content_version = content_version + 1, updated_at = max(updated_at + 1, ?) WHERE id = ?",
+      tx.mark,
+      spaceId,
+    ),
+  );
+}
+
+export function guardSpaceDrive(tx: Change, space: Space) {
+  tx.guard(
+    "SELECT 1 FROM spaces WHERE id = ? AND drive_version = ?",
+    space.id,
+    space.driveVersion ?? 1,
+  );
+}
+
+export function touchSpaceDrive(tx: Change, spaceId: string) {
+  tx.writes.push(
+    tx.sql(
+      "UPDATE spaces SET drive_version = drive_version + 1, updated_at = max(updated_at + 1, ?) WHERE id = ?",
+      tx.mark,
+      spaceId,
+    ),
+  );
 }
 
 export function canRead(space: Space, member: Member) {
@@ -302,9 +361,10 @@ export function orphan(tx: Change, by: string, space: Space) {
   space.orphaned = tx.now;
   tx.writes.push(
     tx.sql(
-      "UPDATE spaces SET archived_at = coalesce(archived_at, ?), orphaned_at = ?, state_version = state_version + 1 WHERE id = ?",
+      "UPDATE spaces SET archived_at = coalesce(archived_at, ?), orphaned_at = ?, state_version = state_version + 1, updated_at = max(updated_at + 1, ?) WHERE id = ?",
       tx.now,
       tx.now,
+      tx.mark,
       space.id,
     ),
   );
@@ -312,9 +372,5 @@ export function orphan(tx: Change, by: string, space: Space) {
 }
 
 export function scrubSpace(tx: Change, id: string) {
-  // Foreign keys with ON DELETE CASCADE clean all Space-scoped rows
-  // (posts, entries, editions, anchors, reactions, reads, alerts, notices,
-  // handles, drive_items, trash_posts, trash_items, transfers, memberships,
-  // submissions, copies, and Space-scoped audit_log entries).
   tx.writes.push(tx.sql("DELETE FROM spaces WHERE id = ?", id));
 }

@@ -2,12 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { copy, copyPlan } from "../src/copy.ts";
 import worker, { runScheduled } from "../src/index.ts";
+import { begin } from "../src/transfer.ts";
 import { eraseItem, trashItem } from "../src/trash.ts";
-import { google, png, sendUpload, stored } from "./provider.ts";
+import { google, png, sendUpload, stored, upload } from "./provider.ts";
 import { bootstrap, org, site } from "./site.ts";
 
-// #160 Acceptance Criterion #8: 3 bounded states (uploading, live, deleting),
-// Drive 404 health check, and 0 Drive API calls across 5 daily sweeps after confirmed deletion.
 test("binary GC protects copies and Trash, deletes row on confirmed removal, and emits zero calls over 5 daily sweeps", async (t) => {
   const { env, messages } = await site();
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 1, 12) });
@@ -67,42 +66,103 @@ test("Drive 404 checks OAuth and root-folder health before deleting the physical
   const file = await stored(env, token, "孤本.png", png);
   const physicalId = [...remote.objects.keys()][0];
   await eraseItem(env, token, { id: file.file, version: 1, confirm: true, fromTrash: false });
-  // Simulate Drive already missing the file (404 on DELETE)
   remote.objects.delete(physicalId);
 
-  let failRootCheck = true;
-  let healthChecks = 0;
+  let mode: "fail-oauth" | "fail-root" | "ok" = "fail-oauth";
+  let oauthChecks = 0;
+  let rootChecks = 0;
   const baseFetch = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
+    if (url.includes("/drive/v3/about")) {
+      oauthChecks++;
+      if (mode === "fail-oauth") return new Response(null, { status: 401 });
+    }
     if (url.includes(`files/${env.DRIVE_ROOT}`)) {
-      healthChecks++;
-      if (failRootCheck) return new Response(null, { status: 403 });
+      rootChecks++;
+      if (mode === "fail-root") return new Response(null, { status: 403 });
     }
     return baseFetch(input, init);
   });
 
-  // Unhealthy root check -> keep row in 'deleting' state and retry later
+  // Unhealthy OAuth / about check keeps row in 'deleting' state
   t.mock.timers.tick(5 * 60000);
   await worker.scheduled({ scheduledTime: Date.now() }, env);
-  assert.equal(healthChecks, 1);
-  const stillDeleting = await env.DB.prepare(
+  assert.equal(oauthChecks, 1);
+  assert.equal(rootChecks, 0);
+  const afterOauthFail = await env.DB.prepare(
     "SELECT state, failures FROM physical_objects WHERE id = ?",
   )
     .bind(physicalId)
     .first<{ state: string; failures: number }>();
-  assert.equal(stillDeleting?.state, "deleting");
-  assert.equal(stillDeleting?.failures, 1);
+  assert.equal(afterOauthFail?.state, "deleting");
+  assert.equal(afterOauthFail?.failures, 1);
 
-  // Healthy root check on retry -> confirm deletion and delete row
-  failRootCheck = false;
+  // Healthy OAuth but unhealthy root-folder check still keeps row in 'deleting' state
+  mode = "fail-root";
   t.mock.timers.tick(60 * 60000);
   await worker.scheduled({ scheduledTime: Date.now() }, env);
-  assert.equal(healthChecks, 2);
+  assert.equal(oauthChecks, 2);
+  assert.equal(rootChecks, 1);
+  const afterRootFail = await env.DB.prepare(
+    "SELECT state, failures FROM physical_objects WHERE id = ?",
+  )
+    .bind(physicalId)
+    .first<{ state: string; failures: number }>();
+  assert.equal(afterRootFail?.state, "deleting");
+  assert.equal(afterRootFail?.failures, 2);
+
+  // Both healthy on retry confirms deletion and removes the row
+  mode = "ok";
+  t.mock.timers.tick(120 * 60000);
+  await worker.scheduled({ scheduledTime: Date.now() }, env);
+  assert.equal(oauthChecks, 3);
+  assert.equal(rootChecks, 2);
   const afterConfirm = await env.DB.prepare("SELECT id FROM physical_objects WHERE id = ?")
     .bind(physicalId)
     .first();
   assert.equal(afterConfirm, null);
+});
+
+test("replaced avatars and expired uploads collect cleanly despite upload_transfers foreign keys", async (t) => {
+  const { env, messages } = await site();
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 3, 1, 12) });
+  const token = await bootstrap(env, messages);
+  const remote = google(t);
+  await sendUpload(env, token, "头像1.png", png, { kind: "avatar" });
+  await sendUpload(env, token, "头像2.png", png, { kind: "avatar" });
+  await begin(env, token, upload("放弃上传.png", png));
+  assert.equal(remote.objects.size, 2);
+  assert.equal(
+    (await env.DB.prepare("SELECT count(*) AS n FROM physical_objects").first<{ n: number }>())?.n,
+    3,
+  );
+
+  // Advance past the 24-hour upload lease and run GC
+  t.mock.timers.tick(25 * 60 * 60000);
+  await worker.scheduled({ scheduledTime: Date.now() }, env);
+  assert.equal(remote.objects.size, 1);
+  const remainingPhysical = await env.DB.prepare(
+    "SELECT count(*) AS n FROM physical_objects",
+  ).first<{ n: number }>();
+  assert.equal(remainingPhysical?.n, 1);
+  const remainingTransfers = await env.DB.prepare(
+    "SELECT count(*) AS n FROM upload_transfers",
+  ).first<{ n: number }>();
+  assert.equal(remainingTransfers?.n, 1);
+
+  let driveCalls = 0;
+  const wrappedFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.includes("googleapis.com")) driveCalls++;
+    return wrappedFetch(input, init);
+  });
+  for (let day = 1; day <= 5; day++) {
+    t.mock.timers.tick(24 * 60 * 60000);
+    await worker.scheduled({ scheduledTime: Date.now() }, env);
+  }
+  assert.equal(driveCalls, 0);
 });
 
 // Stalled cleanup yields to a newer claim and throttled deletes back off cleanly.
@@ -166,8 +226,6 @@ test("a draft upload eventually releases its bytes without touching a published 
   assert.deepEqual([...remote.objects.keys()], published);
 });
 
-// #160 Acceptance Criterion #8: error thrown in any one of the 4 scheduled Cron tasks
-// never prevents the other 3 tasks from running.
 test("an error in any single scheduled Cron task does not block the other three tasks", async () => {
   const { env } = await org();
   const taskNames = ["emails", "trash", "gc", "backup"] as const;

@@ -6,7 +6,6 @@ import { createSpace } from "../src/spaces.ts";
 import { consoleCommand } from "../tools/hq.ts";
 import { bootstrap, codeFor, login, site } from "./site.ts";
 
-// #160 Acceptance Criterion #7: local CLI executes synchronous D1 and R2 commands over Cloudflare REST APIs.
 test("the operator CLI executes status, pause, backup, restore, sanitize, recovery, and reopen synchronously", async (t) => {
   const source = await site();
   const orgAdmin = await bootstrap(source.env, source.messages);
@@ -27,8 +26,12 @@ test("the operator CLI executes status, pause, backup, restore, sanitize, recove
     [targetDbId, target.env.DB],
   ]);
 
+  let originStatus = 503;
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     const req = new Request(url, init);
+    if (req.url === "https://hq.test/" || req.url.startsWith("https://media.hq.test/m/")) {
+      return new Response(null, { status: originStatus });
+    }
     assert.equal(req.headers.get("Authorization"), `Bearer ${secret}`);
     const d1Match = req.url.match(
       new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/d1/database/([^/]+)/query$`),
@@ -69,21 +72,31 @@ test("the operator CLI executes status, pause, backup, restore, sanitize, recove
     HQ_R2_BUCKET: "sample",
   };
   const sourceVars = { ...baseVars, HQ_D1_ID: sourceDbId };
-  const targetVars = { ...baseVars, HQ_D1_ID: targetDbId, HQ_MAINTENANCE: "closed" };
+  const targetVars = {
+    ...baseVars,
+    HQ_D1_ID: targetDbId,
+    HQ_MAINTENANCE: "closed",
+    ORIGIN: "https://hq.test",
+    MEDIA_ORIGIN: "https://media.hq.test",
+  };
 
-  // 1. Backup from source synchronously
+  // Backup from source synchronously
   const backupOut = await consoleCommand({ action: "backup" }, sourceVars);
   const key = (backupOut.backup as { key: string }).key;
   assert.match(key, /^backups\/\d{4}-\d{2}-\d{2}\.json\.gz$/);
 
-  // 2. Restore into empty paused closed target synchronously
+  // Restore refuses when a configured live origin does not return HTTP 503
   await consoleCommand({ action: "pause", subject: "restore" }, targetVars);
+  originStatus = 200;
+  await assert.rejects(consoleCommand({ action: "restore", key }, targetVars), /instead of 503/);
+  originStatus = 503;
+
+  // Restore into empty paused closed target synchronously
   const restored = await consoleCommand({ action: "restore", key }, targetVars);
   assert.equal(restored.clearedEphemeral, true);
   await consoleCommand({ action: "reopen" }, targetVars);
 
-  // 3. Sole Org Admin recovery via CLI without HQ_KEY on operator machine:
-  // CLI start queues challenge, Worker Cron delivers code + code_hash, CLI complete verifies hash synchronously.
+  // Sole Org Admin recovery via CLI without HQ_KEY on operator machine
   await consoleCommand({ action: "pause", subject: memberId }, targetVars);
   const claim = {
     operator: crypto.randomUUID(),

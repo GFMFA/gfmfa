@@ -45,9 +45,22 @@ export async function resolveHandle(tx: Change, me: Member, id: string) {
   const handle = await loadHandle(tx, id);
   requireThat(handle);
   await access(tx, me, handle.space);
+  tx.guard(
+    `SELECT 1 FROM handles h JOIN physical_objects p ON p.id = h.physical_id
+     WHERE h.id = ? AND h.physical_id = ? AND h.owner_id = ? AND h.kind = ? AND p.state = 'live'`,
+    handle.id,
+    handle.physical,
+    handle.owner,
+    handle.kind,
+  );
   if (handle.kind === "avatar") {
     const profile = await loadMember(tx, handle.owner);
     requireThat(profile?.active && profile.avatar === id);
+    tx.guard(
+      "SELECT 1 FROM members WHERE id = ? AND active = 1 AND avatar_handle_id = ?",
+      handle.owner,
+      id,
+    );
     return handle;
   }
   if (handle.kind === "attachment") {
@@ -60,6 +73,11 @@ export async function resolveHandle(tx: Change, me: Member, id: string) {
       )
       .first<{ entry_trashed: number; post_trashed: number }>();
     requireThat(row && !row.entry_trashed && !row.post_trashed);
+    tx.guard(
+      `SELECT 1 FROM entries e JOIN posts p ON p.id = e.post_id
+       WHERE e.id = ? AND e.trashed = 0 AND p.trashed = 0`,
+      handle.owner,
+    );
     return handle;
   }
   const itemRow = await tx
@@ -71,6 +89,11 @@ export async function resolveHandle(tx: Change, me: Member, id: string) {
     .first<DriveItemRow>();
   const item = itemRow ? toDriveItem(itemRow) : undefined;
   requireThat(item?.handle === id && !item.removed);
+  tx.guard(
+    "SELECT 1 FROM drive_items WHERE id = ? AND handle_id = ? AND removed_root_id IS NULL",
+    handle.owner,
+    id,
+  );
   return { ...handle, name: item.name };
 }
 

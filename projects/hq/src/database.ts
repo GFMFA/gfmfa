@@ -25,36 +25,12 @@ export function requireThat(
 export type Value = string | number | null;
 type DB = Env["DB"];
 
-// Keep logical watermarks strictly monotonic across same-millisecond writes.
-// committedMark advances only after a D1 batch commits, so concurrent reads that
-// executed before a revocation can never be stamped with the post-revocation mark.
-let nextMark = 0;
-let committedMark = 0;
-
-export function tickMark(_db?: DB): number {
-  const scaled = Date.now() * 1024;
-  nextMark = scaled < nextMark - 60_000 * 1024 ? scaled : Math.max(scaled, nextMark + 1);
-  return nextMark;
-}
-
-export function commitMark(mark: number): void {
-  if (mark < committedMark - 60_000 * 1024 || mark > committedMark) {
-    committedMark = mark;
-  }
-}
-
-export function peekMark(_db?: DB): number {
-  const scaled = Date.now() * 1024;
-  if (committedMark === 0 || scaled < committedMark - 60_000 * 1024) {
-    committedMark = scaled;
-  }
-  return committedMark;
-}
-
 const READ_REV = Symbol("readRev");
+const READ_TOKEN = Symbol("readToken");
 
-export function tagRevision<T extends object>(value: T, revision: number): T {
+export function tagRead<T extends object>(value: T, revision: number, token = ""): T {
   Object.defineProperty(value, READ_REV, { value: revision, enumerable: false });
+  if (token) Object.defineProperty(value, READ_TOKEN, { value: token, enumerable: false });
   return value;
 }
 
@@ -64,6 +40,25 @@ export function getRevision(value: unknown): number {
   if (typeof sym === "number") return sym;
   if ("through" in value && typeof value.through === "number") return value.through;
   return 0;
+}
+
+export function getReadToken(value: unknown): string {
+  if (!value || typeof value !== "object") return "";
+  const sym = (value as Record<symbol, unknown>)[READ_TOKEN];
+  return typeof sym === "string" ? sym : "";
+}
+
+export function readTokensCompatible(resultToken: string, scopeToken: string): boolean {
+  if (!resultToken || !scopeToken) return false;
+  const [rEpoch, rAuth, rSpaces = ""] = resultToken.split("|");
+  const [sEpoch, sAuth, sSpaces = ""] = scopeToken.split("|");
+  if (rEpoch !== sEpoch || rAuth !== sAuth) return false;
+  if (!rSpaces) return true;
+  const scopeSet = new Set(sSpaces ? sSpaces.split(",") : []);
+  for (const entry of rSpaces.split(",")) {
+    if (!scopeSet.has(entry)) return false;
+  }
+  return true;
 }
 
 export interface InstallationRow {
@@ -77,10 +72,13 @@ export interface InstallationRow {
 export const INSTALLATION_SQL =
   "SELECT schema_version, installation, closed, epoch, incident FROM installation WHERE id = 1";
 
+export const MEMBER_COLS = `id, email, real_name, display_name, bio, contacts, avatar_handle_id,
+  org_admin, active, activation_at, profile_version, auth_version, updated_at, read_updated_at, name_keys`;
+
 export const ACTOR_SQL = `SELECT
   m.id, m.email, m.real_name, m.display_name, m.bio, m.contacts,
   m.avatar_handle_id, m.org_admin, m.active, m.activation_at,
-  m.profile_version, m.auth_version, m.name_keys
+  m.profile_version, m.auth_version, m.updated_at, m.read_updated_at, m.name_keys
 FROM sessions s
 JOIN members m ON m.id = s.member_id
 WHERE s.id = ? AND s.expires_at > ? AND m.active = 1`;
@@ -98,6 +96,8 @@ export interface MemberRow {
   activation_at: number;
   profile_version: number;
   auth_version: number;
+  updated_at: number;
+  read_updated_at: number;
   name_keys: string;
 }
 
@@ -115,6 +115,8 @@ export function toMember(row: MemberRow): Member {
     activation: row.activation_at,
     profileVersion: row.profile_version,
     authVersion: row.auth_version,
+    updatedAt: row.updated_at,
+    readUpdatedAt: row.read_updated_at,
     keys: JSON.parse(row.name_keys) as string[],
   };
 }
@@ -151,6 +153,10 @@ export function toDriveItem(row: DriveItemRow): DriveItem {
   };
 }
 
+export function isSchemaError(error: unknown) {
+  return error instanceof Error && /no such table|no such column|SQLITE_ERROR/i.test(error.message);
+}
+
 export function checkGate(row: InstallationRow | undefined, offline = false): InstallationRow {
   requireThat(
     row && row.schema_version === SCHEMA_VERSION && Boolean(row.closed) === offline,
@@ -164,7 +170,10 @@ export async function readInstallation(db: DB, offline = false): Promise<Install
   let row: InstallationRow | null;
   try {
     row = await db.prepare(INSTALLATION_SQL).first<InstallationRow>();
-  } catch {
+  } catch (error) {
+    if (!isSchemaError(error)) {
+      console.error(JSON.stringify({ event: "d1-gate-read-failed" }));
+    }
     throw new Refusal("服务暂停，请稍后再试。", 503);
   }
   return checkGate(row ?? undefined, offline);
@@ -207,10 +216,6 @@ export function guardSql(db: DB, existsSql: string, ...args: Value[]) {
   return db.prepare(`${GUARD_PREFIX}NOT EXISTS (${existsSql})`).bind(...args);
 }
 
-export function guardNotSql(db: DB, existsSql: string, ...args: Value[]) {
-  return db.prepare(`${GUARD_PREFIX}EXISTS (${existsSql})`).bind(...args);
-}
-
 class StaleRead extends Error {}
 
 export class ReadSession implements BatchReader {
@@ -218,14 +223,21 @@ export class ReadSession implements BatchReader {
   now: number;
   epoch = 0;
   revision = 0;
+  token = "";
   waves = 0;
   verified = false;
   offline: boolean;
+  private verifyAuth?: { memberId: string; authVersion: number };
+  private verifySpace?: {
+    spaceId: string;
+    stateVersion: number;
+    contentVersion: number;
+    driveVersion: number;
+  };
 
   constructor(db: DB, now: number, offline: boolean) {
     this.db = db;
     this.now = now;
-    this.revision = peekMark(db);
     this.offline = offline;
   }
 
@@ -235,6 +247,46 @@ export class ReadSession implements BatchReader {
 
   actor(token: string) {
     return this.sql(ACTOR_SQL, token, this.now);
+  }
+
+  observe(
+    member: Member,
+    spaces: {
+      id: string;
+      stateVersion?: number;
+      contentVersion?: number;
+      driveVersion?: number;
+      updatedAt?: number;
+    }[],
+    focusSpace?: {
+      id: string;
+      stateVersion?: number;
+      contentVersion?: number;
+      driveVersion?: number;
+      updatedAt?: number;
+    },
+    extraWatermark = 0,
+  ) {
+    let maxMark = Math.max(member.updatedAt ?? 0, member.readUpdatedAt ?? 0, extraWatermark);
+    for (const s of spaces) {
+      if ((s.updatedAt ?? 0) > maxMark) maxMark = s.updatedAt ?? 0;
+    }
+    if (focusSpace && (focusSpace.updatedAt ?? 0) > maxMark) maxMark = focusSpace.updatedAt ?? 0;
+    this.revision = maxMark || this.now * 1024;
+    const spaceSig = spaces
+      .map((s) => `${s.id}:${s.stateVersion ?? 1}:${s.contentVersion ?? 1}:${s.driveVersion ?? 1}`)
+      .sort()
+      .join(",");
+    this.token = `${this.epoch}|${member.id}:${member.authVersion ?? 1}|${spaceSig}`;
+    this.verifyAuth = { memberId: member.id, authVersion: member.authVersion ?? 1 };
+    if (focusSpace) {
+      this.verifySpace = {
+        spaceId: focusSpace.id,
+        stateVersion: focusSpace.stateVersion ?? 1,
+        contentVersion: focusSpace.contentVersion ?? 1,
+        driveVersion: focusSpace.driveVersion ?? 1,
+      };
+    }
   }
 
   itemsIn(ids: Iterable<string>, spaces: string[]) {
@@ -249,14 +301,47 @@ export class ReadSession implements BatchReader {
     );
   }
 
+  private verificationStmts() {
+    const out: D1PreparedStatement[] = [this.db.prepare(INSTALLATION_SQL)];
+    if (this.verifyAuth) {
+      out.push(
+        this.sql(
+          "SELECT 1 FROM members WHERE id = ? AND active = 1 AND auth_version = ?",
+          this.verifyAuth.memberId,
+          this.verifyAuth.authVersion,
+        ),
+      );
+    }
+    if (this.verifySpace) {
+      out.push(
+        this.sql(
+          "SELECT 1 FROM spaces WHERE id = ? AND state_version = ? AND content_version = ? AND drive_version = ?",
+          this.verifySpace.spaceId,
+          this.verifySpace.stateVersion,
+          this.verifySpace.contentVersion,
+          this.verifySpace.driveVersion,
+        ),
+      );
+    }
+    return out;
+  }
+
+  private checkVerification(tail: D1Result[]) {
+    const endState = checkGate(tail[0].results[0] as InstallationRow | undefined, this.offline);
+    if (endState.epoch !== this.epoch) throw new StaleRead();
+    for (let i = 1; i < tail.length; i++) {
+      if (!tail[i].results.length) throw new StaleRead();
+    }
+  }
+
   async batch(stmts: D1PreparedStatement[], options: { verify?: boolean } = {}) {
     const first = this.waves === 0;
     const verify = !first && !!options.verify;
     const all: D1PreparedStatement[] = [];
     if (first) all.push(this.db.prepare(INSTALLATION_SQL));
     all.push(...stmts);
-    if (verify) all.push(this.db.prepare(INSTALLATION_SQL));
-    const markBefore = peekMark(this.db);
+    const tailStmts = verify ? this.verificationStmts() : [];
+    all.push(...tailStmts);
     let res: D1Result[];
     try {
       res = await this.db.batch(all);
@@ -264,11 +349,6 @@ export class ReadSession implements BatchReader {
       if (isSchemaError(error)) throw new Refusal("服务暂停，请稍后再试。", 503);
       throw error;
     }
-    const markAfter = peekMark(this.db);
-    if (markAfter !== markBefore || (this.waves > 0 && markAfter !== this.revision)) {
-      throw new StaleRead();
-    }
-    this.revision = markAfter;
     this.waves++;
     let start = 0;
     let end = res.length;
@@ -278,17 +358,21 @@ export class ReadSession implements BatchReader {
       start = 1;
     }
     if (verify) {
-      const endState = checkGate(
-        res[res.length - 1].results[0] as InstallationRow | undefined,
-        this.offline,
-      );
-      end = res.length - 1;
-      if (endState.epoch !== this.epoch) throw new StaleRead();
+      end = res.length - tailStmts.length;
+      this.checkVerification(res.slice(end));
       this.verified = true;
     } else if (!first) {
       this.verified = false;
     }
     return res.slice(start, end);
+  }
+
+  async finishVerification() {
+    if (this.waves <= 1 || this.verified) return;
+    const tailStmts = this.verificationStmts();
+    const tail = await this.db.batch(tailStmts);
+    this.checkVerification(tail);
+    this.verified = true;
   }
 }
 
@@ -301,10 +385,7 @@ export async function readConsistent<T>(
     const session = new ReadSession(env.DB, Date.now(), offline);
     try {
       const result = await run(session);
-      if (session.waves > 1 && !session.verified) {
-        const end = await readInstallation(env.DB, offline);
-        if (end.epoch !== session.epoch) continue;
-      }
+      await session.finishVerification();
       return result;
     } catch (error) {
       if (error instanceof StaleRead) continue;
@@ -322,10 +403,21 @@ export class Change implements BatchReader {
   writes: D1PreparedStatement[] = [];
   postGuards: D1PreparedStatement[] = [];
 
-  constructor(db: DB, now: number, mark: number) {
+  constructor(db: DB, now: number) {
     this.db = db;
     this.now = now;
-    this.mark = mark;
+    this.mark = now * 1024;
+  }
+
+  // Advance logical watermark strictly past any observed D1 row watermark so sequential
+  // commits stay strictly ordered across Worker isolates and within the same millisecond.
+  advance(...floors: (number | undefined | null)[]) {
+    let highest = this.mark;
+    for (const floor of floors) {
+      if (typeof floor === "number" && floor >= highest) highest = floor + 1;
+    }
+    this.mark = highest;
+    return this.mark;
   }
 
   sql(text: string, ...args: Value[]) {
@@ -352,10 +444,6 @@ export class Change implements BatchReader {
     this.preGuards.push(guardSql(this.db, existsSql, ...args));
   }
 
-  guardNot(existsSql: string, ...args: Value[]) {
-    this.preGuards.push(guardNotSql(this.db, existsSql, ...args));
-  }
-
   postGuard(existsSql: string, ...args: Value[]) {
     this.postGuards.push(guardSql(this.db, existsSql, ...args));
   }
@@ -375,10 +463,6 @@ export class Change implements BatchReader {
   }
 }
 
-export function isSchemaError(error: unknown) {
-  return error instanceof Error && /no such table|no such column|SQLITE_ERROR/i.test(error.message);
-}
-
 function isRetryableConflict(error: unknown) {
   if (!(error instanceof Error)) return false;
   return (
@@ -394,7 +478,7 @@ export async function transact<T>(
 ): Promise<T> {
   for (let attempt = 0; attempt < 8; attempt++) {
     const state = await readInstallation(env.DB, offline);
-    const tx = new Change(env.DB, Date.now(), tickMark(env.DB));
+    const tx = new Change(env.DB, Date.now());
     const result = await plan(tx);
     if (!tx.writes.length) {
       const end = await readInstallation(env.DB, offline);
@@ -410,7 +494,6 @@ export async function transact<T>(
     );
     try {
       await env.DB.batch([gateGuard, ...tx.preGuards, ...tx.writes, ...tx.postGuards]);
-      commitMark(tx.mark);
       return result;
     } catch (error) {
       if (isSchemaError(error)) throw new Refusal("服务暂停，请稍后再试。", 503);

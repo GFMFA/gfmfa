@@ -433,7 +433,9 @@ test("a failed Viewer chunk load recovers via retry and slow loads cancel on Esc
   await dialog.waitFor({ state: "hidden" });
   mode = "allow";
   holdChunk.resolve();
-  await page.evaluate(() => new Promise((r) => setTimeout(r, 100)));
+  await page.evaluate(
+    () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))),
+  );
   assert.equal(await dialog.count(), 0);
   // Opening again uses the loaded Viewer module cleanly.
   await openBtn.click();

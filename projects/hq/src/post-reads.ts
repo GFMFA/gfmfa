@@ -3,10 +3,11 @@ import { elements } from "./content.ts";
 import {
   batchMap,
   type DriveItemRow,
+  MEMBER_COLS,
   type MemberRow,
   readConsistent,
   requireThat,
-  tagRevision,
+  tagRead,
   toDriveItem,
   toMember,
 } from "./database.ts";
@@ -66,9 +67,6 @@ export function toPost(row: PostRow): Post {
   };
 }
 
-const MEMBER_COLS = `id, email, real_name, display_name, bio, contacts, avatar_handle_id,
-  org_admin, active, activation_at, profile_version, auth_version, name_keys`;
-
 function pickFirstPhoto(
   entryId: string | null,
   rawMeta: string | null,
@@ -92,7 +90,7 @@ export async function posts(
   return readConsistent(env, async (r) => {
     const wave = await r.batch([
       r.actor(token),
-      ...spaceListStmts(r),
+      ...spaceListStmts(r, token),
       r.sql(
         `SELECT p.id, p.created_at AS created, p.locked, p.pinned_at AS pinned,
          p.published_at AS published,
@@ -122,7 +120,7 @@ export async function posts(
         space,
       ),
     ]);
-    const { visibleSpaces } = readAccess(wave[0], [wave[1], wave[2], wave[3], wave[4]], space);
+    const { visibleSpaces } = readAccess(r, wave[0], [wave[1], wave[2], wave[3], wave[4]], space);
     const rawPosts = wave[5].results as {
       id: string;
       created: number;
@@ -159,7 +157,7 @@ export async function posts(
           photo: pickFirstPhoto(entry, meta, handlesById),
         };
       });
-    return tagRevision(list, r.revision);
+    return tagRead(list, r.revision, r.token);
   });
 }
 
@@ -177,19 +175,20 @@ export async function readPost(env: Env, token: string, query: Query) {
     const wave1 = await r.batch([
       r.actor(token),
       r.sql(`SELECT ${POST_COLS} FROM posts WHERE id = ?`, query.id),
-      ...spaceListStmts(r),
+      ...spaceListStmts(r, token),
       ...postBaseStmts(r, query.id, { narrowView, defaultOldest }),
     ]);
     const postRow = wave1[1].results[0] as PostRow | undefined;
     const post = postRow ? toPost(postRow) : undefined;
     requireThat(post && !post.trashed);
     const { me, visibleSpaces } = readAccess(
+      r,
       wave1[0],
       [wave1[2], wave1[3], wave1[4], wave1[5]],
       post.space,
     );
     const preload = parsePostBase(wave1, 6, post.last, !!narrowView);
-    return readPage(r, me, post, visibleSpaces, query, preload);
+    return tagRead(await readPage(r, me, post, visibleSpaces, query, preload), r.revision, r.token);
   });
 }
 
@@ -202,7 +201,7 @@ export async function citations(
     const wave = await r.batch([
       r.actor(token),
       r.sql(`SELECT ${POST_COLS} FROM posts WHERE id = ?`, id),
-      ...spaceListStmts(r),
+      ...spaceListStmts(r, token),
       r.sql(
         `SELECT e.id, e.seq, ${staticSummary} AS summary
          FROM entries e WHERE e.post_id = ? AND e.trashed = 0 ORDER BY e.seq`,
@@ -212,7 +211,12 @@ export async function citations(
     const postRow = wave[1].results[0] as PostRow | undefined;
     const post = postRow ? toPost(postRow) : undefined;
     requireThat(post && !post.trashed);
-    const { visibleSpaces } = readAccess(wave[0], [wave[2], wave[3], wave[4], wave[5]], post.space);
+    const { visibleSpaces } = readAccess(
+      r,
+      wave[0],
+      [wave[2], wave[3], wave[4], wave[5]],
+      post.space,
+    );
     const limit = before ?? post.last + 1;
     const results = (wave[6].results as Pick<Entry, "id" | "seq" | "summary">[]).filter(
       (row) => row.seq < limit,
@@ -227,7 +231,7 @@ export async function history(env: Env, token: string, { id }: { id: string }) {
     const wave1 = await r.batch([
       r.actor(token),
       r.sql(`SELECT ${ENTRY_COLS} FROM entries WHERE id = ?`, id),
-      ...spaceListStmts(r),
+      ...spaceListStmts(r, token),
       r.sql(
         `SELECT id, post_id, space_id, seq, author_id, reply_to_id, title, blocks,
          summary, lead, meta, created_at, published_at, edited_at, version, 0 AS trashed, 0 AS quiet_through
@@ -239,6 +243,7 @@ export async function history(env: Env, token: string, { id }: { id: string }) {
     const entry = entryRow ? toEntry(entryRow) : undefined;
     requireThat(entry && !entry.trashed);
     const { visibleSpaces } = readAccess(
+      r,
       wave1[0],
       [wave1[2], wave1[3], wave1[4], wave1[5]],
       entry.space,
@@ -337,7 +342,7 @@ export async function changes(
     const stmts: D1PreparedStatement[] = [
       r.actor(token),
       r.sql(`SELECT ${POST_COLS} FROM posts WHERE id = ?`, id),
-      ...spaceListStmts(r),
+      ...spaceListStmts(r, token),
       r.sql(
         `SELECT id, min(seq) AS seq, count(*) AS count FROM entries
          WHERE post_id = ? AND seq > ? AND trashed = 0`,
@@ -370,6 +375,7 @@ export async function changes(
     const post = postRow ? toPost(postRow) : undefined;
     requireThat(post && !post.trashed);
     const { me, visibleSpaces } = readAccess(
+      r,
       wave1[0],
       [wave1[2], wave1[3], wave1[4], wave1[5]],
       post.space,
@@ -397,13 +403,17 @@ export async function changes(
             true,
           )
         : undefined;
-    return {
-      locked: !!post.locked,
-      through: r.revision,
-      count: next?.count ?? 0,
-      first: next?.id ?? undefined,
-      reading,
-    };
+    return tagRead(
+      {
+        locked: !!post.locked,
+        through: r.revision,
+        count: next?.count ?? 0,
+        first: next?.id ?? undefined,
+        reading,
+      },
+      r.revision,
+      r.token,
+    );
   });
 }
 
@@ -411,7 +421,7 @@ export async function myPosts(env: Env, token: string) {
   return readConsistent(env, async (r) => {
     const wave = await r.batch([
       r.actor(token),
-      ...spaceListStmts(r),
+      ...spaceListStmts(r, token),
       r.sql(
         `SELECT p.id, p.created_at AS created, p.space_id AS space,
          e.title, ${staticSummary} AS summary, e.id AS entry, e.meta
@@ -425,7 +435,7 @@ export async function myPosts(env: Env, token: string) {
         r.now,
       ),
     ]);
-    const { visibleSpaces } = readAccess(wave[0], [wave[1], wave[2], wave[3], wave[4]]);
+    const { visibleSpaces } = readAccess(r, wave[0], [wave[1], wave[2], wave[3], wave[4]]);
     const visibleSet = new Set(visibleSpaces);
     const rows = (
       wave[5].results as {
@@ -461,6 +471,6 @@ export async function myPosts(env: Env, token: string) {
       ...row,
       photo: pickFirstPhoto(entry, meta, handlesById),
     }));
-    return tagRevision(list, r.revision);
+    return tagRead(list, r.revision, r.token);
   });
 }

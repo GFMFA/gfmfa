@@ -1,14 +1,10 @@
 import type { Env } from "../../cloudflare.config.ts";
-import { SCHEMA_VERSION } from "../database.ts";
+import { isSchemaError, SCHEMA_VERSION } from "../database.ts";
 import type { Audit } from "../records.ts";
 
 export class OperatorError extends Error {}
 
-export type Query = (sql: string, params: unknown[]) => Promise<Record<string, unknown>[]>;
-export type Readable = Pick<Env, "DB"> | Query;
-
-export async function query<T>(source: Readable, sql: string, params: unknown[] = []) {
-  if (typeof source === "function") return (await source(sql, params)) as T[];
+export async function query<T>(source: Pick<Env, "DB">, sql: string, params: unknown[] = []) {
   return (
     await source.DB.prepare(sql)
       .bind(...params)
@@ -16,7 +12,7 @@ export async function query<T>(source: Readable, sql: string, params: unknown[] 
   ).results;
 }
 
-export async function status(source: Readable) {
+export async function status(source: Pick<Env, "DB">) {
   const [row] = await query<{
     installation: string;
     schema_version: number;
@@ -46,7 +42,7 @@ export async function status(source: Readable) {
   };
 }
 
-export async function audit(source: Readable, after = 0) {
+export async function audit(source: Pick<Env, "DB">, after = 0) {
   const rows = await query<{
     seq: number;
     id: string;
@@ -74,7 +70,7 @@ export async function audit(source: Readable, after = 0) {
   );
 }
 
-export async function pause(source: Readable, { incident }: { incident: string }) {
+export async function pause(source: Pick<Env, "DB">, { incident }: { incident: string }) {
   const [row] = await query<{ epoch: number }>(
     source,
     `UPDATE installation
@@ -87,38 +83,60 @@ export async function pause(source: Readable, { incident }: { incident: string }
   return row;
 }
 
-export async function reopen(source: Readable) {
+export async function reopen(source: Pick<Env, "DB">) {
   const [row] = await query<{ epoch: number }>(
     source,
     `UPDATE installation
      SET closed = 0, incident = NULL, epoch = epoch + 1
      WHERE id = 1 AND schema_version = ? AND closed = 1
+       AND coalesce(incident, '') != 'restore-incomplete'
      RETURNING epoch`,
     [SCHEMA_VERSION],
   );
-  if (!row) throw new OperatorError("Installation is not paused or schema is incompatible.");
+  if (!row) {
+    const current = await status(source).catch(() => undefined);
+    if (current?.incident === "restore-incomplete") {
+      throw new OperatorError(
+        "Restore did not finish cleanly. Provision a fresh empty D1 database and re-run restore before reopening.",
+      );
+    }
+    throw new OperatorError("Installation is not paused or schema is incompatible.");
+  }
   return row;
 }
 
 export async function closed(env: Pick<Env, "DB">) {
-  const row = await env.DB.prepare("SELECT schema_version, closed FROM installation WHERE id = 1")
-    .first<{ schema_version: number; closed: number }>()
-    .catch(() => null);
-  return !row || row.schema_version !== SCHEMA_VERSION || row.closed !== 0;
+  try {
+    const row = await env.DB.prepare(
+      "SELECT schema_version, closed FROM installation WHERE id = 1",
+    ).first<{ schema_version: number; closed: number }>();
+    return !row || row.schema_version !== SCHEMA_VERSION || row.closed !== 0;
+  } catch (error) {
+    if (!isSchemaError(error)) {
+      console.error(JSON.stringify({ event: "control-closed-read-failed" }));
+    }
+    return true;
+  }
 }
 
 export async function requirePaused(env: Pick<Env, "DB">) {
-  const row = await env.DB.prepare(
-    "SELECT installation, schema_version, closed, epoch, incident FROM installation WHERE id = 1",
-  )
-    .first<{
-      installation: string;
-      schema_version: number;
-      closed: number;
-      epoch: number;
-      incident: string | null;
-    }>()
-    .catch(() => null);
+  let row: {
+    installation: string;
+    schema_version: number;
+    closed: number;
+    epoch: number;
+    incident: string | null;
+  } | null;
+  try {
+    row = await env.DB.prepare(
+      "SELECT installation, schema_version, closed, epoch, incident FROM installation WHERE id = 1",
+    ).first();
+  } catch (error) {
+    if (!isSchemaError(error)) {
+      console.error(JSON.stringify({ event: "control-paused-read-failed" }));
+    }
+    row = null;
+  }
   if (!row || row.schema_version !== SCHEMA_VERSION) {
     throw new OperatorError("Missing or incompatible installation metadata. Check D1 migrations.");
   }

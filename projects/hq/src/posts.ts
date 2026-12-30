@@ -8,7 +8,7 @@ import { ENTRY_COLS, type EntryRow, toEntry } from "./page.ts";
 import { POST_COLS, type PostRow, toPost } from "./post-reads.ts";
 import { reference as isReference } from "./projections.ts";
 import type { Entry, Member, Post, Space } from "./records.ts";
-import { access, memberTx, spaceTx, writable } from "./scope.ts";
+import { access, memberTx, spaceTx, touchSpaceContent, writable } from "./scope.ts";
 import { checksum, opaque } from "./secrets.ts";
 import { computeEntryMeta } from "./view-index.ts";
 
@@ -50,6 +50,12 @@ async function checkTargets(
     links.map((item) => item.data.target),
   );
   requireThat(links.every((link) => available[link.data.target]?.kind === link.data.kind));
+  for (const link of links) {
+    tx.guard(
+      "SELECT 1 FROM drive_items WHERE id = ? AND removed_root_id IS NULL",
+      link.data.target,
+    );
+  }
   const previousTargets = new Set(
     elements(previous).flatMap((item) => (item.kind === "citation" ? [item.entry] : [])),
   );
@@ -71,6 +77,9 @@ async function checkTargets(
     targets.length === unique.length &&
       targets.every((row) => !row.trashed && row.post_id === post && row.seq < seq),
   );
+  for (const target of targets) {
+    tx.guard("SELECT 1 FROM entries WHERE id = ? AND post_id = ? AND trashed = 0", target.id, post);
+  }
 }
 
 async function prepareEntry(tx: Change, entry: Entry, plain: string) {
@@ -130,6 +139,7 @@ export async function publish(env: Env, token: string, input: Submission) {
       ? await tx.sql(`SELECT ${POST_COLS} FROM posts WHERE id = ?`, post).first<PostRow>()
       : null;
     const current = currentRow ? toPost(currentRow) : undefined;
+    if (current) tx.advance(current.updatedAt);
     if (input.post) requireThat(current?.space === space.id && !current.trashed && !input.title);
     requireThat(!current?.locked, "帖子已锁定，暂时不能回复。", 409);
     const seq = (current?.last ?? 0) + 1;
@@ -202,6 +212,7 @@ export async function publish(env: Env, token: string, input: Submission) {
       ),
     );
     await signal(tx, space, stored);
+    touchSpaceContent(tx, space.id);
     const result = { post, entry, seq };
     tx.writes.push(
       tx.sql(
@@ -238,7 +249,9 @@ function entryTx<T>(
       .first<PostRow>();
     const parent = postRow ? toPost(postRow) : undefined;
     requireThat(parent && !parent.trashed);
+    tx.advance(parent.updatedAt);
     requireThat(!parent.locked, lockMsg, 409);
+    tx.guard("SELECT 1 FROM entries WHERE id = ? AND trashed = 0", entry.id);
     tx.guard("SELECT 1 FROM posts WHERE id = ? AND trashed = 0 AND locked = 0", parent.id);
     return plan(tx, me, entry, space, parent);
   });
@@ -316,6 +329,7 @@ export async function revise(
         ),
       );
       await signal(tx, space, stored, entry);
+      touchSpaceContent(tx, space.id);
     },
   );
 }
@@ -344,6 +358,7 @@ export async function react(
         parent.id,
       ),
     );
+    touchSpaceContent(tx, parent.space);
     if (!active) {
       tx.writes.push(
         tx.sql(
@@ -380,6 +395,7 @@ function stewardPost(
       .first<PostRow>();
     const post = postRow ? toPost(postRow) : undefined;
     requireThat(post && !post.trashed);
+    tx.advance(post.updatedAt);
     writable(await access(tx, me, post.space, true));
     tx.guard("SELECT 1 FROM posts WHERE id = ? AND trashed = 0", post.id);
     await plan(tx, me, post);
@@ -402,6 +418,7 @@ export async function lock(
         id,
       ),
     );
+    touchSpaceContent(tx, post.space);
     tx.audit(me.id, kind, id, post.space);
     const first = await tx
       .sql("SELECT author_id FROM entries WHERE post_id = ? AND seq = 1", id)
@@ -452,6 +469,7 @@ export async function pin(
         id,
       ),
     );
+    touchSpaceContent(tx, post.space);
     tx.audit(me.id, pinned ? "pin" : "unpin", id, post.space);
   });
 }

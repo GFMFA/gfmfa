@@ -133,7 +133,10 @@ async function permit(env: Env, cookie: string, id: string): Promise<Handle> {
   } | null;
   try {
     row = await env.DB.prepare(PERMIT_SQL).bind(cookie, Date.now(), id).first();
-  } catch {
+  } catch (error) {
+    if (!isSchemaError(error)) {
+      console.error(JSON.stringify({ event: "media-permit-read-failed" }));
+    }
     throw new Refusal("服务暂停，请稍后再试。", 503);
   }
   checkGate(row ?? undefined, false);
@@ -195,9 +198,10 @@ async function download(env: Env, request: Request, headers: Headers, id: string
   const cookie = request.headers.get("cookie")?.match(/(?:^|;\s*)__Host-media=([^;]+)/)?.[1] ?? "";
   const asset = await permit(env, cookie, id);
   if (new URL(request.url).searchParams.has("thumb")) {
+    requireThat(asset.mime.startsWith("image/"));
     const preview = await smallPreview(env, request, headers, cookie, id, asset.physical);
     if (preview) return preview;
-    requireThat(asset.bytes <= 2 * 1024 * 1024 && asset.mime.startsWith("image/"));
+    requireThat(asset.bytes <= 2 * 1024 * 1024);
   }
   const range = request.headers.get("range");
   requireThat(!range || /^bytes=(?:\d+-\d*|-\d+)$/.test(range), "请求的范围有误。", 416);

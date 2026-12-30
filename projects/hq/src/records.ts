@@ -3,6 +3,8 @@ import type { Block, Lead } from "./content.ts";
 export interface Member {
   profileVersion: number;
   authVersion?: number;
+  updatedAt?: number;
+  readUpdatedAt?: number;
   id: string;
   email: string;
   realName: string;
@@ -19,6 +21,9 @@ export interface Member {
 export interface Space {
   version: number;
   stateVersion?: number;
+  contentVersion?: number;
+  driveVersion?: number;
+  updatedAt?: number;
   id: string;
   name: string;
   commons: boolean;

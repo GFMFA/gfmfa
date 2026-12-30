@@ -3,19 +3,18 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { Env } from "../cloudflare.config.ts";
-import { acknowledge, UNREAD_COUNT_SQL, unreadCountSql } from "../src/activity.ts";
+import { acknowledge, activity, unread } from "../src/activity.ts";
 import { home } from "../src/admission.ts";
-import { CHILDREN_SQL, folder } from "../src/drive.ts";
+import { drive, folder } from "../src/drive.ts";
 import worker from "../src/index.ts";
-import { PERMIT_SQL } from "../src/media.ts";
 import { deactivate } from "../src/members.ts";
 import { nameKeys } from "../src/pinyin.ts";
-import { publish, revise } from "../src/posts.ts";
+import { myPosts, posts, publish, readPost, revise } from "../src/posts.ts";
 import { scopeDigest } from "../src/recognition.ts";
 import { createSpace, membership } from "../src/spaces.ts";
-import { erase } from "../src/trash.ts";
-import { replySummarySql } from "../src/view-index.ts";
+import { bin, erase, expireTrash, trash } from "../src/trash.ts";
 import { opening, para, prose, referenceBlock, web } from "./post-data.ts";
+import { exchange, google, png, stored } from "./provider.ts";
 import { colleague, org, pair } from "./site.ts";
 
 function postApi(
@@ -40,7 +39,6 @@ function postApi(
   );
 }
 
-// #160 Acceptance Criteria #9 & #11: pdfjs-dist and pinyin-pro absent; no pdf.html in build output.
 test("dependencies and build output exclude pdfjs-dist, pdf.html, and runtime pinyin-pro", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
     dependencies?: Record<string, string>;
@@ -64,81 +62,114 @@ test("dependencies and build output exclude pdfjs-dist, pdf.html, and runtime pi
   assert.equal(existsSync(join(rootDir, "assets/pdf.html")), false, "pdf.html must not be built");
 });
 
-// #160 Acceptance Criterion #10: EXPLAIN QUERY PLAN confirms zero full-table scans on hot queries.
-test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLAN", async () => {
+test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLAN", async (t) => {
   const { env, admin: token } = await org();
+  google(t);
   const { post } = await publish(env, token, { ...opening("首帖内容"), title: "查询计划" });
   await publish(env, token, { ...opening("第一条回复"), post });
+  const doomed = await publish(env, token, { ...opening("回收站内容"), title: "回收站" });
+  await trash(env, token, { id: doomed.post, kind: "post" });
   await folder(env, token, { space: "commons", name: "资料夹" });
-  const now = Date.now();
-  const summary = replySummarySql(post);
+  const file = await stored(env, token, "样图.png", png);
+  const { origin, cookie } = await exchange(env, token);
 
-  const indexedTables =
-    /\bSCAN\s+(?:posts|entries|entry_anchors|entry_editions|reactions|read_states|alerts|notices|handles|drive_items|trash_posts|trash_items|sessions|media_sessions|upload_transfers|members)\b/i;
+  const rawOf = new WeakMap<object, D1PreparedStatement>();
+  const metaOf = new WeakMap<object, { sql: string; args: unknown[] }>();
+  const captured = new Map<string, { sql: string; args: unknown[] }>();
+  const record = (sql: string, args: unknown[]) => {
+    if (/^\s*(?:SELECT|WITH)\b/i.test(sql)) captured.set(sql, { sql, args });
+  };
+  const wrapStmt = (
+    real: D1PreparedStatement,
+    sql: string,
+    args: unknown[],
+  ): D1PreparedStatement => {
+    const proxy = new Proxy(real, {
+      get(s, prop) {
+        if (prop === "bind") {
+          return (...next: unknown[]) => wrapStmt(s.bind(...next), sql, next);
+        }
+        if (prop === "all" || prop === "first" || prop === "run") {
+          return (...callArgs: unknown[]) => {
+            record(sql, args);
+            return (s[prop] as (...a: unknown[]) => unknown)(...callArgs);
+          };
+        }
+        const value = Reflect.get(s, prop);
+        return typeof value === "function" ? value.bind(s) : value;
+      },
+    });
+    rawOf.set(proxy, real);
+    metaOf.set(proxy, { sql, args });
+    return proxy;
+  };
+  const spyEnv: Env = {
+    ...env,
+    DB: new Proxy(env.DB, {
+      get(target, prop) {
+        if (prop === "prepare") {
+          return (sql: string) => wrapStmt(target.prepare(sql), sql, []);
+        }
+        if (prop === "batch") {
+          return (stmts: D1PreparedStatement[]) => {
+            for (const s of stmts) {
+              const info = metaOf.get(s);
+              if (info) record(info.sql, info.args);
+            }
+            return target.batch(stmts.map((s) => rawOf.get(s) ?? s));
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }),
+  };
 
-  const queries: [string, string, unknown[]][] = [
-    [
-      "Space Post listing",
-      `SELECT p.id, e.id FROM posts p
-       LEFT JOIN entries e ON e.post_id = p.id AND e.seq = 1 AND e.trashed = 0
-       LEFT JOIN members m ON m.id = e.author_id
-       WHERE p.space_id = ? AND p.trashed = 0`,
-      ["commons"],
-    ],
-    [
-      "Space Post reply aggregation",
-      `SELECT post_id, count(*) AS n, max(published_at) AS activity FROM entries
-       WHERE space_id = ? AND trashed = 0 AND seq > 1 GROUP BY post_id`,
-      ["commons"],
-    ],
-    [
-      "Post discussion index",
-      `SELECT id, seq FROM entries WHERE post_id = ?
-       UNION ALL SELECT id, seq FROM entry_anchors WHERE post_id = ? ORDER BY seq`,
-      [post, post],
-    ],
-    [
-      "Post discussion entries",
-      "SELECT id FROM entries WHERE post_id = ? AND trashed = 0 ORDER BY seq LIMIT 31",
-      [post],
-    ],
-    ["Post reactions", "SELECT entry_id FROM reactions WHERE post_id = ?", [post]],
-    ["Post handles", "SELECT id FROM handles WHERE post_id = ? AND kind = 'attachment'", [post]],
-    ["Post Gallery & Table", summary.sql, [...summary.args]],
-    ["Drive folder listing", CHILDREN_SQL, ["commons", ""]],
-    ["Media authorization", PERMIT_SQL, ["fake-media-cookie", now, "fake-handle"]],
-    ["Unread alerts", UNREAD_COUNT_SQL, [token, now]],
-    [
-      "Expired Trash posts sweep",
-      "SELECT id FROM trash_posts WHERE expires_at <= ? ORDER BY expires_at LIMIT 20",
-      [now],
-    ],
-    [
-      "Expired Trash items sweep",
-      "SELECT id FROM trash_items WHERE expires_at <= ? ORDER BY expires_at LIMIT 20",
-      [now],
-    ],
-    [
-      "My Posts",
-      `SELECT p.id FROM sessions s
-       JOIN members m ON m.id = s.member_id
-       JOIN entries e ON e.author_id = m.id AND e.seq = 1 AND e.trashed = 0
-       JOIN posts p ON p.id = e.post_id AND p.trashed = 0
-       WHERE s.id = ? AND s.expires_at > ? AND m.active = 1`,
-      [token, now],
-    ],
-  ];
+  await home(spyEnv, token);
+  await posts(spyEnv, token, { space: "commons" });
+  await readPost(spyEnv, token, { id: post });
+  await readPost(spyEnv, token, { id: post, view: "gallery" });
+  await readPost(spyEnv, token, { id: post, view: "table", filter: "回复" });
+  await drive(spyEnv, token, { space: "commons" });
+  await activity(spyEnv, token);
+  await unread(spyEnv, token);
+  await myPosts(spyEnv, token);
+  await bin(spyEnv, token, { space: "commons" });
+  await expireTrash(spyEnv, Date.now() + 31 * 86400000);
+  const mediaRes = await worker.fetch(
+    new Request(`${origin}/m/${file.handle}`, { headers: { cookie } }),
+    spyEnv,
+  );
+  assert.equal(mediaRes.status, 200);
 
-  assert.ok((await unreadCountSql(env.DB, token, now).first<{ n: number }>()) !== null);
-  for (const [name, sql, args] of queries) {
+  assert.ok(captured.size >= 15, `Expected at least 15 captured queries, got ${captured.size}`);
+  const allowedScans = new Set([
+    "spaces",
+    "sp",
+    "space_managers",
+    "installation",
+    "json_each",
+    "SUBQUERY",
+    "CONSTANT",
+    "MATERIALIZED",
+    "hits",
+    "vis",
+    "me",
+    "trail",
+    "tree",
+  ]);
+  for (const { sql, args } of captured.values()) {
     const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`)
       .bind(...args)
       .all<{ detail: string }>();
-    const scans = plan.results.filter((r) => indexedTables.test(r.detail));
+    const bad = plan.results.filter((r) => {
+      const m = /\bSCAN\s+(?:TABLE\s+)?(\w+)/i.exec(r.detail);
+      return m ? !allowedScans.has(m[1]) : false;
+    });
     assert.deepEqual(
-      scans,
+      bad,
       [],
-      `Unexpected table SCAN for ${name}: ${JSON.stringify(plan.results)}`,
+      `Unexpected full-table SCAN for SQL:\n${sql}\nPlan: ${JSON.stringify(plan.results)}`,
     );
   }
 });
@@ -328,6 +359,29 @@ test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and 
   ) as { home?: unknown; initial?: unknown };
   assert.equal(loggedOutStart.home, undefined);
   assert.equal(loggedOutStart.initial, undefined);
+
+  // Cross-isolate D1 version bump (direct SQL write bypassing local JS memory) forces retry and X-HQ-Scope refresh
+  {
+    const { digest } = await digestOf(orgAdmin);
+    let bumped = false;
+    const remoteWriteRes = await postApi(
+      onBatch({
+        2: async () => {
+          if (bumped) return;
+          bumped = true;
+          await env.DB.prepare(
+            "UPDATE spaces SET content_version = content_version + 1, updated_at = updated_at + 1 WHERE id = 'commons'",
+          ).run();
+        },
+      }),
+      orgAdmin,
+      "posts",
+      { space: "commons" },
+      { "x-hq-scope": digest },
+    );
+    assert.equal(remoteWriteRes.status, 200);
+    assert.equal(bumped, true);
+  }
 
   // Acknowledging the Post brings unread to 0 cleanly.
   const latestHome = await home(env, orgAdmin);

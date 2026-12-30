@@ -3,7 +3,13 @@ import type { Env } from "../cloudflare.config.ts";
 import { activity } from "./activity.ts";
 import { home, type InvitationRow, invitationState, sendDue, toInvitation } from "./admission.ts";
 import { collect } from "./collection.ts";
-import { getRevision, Refusal, readConsistent } from "./database.ts";
+import {
+  getReadToken,
+  getRevision,
+  Refusal,
+  readConsistent,
+  readTokensCompatible,
+} from "./database.ts";
 import { directory } from "./directory.ts";
 import { drive } from "./drive.ts";
 import { endpoint } from "./http.ts";
@@ -140,12 +146,21 @@ async function hydrateSession(request: Request, env: Env, start: Start, id?: str
     ]);
     const denied = !!initial && "denied" in initial;
     const initialRev = initial && !denied ? getRevision(initial.data) : 0;
+    const initialToken = initial && !denied ? getReadToken(initial.data) : "";
+    const loadedToken = getReadToken(loadedHome);
+    const compatible = !initial || denied || readTokensCompatible(initialToken, loadedToken);
     const refreshedHome =
-      denied || initialRev > loadedHome.revision
+      denied || !compatible
         ? await home(env, token, { descriptions: url.pathname === "/spaces" })
         : loadedHome;
+    const refreshedToken = getReadToken(refreshedHome);
     start.home = refreshedHome;
-    if (initial && !denied && initialRev > 0 && initialRev === refreshedHome.revision) {
+    if (
+      initial &&
+      !denied &&
+      initialRev > 0 &&
+      readTokensCompatible(initialToken, refreshedToken)
+    ) {
       start.initial = initial;
     }
   } catch (error) {
