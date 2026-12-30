@@ -1,9 +1,9 @@
 import { bindings, defineConfig, type InferEnv, triggers } from "cf/config";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
-const origin = process.env.ORIGIN ?? "https://hq.test";
-const media = process.env.MEDIA_ORIGIN ?? "https://media.hq.test";
-const maintenance = process.env.HQ_MAINTENANCE ?? "open";
+const origin = process.env.ORIGIN || "https://hq.test";
+const media = process.env.MEDIA_ORIGIN || "https://media.hq.test";
+const maintenance = process.env.HQ_MAINTENANCE || "open";
 
 const config = defineConfig({
   worker: {
@@ -34,7 +34,7 @@ const config = defineConfig({
       GOOGLE_CLIENT_SECRET: bindings.secret(),
       DRIVE_ROOT: bindings.secret(),
       MAINTENANCE: bindings.text(maintenance),
-      MAX_BYTES: bindings.text(process.env.MAX_BYTES ?? "1073741824"),
+      MAX_BYTES: bindings.text(process.env.MAX_BYTES || "1073741824"),
       MEDIA_ORIGIN: bindings.text(media),
       ORIGIN: bindings.text(origin),
       FROM: bindings.secret(),
