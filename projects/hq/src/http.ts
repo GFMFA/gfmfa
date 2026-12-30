@@ -299,18 +299,14 @@ async function resolveNavScope(
   let scope = initialScope;
   let resultRev = getRevision(result);
   if (resultRev > scope.revision) scope = await home(env, token);
-  const changed = scopeDigest(scope.me, scope.spaces) !== clientScope;
-  // Fail closed on reverse revision skew: never serve pre-revocation data once
-  // a newer home() snapshot observed a scope change.
-  if (changed && (resultRev === 0 || resultRev < scope.revision)) {
+  // Fail closed on any reverse revision skew (including grant-then-revoke or
+  // concurrent erasure where scopeDigest still matches clientScope).
+  if (resultRev === 0 || resultRev < scope.revision) {
     result = await op();
     resultRev = getRevision(result);
     if (resultRev > scope.revision) scope = await home(env, token);
-    if (
-      scopeDigest(scope.me, scope.spaces) !== clientScope &&
-      (resultRev === 0 || resultRev < scope.revision)
-    ) {
-      headers.set("X-HQ-Scope", "changed");
+    if (resultRev === 0 || resultRev < scope.revision) {
+      if (scopeDigest(scope.me, scope.spaces) !== clientScope) headers.set("X-HQ-Scope", "changed");
       throw new Refusal("权限已变更，请重试。", 409);
     }
   }

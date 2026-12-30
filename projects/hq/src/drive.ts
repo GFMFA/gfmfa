@@ -37,10 +37,10 @@ export interface Path {
   parent?: string;
 }
 
-const ANCESTORS_SQL = `WITH RECURSIVE trail(id,data) AS (
-   SELECT id,data FROM current WHERE kind='item' AND id=?
+const ANCESTORS_SQL = `WITH RECURSIVE trail(id,parent,data) AS (
+   SELECT id,parent,data FROM current WHERE kind='item' AND id=?
    UNION
-   SELECT i.id,i.data FROM trail JOIN current i ON i.kind='item' AND i.id=json_extract(trail.data,'$.parent')
+   SELECT i.id,i.parent,i.data FROM trail JOIN current i ON i.kind='item' AND i.id=trail.parent
  ) SELECT data FROM trail`;
 
 function buildPath(rows: { data: string }[], space: string, parent?: string) {

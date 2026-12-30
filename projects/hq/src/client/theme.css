@@ -182,11 +182,6 @@ label :where(input:not([type="checkbox"], [type="radio"]), textarea, select) {
 .link {
   color: var(--link);
 }
-.clip {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .sr-only {
   position: absolute;
   width: 1px;

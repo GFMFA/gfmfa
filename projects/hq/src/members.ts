@@ -20,11 +20,7 @@ export async function revokeIssued(tx: Change, by: string, issuer: string) {
 }
 
 async function keepOrgAdmin(tx: Change, id: string) {
-  const others = await tx.list(
-    "member",
-    "id!=? AND active=1 AND json_extract(data,'$.orgAdmin')",
-    id,
-  );
+  const others = await tx.list("member", "id!=? AND active=1 AND org_admin=1", id);
   requireThat(others.length, "请先将另一位成员设为组织管理员。", 409);
 }
 

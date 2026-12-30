@@ -3,7 +3,7 @@ import type { Env } from "../cloudflare.config.ts";
 import { activity } from "./activity.ts";
 import { home, invitationState, sendDue } from "./admission.ts";
 import { collect } from "./collection.ts";
-import { getRevision, Refusal, transact } from "./database.ts";
+import { getRevision, parseRow, Refusal, readConsistent } from "./database.ts";
 import { directory } from "./directory.ts";
 import { drive } from "./drive.ts";
 import { endpoint } from "./http.ts";
@@ -15,6 +15,7 @@ import { runOperation } from "./operations/commands.ts";
 import { closed } from "./operations/control.ts";
 import { myPosts, posts, readPost } from "./posts.ts";
 import { mark } from "./recognition.ts";
+import type { Invitation } from "./records.ts";
 import { expireTrash } from "./trash.ts";
 
 function cookie(request: Request) {
@@ -113,9 +114,10 @@ async function loadInvitation(
   method: string,
 ): Promise<{ invitation?: Start["invitation"]; early?: Response }> {
   try {
-    const invitation: NonNullable<Start["invitation"]> = await transact(env, async (tx) => {
-      const item = await tx.get("invitation", id);
-      return { id, state: item ? invitationState(item, tx.now) : ("unavailable" as const) };
+    const invitation: NonNullable<Start["invitation"]> = await readConsistent(env, async (r) => {
+      const [res] = await r.batch([r.getStmt("invitation", id)]);
+      const item = parseRow<Invitation>(res);
+      return { id, state: item ? invitationState(item, r.now) : ("unavailable" as const) };
     });
     return { invitation };
   } catch (error) {

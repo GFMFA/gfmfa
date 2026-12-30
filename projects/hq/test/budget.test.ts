@@ -12,9 +12,10 @@ import { nameKeys } from "../src/pinyin.ts";
 import { publish, revise } from "../src/posts.ts";
 import { scopeDigest } from "../src/recognition.ts";
 import { createSpace, membership } from "../src/spaces.ts";
+import { erase } from "../src/trash.ts";
 import { replyCardsSql } from "../src/view-index.ts";
-import { block, opening, referenceBlock } from "./post-data.ts";
-import { bootstrap, colleague, org, site } from "./site.ts";
+import { opening, para, prose, referenceBlock, web } from "./post-data.ts";
+import { colleague, org, pair } from "./site.ts";
 
 function countD1(env: Env) {
   let rtts = 0;
@@ -187,6 +188,16 @@ test("hot read queries avoid full-table SCAN records in EXPLAIN QUERY PLAN", asy
         WHERE s.kind='session' AND s.id=? AND s.expires>? AND m.active=1`,
       [token, now],
     ],
+    [
+      "bin entries",
+      "SELECT e.id, e.post, e.seq_num AS seq FROM current e WHERE e.kind='entry' AND e.id IN (SELECT value FROM json_each(?))",
+      [JSON.stringify([post])],
+    ],
+    [
+      "bin openings",
+      "SELECT e.id, e.post, e.seq_num AS seq FROM current e WHERE e.kind='entry' AND e.post IN (SELECT value FROM json_each(?)) AND e.seq_num=1 AND e.trashed=0",
+      [JSON.stringify([post])],
+    ],
     ["replyCards", cards.sql, [...cards.args]],
     ["unread", UNREAD_COUNT_SQL, [token, now]],
   ];
@@ -196,7 +207,11 @@ test("hot read queries avoid full-table SCAN records in EXPLAIN QUERY PLAN", asy
     const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`)
       .bind(...args)
       .all<{ detail: string }>();
-    const scans = plan.results.filter((r) => /\bSCAN\b.*\brecords\b/i.test(r.detail));
+    const scans = plan.results.filter(
+      (r) =>
+        /\bSCAN\b.*\brecords\b/i.test(r.detail) ||
+        (name.startsWith("bin ") && /\((?:kind=\?)\)/i.test(r.detail)),
+    );
     assert.deepEqual(
       scans,
       [],
@@ -207,9 +222,8 @@ test("hot read queries avoid full-table SCAN records in EXPLAIN QUERY PLAN", asy
 
 // Performance budget: D1 serial RTT ceilings, edge asset bypass, SSR hydration, and X-HQ-Scope.
 test("hot routes stay within D1 RTT budgets and hydrate cold loads without extra POSTs", async () => {
-  const kit = await site();
-  const orgAdmin = await bootstrap(kit.env, kit.messages);
-  const member = await colleague(kit, orgAdmin);
+  const kit = await pair();
+  const { admin: orgAdmin, member } = kit;
   const memberId = (await home(kit.env, member)).me.id;
   const dirItem = await folder(kit.env, orgAdmin, { space: "commons", name: "文档" });
   const { post, entry: firstEntry } = await publish(kit.env, orgAdmin, {
@@ -217,27 +231,16 @@ test("hot routes stay within D1 RTT budgets and hydrate cold loads without extra
     title: "首屏预算",
   });
   const r1 = await publish(kit.env, member, {
-    operation: crypto.randomUUID(),
-    space: "commons",
+    ...opening(""),
     blocks: [
-      block("prose", [
-        {
-          kind: "paragraph",
-          content: [
-            { kind: "text", text: "协作回复 " },
-            { kind: "mention", member: memberId },
-            { kind: "text", text: " 参考 " },
-            { kind: "citation", entry: firstEntry },
-            { kind: "text", text: " " },
-            {
-              kind: "web",
-              id: crypto.randomUUID(),
-              url: "https://example.org/spec",
-              label: "spec",
-            },
-          ],
-        },
-      ]),
+      para(
+        { kind: "text", text: "协作回复 " },
+        { kind: "mention", member: memberId },
+        { kind: "text", text: " 参考 " },
+        { kind: "citation", entry: firstEntry },
+        { kind: "text", text: " " },
+        web("https://example.org/spec", "spec"),
+      ),
       referenceBlock(dirItem.id, "folder"),
     ],
     post,
@@ -320,7 +323,16 @@ test("hot routes stay within D1 RTT budgets and hydrate cold loads without extra
     assert.ok(metered.rtts <= max, `${name} expected <=${max} RTTs, got ${metered.rtts}`);
   }
 
-  // 3. Cold GET / embeds SSR home + initial posts JSON directly in the document.
+  // 3. Cold GET / embeds SSR home + initial posts JSON directly in the document,
+  // and unauthenticated GET /join/:id reads in 1 D1 RTT.
+  metered.reset();
+  const joinRes = await worker.fetch(
+    new Request(`${baseEnv.ORIGIN}/join/${crypto.randomUUID()}`),
+    metered.env,
+  );
+  assert.equal(joinRes.status, 200);
+  assert.ok(metered.rtts <= 1, `GET /join/:id expected <=1 RTT, got ${metered.rtts}`);
+
   const doc = await worker.fetch(
     new Request(`${baseEnv.ORIGIN}/`, { headers: { cookie: `__Host-hq=${orgAdmin}` } }),
     baseEnv,
@@ -367,68 +379,74 @@ test("hot routes stay within D1 RTT budgets and hydrate cold loads without extra
 
 // Deterministic concurrency & fail-closed revocation race tests for SSR and X-HQ-Scope.
 test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and revision skew", async () => {
-  const kit = await site();
-  const orgAdmin = await bootstrap(kit.env, kit.messages);
-  const member = await colleague(kit, orgAdmin);
-  const memberId = (await home(kit.env, member)).me.id;
-  const { post } = await publish(kit.env, orgAdmin, { ...opening("竞态测试"), title: "竞态主帖" });
-
-  const injectOnBatch = (env: Env, targetBatch: number, hook: () => Promise<void>): Env => {
+  const kit = await pair();
+  const { env, admin: orgAdmin, member } = kit;
+  const memberId = (await home(env, member)).me.id;
+  const { post } = await publish(env, orgAdmin, { ...opening("竞态测试"), title: "竞态主帖" });
+  const digestOf = async (token: string) => {
+    const h = await home(env, token);
+    return { home: h, digest: scopeDigest(h.me, h.spaces) };
+  };
+  const onBatch = (hooks: Record<number, () => Promise<unknown>>): Env => {
     let calls = 0;
-    const db = new Proxy(env.DB, {
-      get(target, prop, receiver) {
-        if (prop === "batch") {
-          return async (stmts: D1PreparedStatement[]) => {
-            if (++calls === targetBatch) await hook();
-            return target.batch(stmts);
-          };
-        }
-        return Reflect.get(target, prop, receiver);
-      },
-    });
-    return { ...env, DB: db };
+    return {
+      ...env,
+      DB: new Proxy(env.DB, {
+        get(target, prop, receiver) {
+          if (prop === "batch") {
+            return async (stmts: D1PreparedStatement[]) => {
+              await hooks[++calls]?.();
+              return target.batch(stmts);
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      }),
+    };
   };
 
   // 1. Concurrent Space revocation during SSR (both orders) must leak neither Space name nor Post body.
-  const secret = await createSpace(kit.env, orgAdmin, { name: "撤权测试空间", private: true });
-  await membership(kit.env, orgAdmin, { id: secret.id, member: memberId, add: true });
-  const secretPost = await publish(kit.env, orgAdmin, {
+  const secret = await createSpace(env, orgAdmin, { name: "撤权测试空间", private: true });
+  await membership(env, orgAdmin, { id: secret.id, member: memberId, add: true });
+  const secretPost = await publish(env, orgAdmin, {
     ...opening("绝密正文内容", secret.id),
     title: "绝密标题",
   });
-  await folder(kit.env, orgAdmin, { space: secret.id, name: "绝密文件夹" });
-  for (const targetBatch of [1, 2]) {
-    await membership(kit.env, orgAdmin, { id: secret.id, member: memberId, add: true });
-    const ssrRevokeEnv = injectOnBatch(kit.env, targetBatch, () =>
-      membership(kit.env, orgAdmin, { id: secret.id, member: memberId, add: false }),
-    );
-    const revokedDoc = await worker.fetch(
-      new Request(`${kit.env.ORIGIN}/s/${secret.id}`, {
-        headers: { cookie: `__Host-hq=${member}` },
-      }),
-      ssrRevokeEnv,
-    );
-    assert.equal(revokedDoc.status, 200);
-    const html = await revokedDoc.text();
-    assert.doesNotMatch(html, /撤权测试空间|绝密标题|绝密正文内容/);
-  }
-
-  // 1a. Concurrent Space revocation during SPA API reads (both orders) must fail closed with 404 and zero leakage.
-  for (const [apiName, payload] of [
+  await folder(env, orgAdmin, { space: secret.id, name: "绝密文件夹" });
+  const secretTargets = [
     ["posts", { space: secret.id }],
     ["readPost", { id: secretPost.post }],
     ["drive", { space: secret.id }],
-  ] as const) {
+  ] as const;
+  const revokeSecret = () =>
+    membership(env, orgAdmin, { id: secret.id, member: memberId, add: false });
+  const grantSecret = () =>
+    membership(env, orgAdmin, { id: secret.id, member: memberId, add: true });
+
+  for (const targetBatch of [1, 2]) {
+    await grantSecret();
+    const revokedDoc = await worker.fetch(
+      new Request(`${env.ORIGIN}/s/${secret.id}`, { headers: { cookie: `__Host-hq=${member}` } }),
+      onBatch({ [targetBatch]: revokeSecret }),
+    );
+    assert.equal(revokedDoc.status, 200);
+    assert.doesNotMatch(await revokedDoc.text(), /撤权测试空间|绝密标题|绝密正文内容/);
+  }
+
+  // 1a. Concurrent Space revocation during SPA API reads (both orders) must fail closed with 404 and zero leakage.
+  for (const [apiName, payload] of secretTargets) {
     for (const targetBatch of [1, 2]) {
-      await membership(kit.env, orgAdmin, { id: secret.id, member: memberId, add: true });
-      const withSecret = await home(kit.env, member);
-      const preDigest = scopeDigest(withSecret.me, withSecret.spaces);
-      const apiRevokeEnv = injectOnBatch(kit.env, targetBatch, () =>
-        membership(kit.env, orgAdmin, { id: secret.id, member: memberId, add: false }),
+      await grantSecret();
+      const { digest } = await digestOf(member);
+      const res = await postApi(
+        onBatch({ [targetBatch]: revokeSecret }),
+        member,
+        apiName,
+        payload,
+        {
+          "x-hq-scope": digest,
+        },
       );
-      const res = await postApi(apiRevokeEnv, member, apiName, payload, {
-        "x-hq-scope": preDigest,
-      });
       assert.equal(res.status, 404, `${apiName} batch ${targetBatch} must fail closed`);
       assert.equal(res.headers.get("X-HQ-Scope"), "changed");
       assert.doesNotMatch(await res.text(), /撤权测试空间|绝密标题|绝密正文内容|绝密文件夹/);
@@ -437,93 +455,77 @@ test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and 
 
   // 1a2. Multi-step reverse revision skew on confirmed scope change must emit X-HQ-Scope: changed on 409.
   {
-    const withCommons = await home(kit.env, member);
-    const preDigest = scopeDigest(withCommons.me, withCommons.spaces);
-    let batchNum = 0;
-    const skew409Env: Env = {
-      ...kit.env,
-      DB: new Proxy(kit.env.DB, {
-        get(target, prop, receiver) {
-          if (prop === "batch") {
-            return async (stmts: D1PreparedStatement[]) => {
-              batchNum++;
-              if (batchNum === 2) {
-                await membership(kit.env, orgAdmin, {
-                  id: secret.id,
-                  member: memberId,
-                  add: true,
-                });
-              } else if (batchNum === 3) {
-                await publish(kit.env, orgAdmin, { ...opening("二次偏斜-1") });
-              } else if (batchNum === 4) {
-                await publish(kit.env, orgAdmin, { ...opening("二次偏斜-2") });
-              }
-              return target.batch(stmts);
-            };
-          }
-          return Reflect.get(target, prop, receiver);
-        },
-      }),
-    };
+    const { digest } = await digestOf(member);
+    const skew409Env = onBatch({
+      2: grantSecret,
+      3: () => publish(env, orgAdmin, opening("二次偏斜-1")),
+      4: () => publish(env, orgAdmin, opening("二次偏斜-2")),
+    });
     const res = await postApi(
       skew409Env,
       member,
       "posts",
       { space: "commons" },
-      {
-        "x-hq-scope": preDigest,
-      },
+      { "x-hq-scope": digest },
     );
     assert.equal(res.status, 409);
     assert.equal(res.headers.get("X-HQ-Scope"), "changed");
   }
 
+  // 1a3. Same-digest reverse revision skew (grant-then-revoke and concurrent Post erasure)
+  // must re-run op() and never serve pre-revocation or erased data under a newer X-HQ-Rev.
+  {
+    await revokeSecret();
+    const { digest: baseDigest } = await digestOf(member);
+    for (const [apiName, payload] of secretTargets) {
+      await grantSecret();
+      const res = await postApi(onBatch({ 2: revokeSecret }), member, apiName, payload, {
+        "x-hq-scope": baseDigest,
+      });
+      assert.equal(res.status, 404, `grant-then-revoke ${apiName} must fail closed`);
+      assert.equal(res.headers.get("X-HQ-Scope"), "changed");
+      assert.doesNotMatch(await res.text(), /撤权测试空间|绝密标题|绝密正文内容|绝密文件夹/);
+    }
+    const doomed = await publish(env, orgAdmin, {
+      ...opening("将被擦除正文"),
+      title: "即将擦除标题",
+    });
+    const { digest: eraseDigest } = await digestOf(member);
+    const eraseRes = await postApi(
+      onBatch({
+        2: () =>
+          erase(env, orgAdmin, { kind: "post", id: doomed.post, confirm: true, fromTrash: false }),
+      }),
+      member,
+      "posts",
+      { space: "commons" },
+      { "x-hq-scope": eraseDigest },
+    );
+    assert.equal(eraseRes.status, 200);
+    assert.doesNotMatch(await eraseRes.text(), /即将擦除标题|将被擦除正文/);
+  }
+
   // 1b. Entry 1 MB size cap must measure the stored record with meta.urls and drop stale meta on edit.
-  const bigUrls = Array.from({ length: 120 }, (_, i) => ({
-    kind: "web" as const,
-    id: crypto.randomUUID(),
-    url: `https://example.org/${"u".repeat(3800)}/${i}`,
-    label: "u",
-  }));
-  const linkPost = await publish(kit.env, orgAdmin, {
-    operation: crypto.randomUUID(),
-    space: "commons",
-    blocks: [block("prose", [{ kind: "paragraph", content: bigUrls }])],
+  const urlBatch = (n: number, ch: string) =>
+    Array.from({ length: n }, (_, i) => web(`https://example.org/${ch.repeat(3800)}/${i}`, ch));
+  const linkPost = await publish(env, orgAdmin, {
+    ...opening(""),
+    blocks: [para(...urlBatch(120, "u"))],
   });
-  // Removing links and replacing with ~950 KB plain text must succeed (old meta.urls not counted).
-  await revise(kit.env, orgAdmin, {
+  await revise(env, orgAdmin, {
     id: linkPost.entry,
     version: 1,
-    blocks: [
-      block("prose", [
-        { kind: "paragraph", content: [{ kind: "text", text: "a".repeat(950_000) }] },
-      ]),
-    ],
+    blocks: [prose("a".repeat(950_000))],
   });
-  // Exceeding 1 MB once meta.urls is computed must be rejected with 413.
-  const nearCapUrls = Array.from({ length: 140 }, (_, i) => ({
-    kind: "web" as const,
-    id: crypto.randomUUID(),
-    url: `https://example.org/${"v".repeat(3800)}/${i}`,
-    label: "v",
-  }));
   await assert.rejects(
-    publish(kit.env, orgAdmin, {
-      operation: crypto.randomUUID(),
-      space: "commons",
-      blocks: [block("prose", [{ kind: "paragraph", content: nearCapUrls }])],
-    }),
+    publish(env, orgAdmin, { ...opening(""), blocks: [para(...urlBatch(140, "v"))] }),
     /1 MB/,
   );
 
   // 2. Concurrent write advancing revision aligns X-HQ-Rev & X-HQ-Unread.
-  const preHome = await home(kit.env, member);
-  const memberDigest = scopeDigest(preHome.me, preHome.spaces);
-  const skewEnv = injectOnBatch(kit.env, 2, async () => {
-    await publish(kit.env, orgAdmin, { ...opening("并发新回复"), post });
-  });
+  const { home: preHome, digest: memberDigest } = await digestOf(member);
   const skewed = await postApi(
-    skewEnv,
+    onBatch({ 2: () => publish(env, orgAdmin, { ...opening("并发新回复"), post }) }),
     member,
     "posts",
     { space: "commons", order: "activity" },
@@ -535,11 +537,8 @@ test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and 
   assert.ok(Number(skewed.headers.get("X-HQ-Unread")) > preHome.unread);
 
   // 3. Concurrent deactivation during API read fails closed with 401.
-  const deactivateApiEnv = injectOnBatch(kit.env, 2, () =>
-    deactivate(kit.env, orgAdmin, { id: memberId }),
-  );
   const deniedApi = await postApi(
-    deactivateApiEnv,
+    onBatch({ 2: () => deactivate(env, orgAdmin, { id: memberId }) }),
     member,
     "posts",
     { space: "commons", order: "activity" },
@@ -549,13 +548,10 @@ test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and 
 
   // 4. Concurrent deactivation during SSR serves logged-out shell.
   const member2 = await colleague(kit, orgAdmin, "zhou@example.org", "周安");
-  const member2Id = (await home(kit.env, member2)).me.id;
-  const deactivateSsrEnv = injectOnBatch(kit.env, 2, () =>
-    deactivate(kit.env, orgAdmin, { id: member2Id }),
-  );
+  const member2Id = (await home(env, member2)).me.id;
   const loggedOutDoc = await worker.fetch(
-    new Request(`${kit.env.ORIGIN}/`, { headers: { cookie: `__Host-hq=${member2}` } }),
-    deactivateSsrEnv,
+    new Request(`${env.ORIGIN}/`, { headers: { cookie: `__Host-hq=${member2}` } }),
+    onBatch({ 2: () => deactivate(env, orgAdmin, { id: member2Id }) }),
   );
   assert.equal(loggedOutDoc.status, 200);
   const loggedOutStart = JSON.parse(
@@ -567,7 +563,7 @@ test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and 
   assert.equal(loggedOutStart.initial, undefined);
 
   // 5. Post-first unread pruning: acknowledging the Post brings unread to 0 cleanly.
-  const latestHome = await home(kit.env, orgAdmin);
-  await acknowledge(kit.env, orgAdmin, { post, through: latestHome.revision });
-  assert.equal((await home(kit.env, orgAdmin)).unread, 0);
+  const latestHome = await home(env, orgAdmin);
+  await acknowledge(env, orgAdmin, { post, through: latestHome.revision });
+  assert.equal((await home(env, orgAdmin)).unread, 0);
 });

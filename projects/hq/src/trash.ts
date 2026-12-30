@@ -190,17 +190,22 @@ export async function bin(env: Env, token: string, { space }: { space: string })
     );
     if (!allowed.length && !visible.length) return [];
     const postIds = allowed.map((row) => row.post);
+    const entryIds = allowed.filter((row) => row.kind === "entry").map((row) => row.id);
     const itemIds = visible.flatMap((row) => (row.parent ? [row.id, row.parent] : [row.id]));
+    const entryCols = `SELECT e.id, e.post, e.seq_num AS seq, e.title AS title, ${staticSummary} AS summary, e.trashed AS hidden FROM current e`;
     const wave2 = await batchMap(
       r,
       {
         parents: postIds.length ? r.inStmt("post", postIds) : undefined,
-        entries: allowed.length
+        entries: entryIds.length
           ? r.sql(
-              `SELECT e.id, e.post, e.seq_num AS seq, e.title AS title, ${staticSummary} AS summary, e.trashed AS hidden
-               FROM current e WHERE e.kind='entry' AND (e.id IN (SELECT value FROM json_each(?))
-                 OR (e.seq_num=1 AND e.post IN (SELECT value FROM json_each(?)) AND e.trashed=0))`,
-              JSON.stringify(allowed.map((row) => row.id)),
+              `${entryCols} WHERE e.kind='entry' AND e.id IN (SELECT value FROM json_each(?))`,
+              JSON.stringify(entryIds),
+            )
+          : undefined,
+        openings: postIds.length
+          ? r.sql(
+              `${entryCols} WHERE e.kind='entry' AND e.post IN (SELECT value FROM json_each(?)) AND e.seq_num=1 AND e.trashed=0`,
               JSON.stringify([...new Set(postIds)]),
             )
           : undefined,
@@ -211,14 +216,22 @@ export async function bin(env: Env, token: string, { space }: { space: string })
     const parents = new Map(
       (wave2.parents ? parseRows<Post>(wave2.parents) : []).map((row) => [row.id, row]),
     );
-    const rawEntries = (wave2.entries?.results ?? []) as {
+    type BinEntry = {
       id: string;
       post: string;
       seq: number;
       title: string;
       summary: string;
       hidden: number | null;
-    }[];
+    };
+    const rawEntries = [
+      ...new Map(
+        [
+          ...((wave2.entries?.results ?? []) as BinEntry[]),
+          ...((wave2.openings?.results ?? []) as BinEntry[]),
+        ].map((row) => [row.id, row]),
+      ).values(),
+    ];
     const allowedIds = new Set(allowed.map((row) => row.id));
     const readablePosts = new Set(
       allowed

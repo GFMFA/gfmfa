@@ -38,13 +38,13 @@ export function redact(tx: Change, owners: string[]) {
     tx.sql(
       `INSERT INTO records(kind,id,since,data)
        SELECT 'redacted','upload:'||id,?,json_object('id','upload:'||id,'state','REDACTED')
-       FROM current WHERE kind='transfer' AND json_extract(data,'$.handle') IN
+       FROM current WHERE kind='transfer' AND handle_ref IN
          (SELECT id FROM current WHERE kind='redacted' AND since=?)`,
       tx.revision + 1,
       tx.revision + 1,
     ),
     tx.sql(
-      `DELETE FROM records WHERE kind='transfer' AND json_extract(data,'$.handle') IN
+      `DELETE FROM records WHERE kind='transfer' AND handle_ref IN
       (SELECT id FROM current WHERE kind='redacted' AND since=?)`,
       tx.revision + 1,
     ),
