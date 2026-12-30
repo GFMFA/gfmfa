@@ -6,14 +6,11 @@ import { history, lock, pin, posts, publish, react, readPost } from "../src/post
 import { archive, createSpace } from "../src/spaces.ts";
 import { bin, erase, restore, trash } from "../src/trash.ts";
 import { opening } from "./post-data.ts";
-import { bootstrap, colleague, login, noWrites, site } from "./site.ts";
+import { bootstrap, colleague, login, noWrites, org, pair, site } from "./site.ts";
 
 // #100, ADR 0018: recoverable collaboration protects the Post itself.
 test("retracting an opening hides its title and history without touching later replies", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const other = await bootstrap(env, messages);
-  const author = await colleague(setup, other);
+  const { env, admin: other, member: author } = await pair();
   const post = await publish(env, author, { ...opening("预算"), title: "初稿" });
   const reply = await publish(env, other, {
     ...opening("请保留"),
@@ -46,10 +43,7 @@ test("retracting an opening hides its title and history without touching later r
 
 // #100. A parent's removal never changes an independent removal's clock or actor.
 test("steward removal of a Post respects independent replies, notices and pin reset", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const author = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member: author } = await pair();
   const head = await publish(env, author, opening("初稿"));
   const a = await publish(env, author, { ...opening("自己的旧回复"), post: head.post });
   const b = await publish(env, author, { ...opening("其他回复"), post: head.post });
@@ -80,10 +74,7 @@ test("steward removal of a Post respects independent replies, notices and pin re
 
 // Sensitive erasure is available during a lock. It scrubs earlier reasons and edit payloads.
 test("a locked Post permits only steward Trash and authorized sensitive erasure", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const writer = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member: writer } = await pair();
   const root = await publish(env, orgAdmin, opening("校对"));
   const reply = await publish(env, writer, { ...opening("错误版本"), post: root.post });
   const receipt = await trash(env, orgAdmin, {
@@ -118,10 +109,8 @@ test("a locked Post permits only steward Trash and authorized sensitive erasure"
 
 // #100. Only the steward can purge a whole Post over recoverable collaborator work.
 test("permanent Post erasure handles independent removals and reopens solo authorship", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const steward = await bootstrap(env, messages);
-  const writer = await colleague(setup, steward);
+  const setup = await pair();
+  const { env, admin: steward, member: writer } = setup;
   const other = await colleague(setup, steward, "other@example.org");
   const master = await publish(env, writer, opening("记录"));
   const child = await publish(env, other, { ...opening("第二版"), post: master.post });
@@ -168,10 +157,7 @@ test("scheduled expiry retries in archived Spaces and scrubs prior free text", a
 
 // ADR 0018. An erased opening has no owner, but the discussion still belongs to its Space.
 test("a steward can still manage the discussion after erasure of its opening", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const lead = await bootstrap(env, messages);
-  const writer = await colleague(setup, lead);
+  const { env, admin: lead, member: writer } = await pair();
   const head = await publish(env, writer, opening("旧说明"));
   await publish(env, lead, { ...opening("请保留讨论"), post: head.post });
   await erase(env, writer, { kind: "entry", id: head.entry, fromTrash: false, confirm: true });
@@ -188,10 +174,7 @@ test("a steward can still manage the discussion after erasure of its opening", a
 
 // #107. An independent steward removal keeps its priority under the Post.
 test("an author cannot bypass a steward removal by purging the whole Post", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const writer = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member: writer } = await pair();
   const head = await publish(env, writer, opening("排期"));
   const child = await publish(env, writer, { ...opening("分工"), post: head.post });
   const receipt = await trash(env, orgAdmin, { kind: "entry", id: child.entry });
@@ -204,10 +187,7 @@ test("an author cannot bypass a steward removal by purging the whole Post", asyn
 
 // #100. The author's right over their own retraction survives a change in participation.
 test("an author can purge a retraction after the last collaborator erases their reply", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const peer = await bootstrap(env, messages);
-  const author = await colleague(setup, peer);
+  const { env, admin: peer, member: author } = await pair();
   const head = await publish(env, author, opening("底稿"));
   const child = await publish(env, peer, { ...opening("暂存"), post: head.post });
   const receipt = await trash(env, author, { kind: "entry", id: head.entry });
@@ -225,10 +205,7 @@ test("an author can purge a retraction after the last collaborator erases their 
 
 // #107: chronological order belongs to a Post even after its opening is retracted.
 test("chronological listings keep a retracted opening in its original position", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const reader = await bootstrap(env, messages);
-  const author = await colleague(setup, reader);
+  const { env, admin: reader, member: author } = await pair();
   const first = await publish(env, author, opening("甲"));
   const second = await publish(env, author, opening("乙"));
   const last = await publish(env, author, opening("丙"));
@@ -243,8 +220,7 @@ test("chronological listings keep a retracted opening in its original position",
 
 // #107: the contents of a Post can change between two Trash events.
 test("the previous removal cannot authorize a purge of a revised discussion", async () => {
-  const { env, messages } = await site();
-  const member = await bootstrap(env, messages);
+  const { env, admin: member } = await org();
   const { post } = await publish(env, member, opening("初稿"));
   const target = { id: post, kind: "post" as const };
   await trash(env, member, target);
@@ -263,8 +239,7 @@ test("the previous removal cannot authorize a purge of a revised discussion", as
 
 // #107: delayed restoration must refer to the same removal the Member saw.
 test("a delayed restore cannot undo a second removal", async () => {
-  const { env, messages } = await site();
-  const member = await bootstrap(env, messages);
+  const { env, admin: member } = await org();
   const space = "commons";
   const { post } = await publish(env, member, opening("等待校对"));
   const target = { id: post, kind: "post" as const };
@@ -278,10 +253,7 @@ test("a delayed restore cannot undo a second removal", async () => {
 
 // #107: show enough context for a decision, without disclosing a removed parent.
 test("Trash distinguishes identical replies only by still-readable Posts", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const author = await bootstrap(env, messages);
-  const reader = await colleague(setup, author);
+  const { env, admin: author, member: reader } = await pair();
   const first = await publish(env, author, { ...opening("六点见"), title: "早市" });
   const second = await publish(env, author, { ...opening("七点见"), title: "渡口" });
   const remove = async (post: string) => {

@@ -5,7 +5,7 @@ import worker from "../src/index.ts";
 import { invite, revoke } from "../src/invitations.ts";
 import { startOperatorRecovery } from "../src/operations/account.ts";
 import { pause } from "../src/operations/control.ts";
-import { bootstrap, codeFor, site } from "./site.ts";
+import { codeFor, org, site } from "./site.ts";
 
 // https://developers.cloudflare.com/email-service/api/send-emails/workers-api/#error-handling
 // #107 Outbox. No assumption about the provider's quota reset time.
@@ -64,8 +64,7 @@ test("transient failures back off and a replacement cancels pending mail", async
 
 // #107: check eligibility again when a deferred invitation becomes due.
 test("deferred invitations survive a restart but revoked invitations stay silent", async () => {
-  const { env, messages } = await site();
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, messages, admin: orgAdmin } = await org();
   const offline = {
     ...env,
     EMAIL: {
@@ -89,8 +88,7 @@ test("deferred invitations survive a restart but revoked invitations stay silent
 // During suspension only the operator recovery challenge can leave the outbox.
 test("a paused site retries operator recovery without releasing ordinary mail", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 3, 12, 1) });
-  const { env, messages } = await site();
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, messages, admin: orgAdmin } = await org();
   const id = (await home(env, orgAdmin)).me.id;
   const limited = {
     ...env,

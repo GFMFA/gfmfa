@@ -4,7 +4,8 @@ import type { Page } from "playwright";
 import worker from "../../src/index.ts";
 import { publish } from "../../src/posts.ts";
 import { createSpace } from "../../src/spaces.ts";
-import { opening } from "../post-data.ts";
+import { attachmentBlock, opening } from "../post-data.ts";
+import { google, png, sendUpload } from "../provider.ts";
 import { colleague } from "../site.ts";
 import { capture, open, visit } from "./browser.ts";
 
@@ -345,12 +346,23 @@ test("reloading a filtered Table view discards default SSR hydration", async (t)
   await page.getByText("包含暗号苹果").waitFor();
   assert.equal(await page.getByText("另一条香蕉").count(), 0);
 
-  // Reload with the persisted Table filter; verify first unhydrated readPost sends X-HQ-Scope.
+  // Reload with the persisted Table filter; verify startup hands off to the Post placeholder
+  // without a blank interval and the first unhydrated readPost sends X-HQ-Scope.
   const scopes: string[] = [];
   page.on("request", (req) => {
     if (req.url().endsWith("/api/readPost")) scopes.push(req.headers()["x-hq-scope"] ?? "");
   });
-  await page.reload();
+  const releaseScripts = await hold(page, "scripts");
+  const releaseRead = await hold(page, "readPost");
+  try {
+    await page.reload({ waitUntil: "commit" });
+    await page.getByRole("status", { name: "正在打开页面" }).waitFor({ timeout: 1800 });
+    releaseScripts();
+    await page.getByRole("status", { name: "正在加载帖子" }).waitFor({ timeout: 2500 });
+  } finally {
+    releaseScripts();
+    releaseRead();
+  }
   await page.getByText("1 条回复", { exact: true }).waitFor();
   await page.getByText("包含暗号苹果").waitFor();
   assert.equal(await page.getByText("另一条香蕉").count(), 0);
@@ -424,4 +436,45 @@ test("a delayed response with an older X-HQ-Rev cannot regress the unread badge"
   await finished;
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(undefined))));
   assert.equal(await attention.getAttribute("aria-label"), "动态");
+});
+
+// Aborting the lazy Viewer chunk must show a recoverable error dialog and succeed on retry,
+// while pressing Escape during a slow load cancels without reopening once the chunk arrives.
+test("a failed Viewer chunk load recovers via retry and slow loads cancel on Escape", async (t) => {
+  const { page, env, me } = await open(t);
+  google(t);
+  const { handle } = await sendUpload(env, me, "样张.png", png, { kind: "attachment" });
+  const { post } = await publish(env, me, { ...opening(""), blocks: [attachmentBlock(handle)] });
+  let mode: "abort" | "hold" | "allow" = "abort";
+  const holdChunk = Promise.withResolvers<void>();
+  const chunkRequested = Promise.withResolvers<void>();
+  await page.route("**/assets/Viewer-*.js", async (route) => {
+    if (mode === "abort") return route.abort("failed");
+    if (mode === "hold") {
+      chunkRequested.resolve();
+      await holdChunk.promise;
+    }
+    return route.continue();
+  });
+  await page.goto(`${env.ORIGIN}/?post=${post}`);
+  const openBtn = page.getByRole("button", { name: "预览样张.png" });
+  await openBtn.click();
+  const dialog = page.getByRole("dialog", { name: "预览" });
+  await dialog
+    .getByRole("alert")
+    .filter({ hasText: /无法打开预览/ })
+    .waitFor();
+  // Switch to slow-load mode on retry, then press Escape to cancel before chunk resolves.
+  mode = "hold";
+  await dialog.getByRole("button", { name: "重试" }).click();
+  await chunkRequested.promise;
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  mode = "allow";
+  holdChunk.resolve();
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 100)));
+  assert.equal(await dialog.count(), 0);
+  // Opening again uses the loaded Viewer module cleanly.
+  await openBtn.click();
+  await page.getByRole("dialog").getByRole("img", { name: "样张.png" }).waitFor();
 });

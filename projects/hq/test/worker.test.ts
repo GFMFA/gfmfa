@@ -3,13 +3,12 @@ import { test } from "node:test";
 import worker from "../src/index.ts";
 import { invite } from "../src/invitations.ts";
 import { app, google, upload } from "./provider.ts";
-import { bootstrap, codeFor, colleague, site } from "./site.ts";
+import { bootstrap, codeFor, colleague, org, site } from "./site.ts";
 
 // #107 and #92: link previews are anonymous, neutral and repeatable.
 // https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Methods/HEAD
 test("invitation previews hide identity and do not spend a use", async () => {
-  const { env, messages } = await site();
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, admin: orgAdmin } = await org();
   const { link } = await invite(env, orgAdmin, { email: "guest@example.org", note: "本周来访" });
   for (const method of ["HEAD", "GET", "GET"]) {
     const response = await worker.fetch(new Request(link, { method }), env);
@@ -71,8 +70,7 @@ test("a deployment fence blocks both origins independently of D1 state", async (
 // #92. Give the normal application its home-screen label and small mark.
 // Invitation metadata stays anonymous even when the deployment has an identity.
 test("home-screen metadata uses the configured identity only on normal pages", async () => {
-  const { env, messages } = await site();
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, admin: orgAdmin } = await org();
   const link = await invite(env, orgAdmin);
   const regular = await (
     await worker.fetch(new Request(`${env.ORIGIN}/`), { ...env, ORG_SHORT_NAME: '图册 & "印刷"' })

@@ -15,7 +15,7 @@ import { type Asset, claimAttachments } from "./handles.ts";
 import { checksum } from "./ledger.ts";
 import { parsePostBase, postBaseStmts, type Query, readPage } from "./page.ts";
 import { attachment as isAttachment, reference as isReference } from "./projections.ts";
-import type { DriveItem, Entry, Handle, Member, Post } from "./records.ts";
+import type { DriveItem, Entry, Handle, Member, Post, Space } from "./records.ts";
 import { access, memberTx, readAccess, spaceTx, writable } from "./scope.ts";
 import { opaque } from "./secrets.ts";
 import {
@@ -299,39 +299,53 @@ export async function citations(
   });
 }
 
+function entryTx<T>(
+  env: Env,
+  token: string,
+  id: string,
+  lockMsg: string,
+  plan: (tx: Change, me: Member, entry: Entry, space: Space, parent: Post) => Promise<T>,
+) {
+  return memberTx(env, token, async (tx, me) => {
+    const entry = await tx.get("entry", id);
+    requireThat(entry && !entry.trashed);
+    const space = await access(tx, me, entry.space);
+    writable(space);
+    const parent = await tx.get("post", entry.post);
+    requireThat(parent && !parent.trashed);
+    requireThat(!parent.locked, lockMsg, 409);
+    return plan(tx, me, entry, space, parent);
+  });
+}
+
 export async function revise(
   env: Env,
   token: string,
   input: { id: string; title?: string; version: number; blocks: unknown[] },
 ) {
-  return memberTx(env, token, async (tx, me) => {
-    const entry = await tx.get("entry", input.id);
-    requireThat(
-      entry &&
-        !entry.trashed &&
-        me.id === entry.author &&
-        (entry.seq === 1 || input.title === undefined),
-    );
-    const space = await access(tx, me, entry.space);
-    writable(space);
-    const parent = await tx.get("post", entry.post);
-    requireThat(parent && !parent.trashed);
-    requireThat(!parent.locked, "帖子已锁定，暂时不能编辑。", 409);
-    requireThat(input.version === entry.version, "内容已更新，请先查看最新版本。", 409);
-    const { blocks, plain, summary } = body(input.blocks, entry.blocks);
-    await checkTargets(tx, me, entry.post, entry.seq, blocks, undefined, entry.blocks);
-    tx.put("edition", { ...entry, id: opaque(), source: entry.id });
-    const next = {
-      ...entry,
-      blocks,
-      summary,
-      title: input.title?.trim() ?? entry.title,
-      edited: tx.now,
-      version: entry.version + 1,
-    };
-    await storeEntry(tx, next, plain);
-    await signal(tx, space, next, entry);
-  });
+  return entryTx(
+    env,
+    token,
+    input.id,
+    "帖子已锁定，暂时不能编辑。",
+    async (tx, me, entry, space) => {
+      requireThat(me.id === entry.author && (entry.seq === 1 || input.title === undefined));
+      requireThat(input.version === entry.version, "内容已更新，请先查看最新版本。", 409);
+      const { blocks, plain, summary } = body(input.blocks, entry.blocks);
+      await checkTargets(tx, me, entry.post, entry.seq, blocks, undefined, entry.blocks);
+      tx.put("edition", { ...entry, id: opaque(), source: entry.id });
+      const next = {
+        ...entry,
+        blocks,
+        summary,
+        title: input.title?.trim() ?? entry.title,
+        edited: tx.now,
+        version: entry.version + 1,
+      };
+      await storeEntry(tx, next, plain);
+      await signal(tx, space, next, entry);
+    },
+  );
 }
 
 export async function history(env: Env, token: string, { id }: { id: string }) {
@@ -363,14 +377,7 @@ export async function history(env: Env, token: string, { id }: { id: string }) {
       {
         post: r.getStmt("post", entry.post),
         handles: handleIds.length ? r.inStmt("handle", handleIds) : undefined,
-        links: linkIds.length
-          ? r.inStmt(
-              "item",
-              linkIds,
-              "removed IS NULL AND space IN (SELECT value FROM json_each(?))",
-              JSON.stringify(visibleSpaces),
-            )
-          : undefined,
+        links: linkIds.length ? r.itemsIn(linkIds, visibleSpaces) : undefined,
         targets: targetIds.length
           ? r.sql(
               `SELECT id, author, seq_num AS seq, ${staticSummary} AS summary
@@ -386,7 +393,7 @@ export async function history(env: Env, token: string, { id }: { id: string }) {
     );
     const parent = wave2.post ? parseRow<Post>(wave2.post) : undefined;
     requireThat(parent && !parent.trashed);
-    const files: Record<string, Asset> = Object.fromEntries(
+    const assets: Record<string, Asset> = Object.fromEntries(
       (wave2.handles ? parseRows<Handle>(wave2.handles) : [])
         .filter((h) => h.kind === "attachment" && h.owner === entry.id)
         .map(({ id: hid, name, bytes, mime }) => [hid, { id: hid, name, bytes, mime }]),
@@ -402,13 +409,16 @@ export async function history(env: Env, token: string, { id }: { id: string }) {
     const extraAuthors = targetRows
       .map((t) => t.author)
       .filter((a) => !members.some((m) => m.id === a));
+    const needsLabels = targetRows.some((t) => !t.summary);
     if (extraAuthors.length) {
-      const [extraRes] = await r.batch([r.inStmt("member", extraAuthors)]);
+      const [extraRes] = await r.batch([r.inStmt("member", extraAuthors)], {
+        verify: !needsLabels,
+      });
       members.push(...parseRows<Member>(extraRes));
     }
     await labelReferences(r, visibleSpaces, targetRows, true);
     const targets = Object.fromEntries(targetRows.map((row) => [row.id, row]));
-    return { versions, assets: files, links, targets, bylines: bylinesOf(members) };
+    return { versions, assets, links, targets, bylines: bylinesOf(members) };
   });
 }
 
@@ -417,13 +427,8 @@ export async function react(
   token: string,
   { id, symbol, active }: { id: string; symbol: string; active: boolean },
 ) {
-  return memberTx(env, token, async (tx, me) => {
-    const entry = await tx.get("entry", id);
-    requireThat(entry && !entry.trashed && ["👍", "👀", "❤", "🎉", "🤔"].includes(symbol));
-    writable(await access(tx, me, entry.space));
-    const parent = await tx.get("post", entry.post);
-    requireThat(parent && !parent.trashed);
-    requireThat(!parent.locked, "帖子已锁定，暂时不能回应。", 409);
+  return entryTx(env, token, id, "帖子已锁定，暂时不能回应。", async (tx, me, entry, _, parent) => {
+    requireThat(["👍", "👀", "❤", "🎉", "🤔"].includes(symbol));
     const key = [id, me.id, symbol].join(":");
     const current = await tx.get("reaction", key);
     if (!!current === active) return;
@@ -600,12 +605,16 @@ export async function myPosts(env: Env, token: string) {
       .map((row) => row.entry);
     const handlesById = new Map<string, Handle>();
     if (attEntryIds.length) {
-      const [hRes] = await r.batch([
-        r.sql(
-          "SELECT data FROM current WHERE kind='handle' AND owner IN (SELECT value FROM json_each(?))",
-          JSON.stringify(attEntryIds),
-        ),
-      ]);
+      const needsLabels = rows.some((row) => !row.summary);
+      const [hRes] = await r.batch(
+        [
+          r.sql(
+            "SELECT data FROM current WHERE kind='handle' AND owner IN (SELECT value FROM json_each(?))",
+            JSON.stringify(attEntryIds),
+          ),
+        ],
+        { verify: !needsLabels },
+      );
       for (const h of parseRows<Handle>(hRes)) handlesById.set(h.id, h);
     }
     await labelReferences(r, visibleSpaces, rows, true);

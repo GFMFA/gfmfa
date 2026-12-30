@@ -27,10 +27,6 @@ export function readSpace(actorRes: D1Result, spaceRes: D1Result) {
   return { me, space };
 }
 
-export async function readableSpaces(tx: Change, member: Member) {
-  return (await tx.list("space")).filter((s) => canRead(s, member)).map((s) => s.id);
-}
-
 export async function actor(tx: Change, token: string): Promise<Member> {
   const row = await tx.sql(ACTOR_SQL, token, tx.now).first<{ data: string }>();
   const member: Member | undefined = row ? JSON.parse(row.data) : undefined;

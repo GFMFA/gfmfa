@@ -4,7 +4,7 @@ import { home } from "../src/admission.ts";
 import worker from "../src/index.ts";
 import { createSpace, membership } from "../src/spaces.ts";
 import { app, exchange, google, png, stored, upload } from "./provider.ts";
-import { bootstrap, colleague, site } from "./site.ts";
+import { bootstrap, org, pair, site } from "./site.ts";
 
 // #107 and https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS
 // https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie
@@ -48,10 +48,7 @@ test("single-use media exchange is host-only, short lived and origin-bound", asy
 // #107 private removal, case 2. Same URL, same cookie, fresh request for another range.
 // https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Range
 test("an old private media URL serves no more ranges after Space removal", async (t) => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const guest = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member: guest } = await pair();
   const room = await createSpace(env, orgAdmin, { name: "未发表", private: true });
   const change = { ...room, member: (await home(env, guest)).me.id };
   await membership(env, orgAdmin, { ...change, add: true });
@@ -83,8 +80,7 @@ test("an old private media URL serves no more ranges after Space removal", async
 // https://www.rfc-editor.org/rfc/rfc8118#section-3
 // #107. The protected origin must ignore names and alleged provider media types.
 test("only recognized media can render inline and the application cookie grants no bytes", async (t) => {
-  const { env, messages } = await site();
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, admin: orgAdmin } = await org();
   google(t);
   const { origin, cookie } = await exchange(env, orgAdmin);
   const photo = await stored(env, orgAdmin, "原图.bin", png);
@@ -121,8 +117,7 @@ test("only recognized media can render inline and the application cookie grants 
 // https://developers.google.com/workspace/drive/api/reference/rest/v3/files#File.FIELDS.thumbnail_link
 // Synthetic credentialed link. #107 requires an independently validated raster fallback.
 test("a private thumbnail is proxied and unrecognized bytes fall back to a small raster original", async (t) => {
-  const { env, messages } = await site();
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, admin: orgAdmin } = await org();
   const options: { thumbnail?: Uint8Array } = { thumbnail: png };
   google(t, options);
   const original = Uint8Array.from(
@@ -144,10 +139,7 @@ test("a private thumbnail is proxied and unrecognized bytes fall back to a small
 
 // #107. The previous avatar remains readable until a replacement actually succeeds.
 test("avatar replacement publishes only raster bytes and activation loss ends access", async (t) => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const person = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member: person } = await pair();
   google(t);
   const client = app(env, person);
   const peer = app(env, orgAdmin);

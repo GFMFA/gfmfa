@@ -9,7 +9,7 @@ import { retire, snapshot } from "../src/operations/backup.ts";
 import { pause, reopen } from "../src/operations/control.ts";
 import { checkpoint, restoreSnapshot } from "../src/operations/recovery.ts";
 import { checkCold, saveCold, stageCold } from "../tools/cold.ts";
-import { bootstrap, login, site } from "./site.ts";
+import { bootstrap, login, org, site } from "./site.ts";
 
 // #107. A cold copy is an actual file outside the provider.
 // https://nodejs.org/api/crypto.html#authenticated-encryption
@@ -43,8 +43,7 @@ test("an operator can stage a verified cold copy after daily rotation", async (t
   const dir = await mkdtemp(join(tmpdir(), "hq-restore-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, "backup.hqc");
-  const { env, messages } = await site();
-  const token = await bootstrap(env, messages);
+  const { env, admin: token } = await org();
   const me = (await home(env, token)).me.id;
   const before = await snapshot(env);
   assert.ok(before);

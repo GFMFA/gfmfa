@@ -3,14 +3,11 @@ import { test } from "node:test";
 import { home } from "../src/admission.ts";
 import { invitations, invite } from "../src/invitations.ts";
 import { forceSignOut, setOrgAdmin, signOut } from "../src/members.ts";
-import { bootstrap, colleague, login, noWrites, site } from "./site.ts";
+import { bootstrap, colleague, login, noWrites, pair, site } from "./site.ts";
 
 // #100, #107, ADR 0016. D1 serializes both commits, regardless of who wins.
 test("racing peer demotions leave one active Org Admin and revoke the loser's invitations", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const first = await bootstrap(env, messages);
-  const second = await colleague(setup, first);
+  const { env, admin: first, member: second } = await pair();
   const a = (await home(env, first)).me;
   const b = (await home(env, second)).me;
   await setOrgAdmin(env, first, { id: b.id, orgAdmin: true });
@@ -34,10 +31,7 @@ test("racing peer demotions leave one active Org Admin and revoke the loser's in
 
 // #100 synchronous authorization ledger. The write limit is external to HQ.
 test("an unconfirmed ledger append cannot grant Org Admin authority", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const first = await bootstrap(env, messages);
-  const second = await colleague(setup, first);
+  const { env, admin: first, member: second } = await pair();
   const { me } = await home(env, second);
   await assert.rejects(
     setOrgAdmin(noWrites(env), first, { id: me.id, orgAdmin: true }),
@@ -49,10 +43,8 @@ test("an unconfirmed ledger append cannot grant Org Admin authority", async () =
 
 // #100. A forced sign-out is D1-only and never deactivates the Member.
 test("all sign-out scopes work independently of ledger availability", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const first = await colleague(setup, orgAdmin);
+  const setup = await pair();
+  const { env, admin: orgAdmin, member: first } = setup;
   const second = await login(setup, "li@example.org");
   const id = (await home(env, first)).me.id;
   await signOut(env, first, { all: false });

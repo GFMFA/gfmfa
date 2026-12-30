@@ -286,42 +286,41 @@ async function json(request: Request) {
 const NAV_READS = new Set(["posts", "readPost", "drive", "directory", "activity", "myPosts"]);
 const ATTENTION_WRITES = new Set(["acknowledge", "follow", "trash", "erase", "archive", "leave"]);
 
-async function attachScopeHeaders(
+async function resolveNavScope(
   env: Env,
   token: string,
-  name: string,
-  clientScope: string | null,
-  result: unknown,
-  scope: Awaited<ReturnType<typeof home>> | undefined,
+  clientScope: string,
+  op: () => Promise<unknown>,
+  initialResult: unknown,
+  initialScope: Awaited<ReturnType<typeof home>>,
   headers: Headers,
 ) {
-  let latest = scope;
-  const resultRev = getRevision(result);
-  if (latest && resultRev > latest.revision) {
-    try {
-      latest = await home(env, token);
-    } catch (error) {
-      if (error instanceof Refusal && (error.status === 401 || error.status === 503)) throw error;
-      // Fail closed: omit X-HQ-Scope so the client triggers a fresh home() check.
-      latest = undefined;
+  let result = initialResult;
+  let scope = initialScope;
+  let resultRev = getRevision(result);
+  if (resultRev > scope.revision) scope = await home(env, token);
+  const changed = scopeDigest(scope.me, scope.spaces) !== clientScope;
+  // Fail closed on reverse revision skew: never serve pre-revocation data once
+  // a newer home() snapshot observed a scope change.
+  if (changed && (resultRev === 0 || resultRev < scope.revision)) {
+    result = await op();
+    resultRev = getRevision(result);
+    if (resultRev > scope.revision) scope = await home(env, token);
+    if (
+      scopeDigest(scope.me, scope.spaces) !== clientScope &&
+      (resultRev === 0 || resultRev < scope.revision)
+    ) {
+      headers.set("X-HQ-Scope", "changed");
+      throw new Refusal("权限已变更，请重试。", 409);
     }
   }
-  if (latest) {
-    headers.set("X-HQ-Unread", String(latest.unread));
-    headers.set("X-HQ-Rev", String(latest.revision));
-    headers.set(
-      "X-HQ-Scope",
-      scopeDigest(latest.me, latest.spaces) === clientScope ? "match" : "changed",
-    );
-    return;
-  }
-  if (token && ATTENTION_WRITES.has(name)) {
-    const state = await unreadWithRevision(env, token).catch(() => undefined);
-    if (state !== undefined) {
-      headers.set("X-HQ-Unread", String(state.count));
-      headers.set("X-HQ-Rev", String(state.revision));
-    }
-  }
+  headers.set("X-HQ-Unread", String(scope.unread));
+  headers.set("X-HQ-Rev", String(scope.revision));
+  headers.set(
+    "X-HQ-Scope",
+    scopeDigest(scope.me, scope.spaces) === clientScope ? "match" : "changed",
+  );
+  return result;
 }
 
 function finalizeResponse(name: string, result: unknown, headers: Headers) {
@@ -336,6 +335,44 @@ function finalizeResponse(name: string, result: unknown, headers: Headers) {
     headers.set("Set-Cookie", "__Host-hq=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0");
   }
   return Response.json(result ?? {}, { headers });
+}
+
+async function runAction(
+  env: Env,
+  token: string,
+  name: string,
+  input: unknown,
+  clientScope: string | null,
+  headers: Headers,
+) {
+  if (name === "unread") {
+    const state = await unreadWithRevision(env, token);
+    headers.set("X-HQ-Unread", String(state.count));
+    headers.set("X-HQ-Rev", String(state.revision));
+    return state.count;
+  }
+  const op = actions[name as keyof Calls];
+  const run = () => op.run(env, token, input as never);
+  // Run live scope & unread verification concurrently with navigation reads
+  // so SPA transitions stay revocation-safe in a single HTTP POST.
+  const checkScope = !!clientScope && !!token && NAV_READS.has(name);
+  const [initialResult, scope] = await Promise.all([
+    run(),
+    checkScope ? home(env, token) : undefined,
+  ]);
+  if (checkScope && scope)
+    return resolveNavScope(env, token, clientScope, run, initialResult, scope, headers);
+  if (token && ATTENTION_WRITES.has(name)) {
+    const state = await unreadWithRevision(env, token).catch(() => {
+      console.warn(JSON.stringify({ event: "unread-header-failed", action: name }));
+      return undefined;
+    });
+    if (state !== undefined) {
+      headers.set("X-HQ-Unread", String(state.count));
+      headers.set("X-HQ-Rev", String(state.revision));
+    }
+  }
+  return initialResult;
 }
 
 export async function endpoint(
@@ -366,26 +403,7 @@ export async function endpoint(
     const op = actions[name as keyof Calls];
     const input = op.schema.safeParse(await json(request));
     requireThat(input.success, "请检查填写的内容后重试。", 400);
-    if (name === "unread") {
-      const state = await unreadWithRevision(env, token);
-      headers.set("X-HQ-Unread", String(state.count));
-      headers.set("X-HQ-Rev", String(state.revision));
-      return Response.json(state.count, { headers });
-    }
-    // Run live scope & unread verification concurrently with navigation reads
-    // so SPA transitions stay revocation-safe in a single HTTP POST.
-    const checkScope = !!clientScope && !!token && NAV_READS.has(name);
-    const [result, scope] = await Promise.all([
-      op.run(env, token, input.data as never),
-      checkScope
-        ? home(env, token).catch((error) => {
-            if (error instanceof Refusal && (error.status === 401 || error.status === 503))
-              throw error;
-            return undefined;
-          })
-        : undefined,
-    ]);
-    await attachScopeHeaders(env, token, name, clientScope, result, scope, headers);
+    const result = await runAction(env, token, name, input.data, clientScope, headers);
     return finalizeResponse(name, result, headers);
   } catch (error) {
     const expected = error instanceof Refusal;

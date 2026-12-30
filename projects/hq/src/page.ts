@@ -170,16 +170,6 @@ type RawTarget = {
   refTarget: string | null;
 };
 
-type RawTargetRow = {
-  id: string;
-  author: string;
-  seq: number;
-  summary: string;
-  lead: string | null;
-  meta: string | null;
-  blocks: string | null;
-};
-
 // Deep batched loader for readPage: caches fetched rows across D1 waves so default
 // discussion completes in 2 RTTs and grouped/gallery/table in 3-4 RTTs.
 class PageLoader {
@@ -227,14 +217,7 @@ class PageLoader {
         for (const row of parseRows<T>(res)) map.set(row.id, row);
       });
     };
-    add(req.items, this.items, (ids) =>
-      this.r.inStmt(
-        "item",
-        ids,
-        "removed IS NULL AND space IN (SELECT value FROM json_each(?))",
-        JSON.stringify(this.visibleSpaces),
-      ),
-    );
+    add(req.items, this.items, (ids) => this.r.itemsIn(ids, this.visibleSpaces));
     add(req.members, this.members, (ids) => this.r.inStmt("member", ids));
     add(req.handles, this.handles, (ids) => this.r.inStmt("handle", ids));
     add(req.entries, this.entries, (ids) => this.r.inStmt("entry", ids, "trashed=0"));
@@ -250,17 +233,17 @@ class PageLoader {
     ordered: Position[],
     view: "gallery" | "table",
     filter: string,
-    initial?: ReplyCardRow[],
+    cards?: ReplyCardRow[],
   ) {
-    let cards = initial;
-    if (!cards) {
+    let rows = cards;
+    if (!rows) {
       const q = replyCardsSql(this.post.id, view === "table");
-      cards = (await this.r.batch([this.r.sql(q.sql, ...q.args)]))[0].results as ReplyCardRow[];
+      rows = (await this.r.batch([this.r.sql(q.sql, ...q.args)]))[0].results as ReplyCardRow[];
     }
     const items = new Set<string>();
     const members = new Set<string>();
     const handles = new Set<string>();
-    for (const card of cards) {
+    for (const card of rows) {
       const meta = parseEntryMeta(card.meta, card.blocks, false);
       for (const id of meta.links) items.add(id);
       for (const id of meta.attachments) handles.add(id);
@@ -272,7 +255,7 @@ class PageLoader {
     return filterCards(
       ordered,
       this.results,
-      cards,
+      rows,
       this.handles,
       Object.fromEntries(this.items),
       bylinesOf(this.members.values()),
@@ -282,7 +265,7 @@ class PageLoader {
   }
 
   // Coalesce replyTo targets (known from index) and collab check into window-entry fetch.
-  async loadWindow(neededIds: string[], firstId: string | undefined) {
+  async loadWindow(neededIds: string[], firstId?: string) {
     const unavailable = new Set(this.results.filter((x) => x.unavailable).map((x) => x.id));
     const missing = neededIds.filter((id) => !unavailable.has(id) && !this.entries.has(id));
     if (!missing.length) return { shared: false, collabChecked: false };
@@ -384,7 +367,6 @@ class PageLoader {
       true,
     );
     for (const c of (citRes?.results ?? []) as { id: string; seq: number }[]) indexSeqs[c.id] = c;
-
     const bylines = bylinesOf(this.members.values());
     const targets: Record<string, Pick<Entry, "author" | "id" | "seq" | "summary">> = {};
     for (const row of rawTargets) {
@@ -433,6 +415,7 @@ class PageLoader {
     }
     return { links, assets };
   }
+
   async loadSecondary(
     opening: Entry,
     entries: Entry[],
@@ -453,7 +436,12 @@ class PageLoader {
       !deps.uncached.length,
     );
     const shared = collabIdx >= 0 ? secRes[collabIdx].results.length > 0 : win.shared;
-    for (const row of (tgtIdx >= 0 ? secRes[tgtIdx].results : []) as RawTargetRow[]) {
+    type Row = Omit<RawTarget, "lead" | "refTarget"> & {
+      lead: string | null;
+      meta: string | null;
+      blocks: string | null;
+    };
+    for (const row of (tgtIdx >= 0 ? secRes[tgtIdx].results : []) as Row[]) {
       const lead: Lead = !row.summary && row.lead ? JSON.parse(row.lead) : [];
       const refTarget =
         !row.summary && !lead.length

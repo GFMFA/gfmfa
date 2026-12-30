@@ -63,10 +63,6 @@ export const USAGE_SQL = `SELECT coalesce(sum(json_extract(h.data,'$.bytes')),0)
     AND NOT EXISTS (SELECT 1 FROM current t WHERE t.kind='trash'
      AND t.id IN (h.owner,h.post) AND t.expires<=?)`;
 
-export async function usage(tx: Change, space: string) {
-  return (await tx.sql(USAGE_SQL, space, tx.now, tx.now).first<number>("bytes")) ?? 0;
-}
-
 export async function claimAttachments(tx: Change, entry: Entry) {
   let firstName: string | undefined;
   for (const block of entry.blocks.filter(isAttachment)) {

@@ -27,10 +27,8 @@ export function sentence(
 
 const authorName = `coalesce(nullif(json_extract(m.data,'$.displayName'),''),json_extract(m.data,'$.realName'))`;
 export const attribution = `${authorName} AS author, m.active AS authorActive, CASE WHEN m.active THEN json_extract(m.data,'$.avatar') END AS authorAvatar`;
-
 // Don't use a partial sentence without its mentions or citations.
-export const staticSummary = `CASE WHEN json_extract(e.data,'$.lead') IS NULL
-  THEN json_extract(e.data,'$.summary') ELSE '' END`;
+export const staticSummary = `CASE WHEN json_extract(e.data,'$.lead') IS NULL THEN json_extract(e.data,'$.summary') ELSE '' END`;
 
 // Compact precomputed meta with fallback to blocks only for pre-migration rows.
 export function metaCols(col: string, patterns: string[], blocksAlias = "blocks") {
@@ -52,8 +50,9 @@ export function leadRefs(lead: Lead) {
   const citations: string[] = [];
   for (const part of lead) {
     if (typeof part === "string") continue;
-    if (part.kind === "mention") mentions.push(part.member);
-    else citations.push(part.entry);
+    (part.kind === "mention" ? mentions : citations).push(
+      part.kind === "mention" ? part.member : part.entry,
+    );
   }
   return { mentions, citations };
 }
@@ -74,10 +73,11 @@ function extractBlockMeta(blocks: Block[], includeSources: boolean) {
 
 export function computeEntryMeta(blocks: Block[]): EntryMeta | undefined {
   const { attachments, links, urls } = extractBlockMeta(blocks, true);
-  const meta: EntryMeta = {};
-  if (attachments.length) meta.attachments = attachments;
-  if (links.length) meta.links = links;
-  if (urls.length) meta.urls = urls;
+  const meta: EntryMeta = {
+    ...(attachments.length && { attachments }),
+    ...(links.length && { links }),
+    ...(urls.length && { urls }),
+  };
   return meta.attachments || meta.links || meta.urls ? meta : undefined;
 }
 
@@ -99,8 +99,7 @@ export function parseEntryMeta(
     : { attachments: [] as string[], links: [] as string[], urls: [] as string[] };
 }
 
-const ENTRY_REF_SQL = `SELECT id, post, json_extract(data,'$.lead') AS lead,
-  ${metaCols("data", ["reference"])}
+const ENTRY_REF_SQL = `SELECT id, post, json_extract(data,'$.lead') AS lead, ${metaCols("data", ["reference"])}
   FROM current WHERE kind='entry' AND id IN (SELECT value FROM json_each(?))`;
 
 type RawRefRow = {
@@ -144,14 +143,7 @@ export async function labelReferences(
   const wave = await batchMap(
     r,
     {
-      items: targetIds.length
-        ? r.sql(
-            `SELECT data FROM current WHERE kind='item' AND removed IS NULL
-             AND id IN (SELECT value FROM json_each(?)) AND space IN (SELECT value FROM json_each(?))`,
-            JSON.stringify(targetIds),
-            JSON.stringify(visibleSpaces),
-          )
-        : undefined,
+      items: targetIds.length ? r.itemsIn(targetIds, visibleSpaces) : undefined,
       members: memberIds.length
         ? r.sql(
             "SELECT data FROM current WHERE kind='member' AND id IN (SELECT value FROM json_each(?))",
@@ -160,8 +152,7 @@ export async function labelReferences(
         : undefined,
       citations: citationIds.length
         ? r.sql(
-            `SELECT id, post, seq_num AS seq FROM current
-             WHERE kind='entry' AND id IN (SELECT value FROM json_each(?)) AND trashed=0`,
+            "SELECT id, post, seq_num AS seq FROM current WHERE kind='entry' AND id IN (SELECT value FROM json_each(?)) AND trashed=0",
             JSON.stringify(citationIds),
           )
         : undefined,

@@ -1,10 +1,17 @@
 import type { Env } from "../cloudflare.config.ts";
-import { type Change, readConsistent, requireThat, transact } from "./database.ts";
-import { USAGE_SQL, usage } from "./handles.ts";
+import {
+  type Change,
+  parseRows,
+  readConsistent,
+  requireActor,
+  requireThat,
+  transact,
+} from "./database.ts";
+import { USAGE_SQL } from "./handles.ts";
+import type { Space } from "./records.ts";
 import {
   access,
   actor,
-  adminTx,
   canRead,
   memberTx,
   newSpace,
@@ -192,16 +199,24 @@ export async function manager(
 }
 
 export async function orphans(env: Env, token: string) {
-  return adminTx(env, token, async (tx) => {
-    const spaces = await tx.list("space", "json_extract(data,'$.orphaned') IS NOT NULL");
-    return Promise.all(
-      spaces.map(async (space) => ({
-        id: space.id,
-        created: space.created,
-        orphaned: space.orphaned ?? 0,
-        bytes: await usage(tx, space.id),
-      })),
+  return readConsistent(env, async (r) => {
+    const [actorRes, spacesRes] = await r.batch([
+      r.actor(token),
+      r.listStmt("space", "json_extract(data,'$.orphaned') IS NOT NULL"),
+    ]);
+    requireThat(requireActor(actorRes).orgAdmin);
+    const spaces = parseRows<Space>(spacesRes);
+    if (!spaces.length) return [];
+    const bytesRes = await r.batch(
+      spaces.map((space) => r.sql(USAGE_SQL, space.id, r.now, r.now)),
+      { verify: true },
     );
+    return spaces.map((space, i) => ({
+      id: space.id,
+      created: space.created,
+      orphaned: space.orphaned ?? 0,
+      bytes: (bytesRes[i].results[0] as { bytes: number } | undefined)?.bytes ?? 0,
+    }));
   });
 }
 

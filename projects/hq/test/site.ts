@@ -140,6 +140,18 @@ export async function colleague(
   return (await join(env, { proof, realName })).session;
 }
 
+export async function org() {
+  const setup = await site();
+  const admin = await bootstrap(setup.env, setup.messages);
+  return { ...setup, admin };
+}
+
+export async function pair(email?: string, realName?: string) {
+  const setup = await org();
+  const member = await colleague(setup, setup.admin, email, realName);
+  return { ...setup, member };
+}
+
 // https://developers.cloudflare.com/r2/platform/limits/ and the Workers binding:
 // writes can reject under contention. No dependency on specific error text.
 export function noWrites(env: Env): Env {

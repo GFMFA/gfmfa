@@ -110,7 +110,9 @@ function selfVerifyingRoute(pathname: string, search: string, spaces: Home["spac
   const spaceId =
     pathname === "/" ? "commons" : pathname.startsWith("/s/") ? pathname.slice(3) : "";
   if (!spaceId || !spaces.some((s) => s.id === spaceId)) return false;
-  return q.get("tab") !== "manage";
+  if (q.has("post")) return true;
+  const tab = q.get("tab");
+  return tab === null || tab === "posts" || tab === "drive";
 }
 
 export function useSession(

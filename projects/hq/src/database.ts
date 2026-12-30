@@ -54,6 +54,7 @@ export const ACTOR_SQL =
 
 export interface BatchReader {
   sql(text: string, ...args: Value[]): D1PreparedStatement;
+  itemsIn(ids: Iterable<string>, spaces: string[]): D1PreparedStatement;
   batch(stmts: D1PreparedStatement[], options?: { verify?: boolean }): Promise<D1Result[]>;
 }
 
@@ -133,6 +134,15 @@ export class ReadSession implements BatchReader {
       kind,
       ...params,
       JSON.stringify([...new Set(ids)]),
+    );
+  }
+
+  itemsIn(ids: Iterable<string>, spaces: string[]) {
+    return this.inStmt(
+      "item",
+      ids,
+      "removed IS NULL AND space IN (SELECT value FROM json_each(?))",
+      JSON.stringify(spaces),
     );
   }
 
@@ -219,6 +229,15 @@ export class Change {
 
   async batch(stmts: D1PreparedStatement[]) {
     return this.db.batch(stmts);
+  }
+
+  itemsIn(ids: Iterable<string>, spaces: string[]) {
+    return this.sql(
+      `SELECT data FROM current WHERE kind='item' AND removed IS NULL
+       AND id IN (SELECT value FROM json_each(?)) AND space IN (SELECT value FROM json_each(?))`,
+      JSON.stringify([...new Set(ids)]),
+      JSON.stringify(spaces),
+    );
   }
 
   async list<K extends Kind>(kind: K, where = "1", ...params: Value[]): Promise<Records[K][]> {

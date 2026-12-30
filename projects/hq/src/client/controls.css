@@ -282,23 +282,22 @@ button.row-hit:enabled:is(:active, [data-touch]) {
   .drive-list.glide-y {
     --glide-inset-y: 3px;
     --glide-inset-x: -8px;
+    & .row-hit:not(:active, [data-touch]):hover::before {
+      background: transparent;
+    }
   }
   .switch.glide-x {
     --glide-inset-x: 2px;
+    & button:not(:active, [data-touch]):hover::before {
+      background: transparent;
+    }
   }
   .destinations.glide-x {
     --glide-inset-y: 4px;
     --glide-inset-x: -6px;
-  }
-  :where(
-    .post-list.glide-y .row-hit,
-    .space-group.glide-y .row-hit,
-    .feed .glide-y .row-hit,
-    .drive-list.glide-y .row-hit,
-    .switch.glide-x button,
-    .destinations.glide-x > a:not(.brand, .personal)
-  ):not(:active, [data-touch]):hover::before {
-    background: transparent;
+    & > a:not(.brand, .personal, :active, [data-touch]):hover::before {
+      background: transparent;
+    }
   }
 }
 @media (min-width: 768px) and (pointer: fine) {
@@ -492,6 +491,15 @@ progress::-moz-progress-bar {
     isolation: isolate;
     --press-fill: transparent;
     --hover-fill: transparent;
+    &:not(.order > button) {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding-block: 0;
+      border-color: transparent;
+      background: transparent;
+      box-shadow: none;
+    }
     &::before {
       content: "";
       position: absolute;
@@ -525,23 +533,6 @@ progress::-moz-progress-bar {
         border-color: var(--hit-hover-border, var(--muted));
       }
     }
-  }
-  :is(
-    button.primary:not(.admission .primary),
-    dialog button.end:has(+ .primary),
-    .draft-preview-close,
-    .action-set button,
-    .space-actions button,
-    .sign-outs button,
-    .organization button.destructive
-  ) {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding-block: 0;
-    border-color: transparent;
-    background: transparent;
-    box-shadow: none;
   }
   .order > button {
     --hit-x: -4px;

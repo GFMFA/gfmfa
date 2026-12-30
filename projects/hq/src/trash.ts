@@ -1,11 +1,18 @@
 import type { Env } from "../cloudflare.config.ts";
-import { type Change, requireThat, transact } from "./database.ts";
+import {
+  batchMap,
+  type Change,
+  parseRows,
+  readConsistent,
+  requireThat,
+  transact,
+} from "./database.ts";
 import { ancestors, uniqueName } from "./drive.ts";
 import { redact } from "./handles.ts";
 import type { Effect } from "./ledger.ts";
 import { COLLAB_SQL } from "./page.ts";
-import type { DriveItem, Entry, Member, Post, Removal } from "./records.ts";
-import { access, memberTx, readableSpaces, spaceTx, steward, writable } from "./scope.ts";
+import type { DriveItem, Entry, Member, Post, Records, Removal } from "./records.ts";
+import { access, memberTx, readAccess, steward, writable } from "./scope.ts";
 import { opaque } from "./secrets.ts";
 import { labelReferences, staticSummary } from "./view-index.ts";
 
@@ -167,41 +174,61 @@ export async function restore(
 }
 
 export async function bin(env: Env, token: string, { space }: { space: string }) {
-  return spaceTx(env, token, space, {}, async (tx, me, scope) => {
-    const rows = await tx.list("trash", "space=? AND expires>? ORDER BY since DESC", space, tx.now);
-    const allowed = rows.filter((row) => canUndo(row, me, steward(scope, me)));
-    const parents = new Map(
-      (
-        await tx.list(
-          "post",
-          "id IN (SELECT value FROM json_each(?))",
-          JSON.stringify(allowed.map((row) => row.post)),
-        )
-      ).map((row) => [row.id, row]),
+  return readConsistent(env, async (r) => {
+    const [actorRes, spacesRes, trashRes, recRes] = await r.batch([
+      r.actor(token),
+      r.listStmt("space"),
+      r.listStmt("trash", "space=? AND expires>? ORDER BY since DESC", space, r.now),
+      r.listStmt("recycled", "space=? AND expires>?", space, r.now),
+    ]);
+    const { me, visibleSpaces, space: scope } = readAccess(actorRes, spacesRes, space);
+    requireThat(scope);
+    const manages = steward(scope, me);
+    const allowed = parseRows<Removal>(trashRes).filter((row) => canUndo(row, me, manages));
+    const visible = parseRows<Records["recycled"]>(recRes).filter((row) =>
+      canUndo(row, me, manages),
     );
-    const readable = allowed
-      .filter((row) => row.kind === "post" || !parents.get(row.post)?.trashed)
-      .map((row) => row.post);
-    const ids = JSON.stringify(allowed.map((row) => row.id));
-    const { results } = await tx
-      .sql(
-        `SELECT e.id, e.post, e.seq_num AS seq,
-    e.title AS title,${staticSummary} AS summary, e.trashed AS hidden
-    FROM current e WHERE e.kind='entry' AND (e.id IN (SELECT value FROM json_each(?)) OR
-      (e.seq_num=1 AND e.post IN (SELECT value FROM json_each(?))
-      AND e.trashed=0))`,
-        ids,
-        JSON.stringify(readable),
-      )
-      .all<{
-        id: string;
-        post: string;
-        seq: number;
-        title: string;
-        summary: string;
-        hidden: number | null;
-      }>();
-    await labelReferences(tx, await readableSpaces(tx, me), results);
+    if (!allowed.length && !visible.length) return [];
+    const postIds = allowed.map((row) => row.post);
+    const itemIds = visible.flatMap((row) => (row.parent ? [row.id, row.parent] : [row.id]));
+    const wave2 = await batchMap(
+      r,
+      {
+        parents: postIds.length ? r.inStmt("post", postIds) : undefined,
+        entries: allowed.length
+          ? r.sql(
+              `SELECT e.id, e.post, e.seq_num AS seq, e.title AS title, ${staticSummary} AS summary, e.trashed AS hidden
+               FROM current e WHERE e.kind='entry' AND (e.id IN (SELECT value FROM json_each(?))
+                 OR (e.seq_num=1 AND e.post IN (SELECT value FROM json_each(?)) AND e.trashed=0))`,
+              JSON.stringify(allowed.map((row) => row.id)),
+              JSON.stringify([...new Set(postIds)]),
+            )
+          : undefined,
+        items: itemIds.length ? r.inStmt("item", itemIds) : undefined,
+      },
+      !allowed.length,
+    );
+    const parents = new Map(
+      (wave2.parents ? parseRows<Post>(wave2.parents) : []).map((row) => [row.id, row]),
+    );
+    const rawEntries = (wave2.entries?.results ?? []) as {
+      id: string;
+      post: string;
+      seq: number;
+      title: string;
+      summary: string;
+      hidden: number | null;
+    }[];
+    const allowedIds = new Set(allowed.map((row) => row.id));
+    const readablePosts = new Set(
+      allowed
+        .filter((row) => row.kind === "post" || !parents.get(row.post)?.trashed)
+        .map((row) => row.post),
+    );
+    const results = rawEntries.filter(
+      (e) => allowedIds.has(e.id) || (e.seq === 1 && !e.hidden && readablePosts.has(e.post)),
+    );
+    await labelReferences(r, visibleSpaces, results, true);
     const entriesById = new Map(results.map((row) => [row.id, row]));
     const openings = new Map(
       results.filter((row) => row.seq === 1 && !row.hidden).map((row) => [row.post, row]),
@@ -215,7 +242,7 @@ export async function bin(env: Env, token: string, { space }: { space: string })
       const restriction =
         parent?.trashed && row.kind === "entry"
           ? "请先恢复所属帖子。"
-          : parent?.locked && !steward(scope, me)
+          : parent?.locked && !manages
             ? "帖子已锁定，请联系空间负责人。"
             : "";
       return {
@@ -226,15 +253,9 @@ export async function bin(env: Env, token: string, { space }: { space: string })
         restriction,
       };
     });
-    const recycled = await tx.list("recycled", "space=? AND expires>?", space, tx.now);
-    const visible = recycled.filter((row) => canUndo(row, me, steward(scope, me)));
-    if (!visible.length) return posts;
-    const involved = await tx.list(
-      "item",
-      "id IN (SELECT value FROM json_each(?))",
-      JSON.stringify(visible.flatMap((r) => [r.id, r.parent])),
+    const items = new Map(
+      (wave2.items ? parseRows<DriveItem>(wave2.items) : []).map((item) => [item.id, item]),
     );
-    const items = new Map(involved.map((item) => [item.id, item]));
     const entries = visible.map((row) => ({
       ...row,
       label: `${row.kind === "folder" ? "文件夹" : "文件"} · ${items.get(row.id)?.name}`,

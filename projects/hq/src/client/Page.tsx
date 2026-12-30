@@ -93,17 +93,8 @@ export function preloadViewer() {
 function useViewerModule() {
   const [mod, setMod] = useState(viewerMod);
   const [failed, setFailed] = useState(false);
-  const load = () => {
-    setFailed(false);
-    import("./Viewer.tsx").then(
-      (m) => {
-        viewerMod = m;
-        setMod(m);
-      },
-      () => setFailed(true),
-    );
-  };
   useEffect(() => {
+    if (failed) return;
     if (viewerMod) {
       setMod(viewerMod);
       return;
@@ -121,15 +112,27 @@ function useViewerModule() {
     return () => {
       live = false;
     };
-  }, []);
-  return { mod, failed, retry: load };
+  }, [failed]);
+  return { mod, failed, retry: () => setFailed(false) };
 }
 
-function ViewerLoadError({ close, retry }: { close: () => void; retry: () => void }) {
+function ViewerPending({
+  close,
+  failed,
+  retry,
+}: {
+  close: () => void;
+  failed: boolean;
+  retry: () => void;
+}) {
   return (
     <Dialog title="预览" dismissOnOutside close={close}>
       <div className="stack">
-        <ErrorText message="无法打开预览，请检查网络连接。" retry={retry} />
+        {failed ? (
+          <ErrorText message="无法打开预览，请检查网络连接。" retry={retry} />
+        ) : (
+          <Loading layout="compact" label="正在打开预览" />
+        )}
         <button type="button" className="end" onClick={close}>
           关闭
         </button>
@@ -140,12 +143,12 @@ function ViewerLoadError({ close, retry }: { close: () => void; retry: () => voi
 
 export function Viewer(props: Parameters<ViewerModule["Viewer"]>[0]) {
   const { mod, failed, retry } = useViewerModule();
-  if (failed) return <ViewerLoadError close={props.close} retry={retry} />;
-  return mod ? <mod.Viewer {...props} /> : null;
+  if (!mod) return <ViewerPending close={props.close} failed={failed} retry={retry} />;
+  return <mod.Viewer {...props} />;
 }
 
 export function Inspect(props: Parameters<ViewerModule["Inspect"]>[0]) {
   const { mod, failed, retry } = useViewerModule();
-  if (failed) return <ViewerLoadError close={props.close} retry={retry} />;
-  return mod ? <mod.Inspect {...props} /> : null;
+  if (!mod) return <ViewerPending close={props.close} failed={failed} retry={retry} />;
+  return <mod.Inspect {...props} />;
 }

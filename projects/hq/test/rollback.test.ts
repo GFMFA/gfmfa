@@ -7,7 +7,7 @@ import { snapshot } from "../src/operations/backup.ts";
 import { pause, reopen } from "../src/operations/control.ts";
 import { checkpoint, restoreBookmark, restoreSnapshot } from "../src/operations/recovery.ts";
 import { createSpace, makePrivate, membership, overview } from "../src/spaces.ts";
-import { bootstrap, colleague, login, site } from "./site.ts";
+import { bootstrap, colleague, login, org, site } from "./site.ts";
 
 // #107. An incorrect D1 binding may have a matching revision counter and an empty ledger.
 test("a checkpoint from a different installation cannot open this backup", async () => {
@@ -93,8 +93,7 @@ test("a failed recovery target cannot be recycled as a new Time Travel source", 
 
 // #107. Neither a valid digest nor an old D1 can establish a missing operation's outcome.
 test("a manifest with an unaccounted operation cannot pass the recovery fence", async () => {
-  const { env, messages } = await site();
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, admin: orgAdmin } = await org();
   await createSpace(env, orgAdmin, { name: "讨论" });
   const source = await snapshot(env);
   assert.ok(source);

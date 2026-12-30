@@ -1,9 +1,9 @@
 import type { Env } from "../cloudflare.config.ts";
-import { type Change, requireThat, transact } from "./database.ts";
+import { type Change, parseRows, readConsistent, requireThat, transact } from "./database.ts";
 import { ancestors, uniqueName } from "./drive.ts";
 import { bounded, inspectType, reserve, start, transmit } from "./google.ts";
 import type { Transfer, Upload } from "./records.ts";
-import { access, actor, writable } from "./scope.ts";
+import { access, actor, readSpace, writable } from "./scope.ts";
 import { opaque } from "./secrets.ts";
 
 const chunkSize = 8388608;
@@ -281,7 +281,24 @@ async function outstanding(tx: Change, token: string, space: string) {
 }
 
 export async function pending(env: Env, token: string, { space }: { space: string }) {
-  return transact(env, async (tx) => (await outstanding(tx, token, space)).map(describe));
+  return readConsistent(env, async (r) => {
+    const [actorRes, spaceRes, pendingRes] = await r.batch([
+      r.actor(token),
+      r.getStmt("space", space),
+      r.sql(
+        `SELECT t.data FROM current s
+         JOIN current m ON m.kind='member' AND m.id=s.member_ref
+         JOIN current t ON t.kind='transfer' AND t.space=? AND t.member_ref=m.id
+           AND t.handle_ref IS NULL AND t.sub_kind='file'
+         WHERE s.kind='session' AND s.id=? AND s.expires>? AND m.active=1`,
+        space,
+        token,
+        r.now,
+      ),
+    ]);
+    readSpace(actorRes, spaceRes);
+    return parseRows<Transfer>(pendingRes).map(describe);
+  });
 }
 
 export async function closeBatch(

@@ -345,7 +345,7 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
             </>
           )}
         </div>
-        {!fresh && !list.error && <Loading />}
+        {!fresh && !list.error && <Loading layout="files" />}
         <ErrorText message={list.error} retry={list.reload} />
         <div
           className={layout === "grid" ? "drive-grid" : "drive-list glide-y"}

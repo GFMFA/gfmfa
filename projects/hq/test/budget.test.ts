@@ -14,7 +14,7 @@ import { scopeDigest } from "../src/recognition.ts";
 import { createSpace, membership } from "../src/spaces.ts";
 import { replyCardsSql } from "../src/view-index.ts";
 import { block, opening, referenceBlock } from "./post-data.ts";
-import { bootstrap, colleague, site } from "./site.ts";
+import { bootstrap, colleague, org, site } from "./site.ts";
 
 function countD1(env: Env) {
   let rtts = 0;
@@ -118,8 +118,7 @@ test("build output and dependencies stay within the bundle budget", () => {
 
 // Performance budget: zero full-table SCAN records on hot queries.
 test("hot read queries avoid full-table SCAN records in EXPLAIN QUERY PLAN", async () => {
-  const { env, messages } = await site();
-  const token = await bootstrap(env, messages);
+  const { env, admin: token } = await org();
   const { post } = await publish(env, token, { ...opening("首帖内容"), title: "预算检查" });
   await publish(env, token, { ...opening("第一条回复"), post });
   await folder(env, token, { space: "commons", name: "资料夹" });
@@ -168,6 +167,15 @@ test("hot read queries avoid full-table SCAN records in EXPLAIN QUERY PLAN", asy
       `SELECT data FROM current WHERE kind='item' AND space=? AND coalesce(parent,'')=?
         AND removed IS NULL ORDER BY sub_kind DESC, item_name, id`,
       ["commons", ""],
+    ],
+    [
+      "pending uploads",
+      `SELECT t.data FROM current s
+        JOIN current m ON m.kind='member' AND m.id=s.member_ref
+        JOIN current t ON t.kind='transfer' AND t.space=? AND t.member_ref=m.id
+          AND t.handle_ref IS NULL AND t.sub_kind='file'
+        WHERE s.kind='session' AND s.id=? AND s.expires>? AND m.active=1`,
+      ["commons", token, now],
     ],
     ["directory", "SELECT data FROM current WHERE kind='member' AND active=1", []],
     [
@@ -302,6 +310,7 @@ test("hot routes stay within D1 RTT budgets and hydrate cold loads without extra
     ["readPost", { id: post, view: "table", filter: "协作" }, 4],
     ["readPost", { id: post, view: "gallery" }, 4],
     ["drive", { space: "commons" }, 2],
+    ["pending", { space: "commons" }, 1],
     ["directory", {}, 1],
   ];
   for (const [name, body, max] of ceilings) {
@@ -383,7 +392,11 @@ test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and 
   // 1. Concurrent Space revocation during SSR (both orders) must leak neither Space name nor Post body.
   const secret = await createSpace(kit.env, orgAdmin, { name: "撤权测试空间", private: true });
   await membership(kit.env, orgAdmin, { id: secret.id, member: memberId, add: true });
-  await publish(kit.env, orgAdmin, { ...opening("绝密正文内容", secret.id), title: "绝密标题" });
+  const secretPost = await publish(kit.env, orgAdmin, {
+    ...opening("绝密正文内容", secret.id),
+    title: "绝密标题",
+  });
+  await folder(kit.env, orgAdmin, { space: secret.id, name: "绝密文件夹" });
   for (const targetBatch of [1, 2]) {
     await membership(kit.env, orgAdmin, { id: secret.id, member: memberId, add: true });
     const ssrRevokeEnv = injectOnBatch(kit.env, targetBatch, () =>
@@ -398,6 +411,71 @@ test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and 
     assert.equal(revokedDoc.status, 200);
     const html = await revokedDoc.text();
     assert.doesNotMatch(html, /撤权测试空间|绝密标题|绝密正文内容/);
+  }
+
+  // 1a. Concurrent Space revocation during SPA API reads (both orders) must fail closed with 404 and zero leakage.
+  for (const [apiName, payload] of [
+    ["posts", { space: secret.id }],
+    ["readPost", { id: secretPost.post }],
+    ["drive", { space: secret.id }],
+  ] as const) {
+    for (const targetBatch of [1, 2]) {
+      await membership(kit.env, orgAdmin, { id: secret.id, member: memberId, add: true });
+      const withSecret = await home(kit.env, member);
+      const preDigest = scopeDigest(withSecret.me, withSecret.spaces);
+      const apiRevokeEnv = injectOnBatch(kit.env, targetBatch, () =>
+        membership(kit.env, orgAdmin, { id: secret.id, member: memberId, add: false }),
+      );
+      const res = await postApi(apiRevokeEnv, member, apiName, payload, {
+        "x-hq-scope": preDigest,
+      });
+      assert.equal(res.status, 404, `${apiName} batch ${targetBatch} must fail closed`);
+      assert.equal(res.headers.get("X-HQ-Scope"), "changed");
+      assert.doesNotMatch(await res.text(), /撤权测试空间|绝密标题|绝密正文内容|绝密文件夹/);
+    }
+  }
+
+  // 1a2. Multi-step reverse revision skew on confirmed scope change must emit X-HQ-Scope: changed on 409.
+  {
+    const withCommons = await home(kit.env, member);
+    const preDigest = scopeDigest(withCommons.me, withCommons.spaces);
+    let batchNum = 0;
+    const skew409Env: Env = {
+      ...kit.env,
+      DB: new Proxy(kit.env.DB, {
+        get(target, prop, receiver) {
+          if (prop === "batch") {
+            return async (stmts: D1PreparedStatement[]) => {
+              batchNum++;
+              if (batchNum === 2) {
+                await membership(kit.env, orgAdmin, {
+                  id: secret.id,
+                  member: memberId,
+                  add: true,
+                });
+              } else if (batchNum === 3) {
+                await publish(kit.env, orgAdmin, { ...opening("二次偏斜-1") });
+              } else if (batchNum === 4) {
+                await publish(kit.env, orgAdmin, { ...opening("二次偏斜-2") });
+              }
+              return target.batch(stmts);
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      }),
+    };
+    const res = await postApi(
+      skew409Env,
+      member,
+      "posts",
+      { space: "commons" },
+      {
+        "x-hq-scope": preDigest,
+      },
+    );
+    assert.equal(res.status, 409);
+    assert.equal(res.headers.get("X-HQ-Scope"), "changed");
   }
 
   // 1b. Entry 1 MB size cap must measure the stored record with meta.urls and drop stale meta on edit.

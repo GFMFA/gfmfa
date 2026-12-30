@@ -20,12 +20,11 @@ import {
 } from "../src/spaces.ts";
 import { erase, trash } from "../src/trash.ts";
 import { opening } from "./post-data.ts";
-import { afterBatch, bootstrap, colleague, noWrites, site } from "./site.ts";
+import { afterBatch, bootstrap, colleague, noWrites, org, pair, site } from "./site.ts";
 
 // #101 event inventory. The operator alone gets audit records.
 test("first admission and invitation governance leave recoverable metadata only", async () => {
-  const { env, messages } = await site();
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, admin: orgAdmin } = await org();
   const issued = await invite(env, orgAdmin, { email: "visitor@example.org", note: "本周来访" });
   await revoke(env, orgAdmin, issued.id);
   const report = await audit(env);
@@ -43,9 +42,8 @@ test("first admission and invitation governance leave recoverable metadata only"
 
 // #107 Ledger. Two independent grants sharing one R2 head must both be recoverable.
 test("ledger inspection accounts for both grants under head contention", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
+  const setup = await org();
+  const { env, admin: orgAdmin } = setup;
   const a = (await home(env, await colleague(setup, orgAdmin))).me.id;
   const b = (await home(env, await colleague(setup, orgAdmin, "sun@example.org", "孙明"))).me.id;
   await Promise.all([a, b].map((id) => setOrgAdmin(env, orgAdmin, { id, orgAdmin: true })));
@@ -59,8 +57,7 @@ test("ledger inspection accounts for both grants under head contention", async (
 
 // #101. Private disposal by its own Space Manager leaves no Organization audit.
 test("disposal drops scoped audit and only open disposal survives in the Organization", async () => {
-  const { env, messages } = await site();
-  const first = await bootstrap(env, messages);
+  const { env, admin: first } = await org();
   const open = await createSpace(env, first, { name: "影展" });
   const privateSpace = await createSpace(env, first, { name: "筹款", private: true });
   for (const room of [open, privateSpace]) {
@@ -81,10 +78,7 @@ test("disposal drops scoped audit and only open disposal survives in the Organiz
 // #107 backup step 3. Drop the response after the real D1 transaction commits.
 // https://developers.cloudflare.com/d1/worker-api/d1-database/#batch
 test("lost D1 commit responses reconcile against authoritative revision evidence", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const member = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member } = await pair();
   const id = (await home(env, member)).me.id;
   const fault = afterBatch(env, () => {
     throw new Error("Response lost");
@@ -103,10 +97,7 @@ test("lost D1 commit responses reconcile against authoritative revision evidence
 // #107 step 4. The next sweep can verify the commit independently of the failed result append.
 // https://developers.cloudflare.com/r2/platform/limits/
 test("a scheduled sweep repairs a throttled outcome once", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const member = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member } = await pair();
   const id = (await home(env, member)).me.id;
   const interrupted = afterBatch(env, () => {
     interrupted.VAULT = noWrites(env).VAULT;
@@ -128,10 +119,7 @@ test("a scheduled sweep repairs a throttled outcome once", async () => {
 // #107 step 2. A missing immutable record must block further protected commits.
 // https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#conditional-operations
 test("a damaged ledger tip prevents the next protected commit", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const member = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member } = await pair();
   const id = (await home(env, member)).me.id;
   await setOrgAdmin(env, orgAdmin, { id, orgAdmin: true });
   const valid = await inspectLedger(env);
@@ -243,10 +231,7 @@ test("a contradictory outcome cannot authorize a handoff", async () => {
 
 // #101: conversion and the resulting Space Manager changes share a single revision.
 test("Space conversion accounts for each new and departing Space Manager", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const leader = await bootstrap(env, messages);
-  const peer = await colleague(setup, leader);
+  const { env, admin: leader, member: peer } = await pair();
   const a = (await home(env, leader)).me.id;
   const b = (await home(env, peer)).me.id;
   const room = await createSpace(env, leader, { name: "未公开的规划" });
@@ -266,10 +251,7 @@ test("Space conversion accounts for each new and departing Space Manager", async
 
 // #101: leaving and removal have different actors but both end stewardship.
 test("leaving and removal record the associated end of Space authority", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const lead = await bootstrap(env, messages);
-  const peer = await colleague(setup, lead);
+  const { env, admin: lead, member: peer } = await pair();
   const who = (await home(env, peer)).me.id;
   const actor = (await home(env, lead)).me.id;
   const space = await createSpace(env, lead, { name: "内部方案", private: true });
@@ -298,10 +280,7 @@ test("leaving and removal record the associated end of Space authority", async (
 
 // #101 and #107: automatic unpinning is a Space governance effect.
 test("an automatic unpin shares the revision of the whole Post's removal", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const lead = await bootstrap(env, messages);
-  const author = await colleague(setup, lead);
+  const { env, admin: lead, member: author } = await pair();
   for (const action of ["trash", "purge"]) {
     const { post } = await publish(env, author, opening("暂时置顶"));
     await pin(env, lead, { id: post, pinned: true });

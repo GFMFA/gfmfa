@@ -462,10 +462,14 @@ function Opening({
 }
 
 export default function Reader({ space, id, me }: { space: Summary; id: string; me: string }) {
-  useEffect(() => preloadViewer(), []);
   const { path, go, search } = usePostPath(`filter:${me}:${space.id}:${space.accessSince}:${id}:`);
   const { view, filter } = path;
   const r = useReading(id, path);
+  const hasMedia =
+    !!r.data && (Object.keys(r.data.assets).length > 0 || Object.keys(r.data.links).length > 0);
+  useEffect(() => {
+    if (hasMedia) preloadViewer();
+  }, [hasMedia]);
   const { fold, collapse, jump, turn } = useJumps(r.loaded, r.data, path, go);
   const { reading, long, overflows } = useReadingSize(r.data?.opening.id, fold);
   const [reply, setReply] = useState<Entry | true | null>(null);

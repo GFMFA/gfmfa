@@ -6,13 +6,12 @@ import { directory, editProfile, roster } from "../src/directory.ts";
 import { changeEmail, finishRecovery, startChange, startRecovery } from "../src/email.ts";
 import { invitations, invite } from "../src/invitations.ts";
 import { correctName, deactivate, reactivate, setOrgAdmin } from "../src/members.ts";
-import { bootstrap, codeFor, colleague, login, site } from "./site.ts";
+import { codeFor, colleague, login, org, pair } from "./site.ts";
 
 // #91 and #107. Known readings of 林雨 and 小满 are independent of the pinyin library.
 test("the directory finds colleagues by names or pinyin without exposing email or Spaces", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
+  const setup = await org();
+  const { env, admin: orgAdmin } = setup;
   const member = await colleague(setup, orgAdmin, "lin@example.org", "林雨");
   const { id, profileVersion } = (await home(env, member)).me;
   await editProfile(env, member, {
@@ -49,10 +48,7 @@ test("the directory finds colleagues by names or pinyin without exposing email o
 
 // #101. A personal notice never caches either real name.
 test("only another active Member receives a private real-name correction notice", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const member = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member } = await pair();
   const id = (await home(env, member)).me.id;
   await assert.rejects(correctName(env, member, { id, realName: "林风" }));
   await correctName(env, orgAdmin, { id, realName: "李成" });
@@ -69,10 +65,8 @@ test("only another active Member receives a private real-name correction notice"
 
 // #100, #101. Reactivation keeps identity but opens a new eligibility period.
 test("deactivation closes the profile and reactivation keeps only the same regular identity", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const member = await colleague(setup, orgAdmin);
+  const setup = await pair();
+  const { env, messages, admin: orgAdmin, member } = setup;
   const { id, profileVersion } = (await home(env, member)).me;
   await editProfile(env, member, {
     profileVersion,
@@ -108,10 +102,8 @@ test("deactivation closes the profile and reactivation keeps only the same regul
 
 // #100: the session proves neither mailbox. Swapping purposes must fail.
 test("changing the login email requires both codes and keeps the Member identifier", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const member = await colleague(setup, orgAdmin);
+  const setup = await pair();
+  const { env, messages, admin: orgAdmin, member } = setup;
   const { me } = await home(env, member);
   const email = "fresh@example.org";
   await startChange(env, member, { email });
@@ -129,10 +121,8 @@ test("changing the login email requires both codes and keeps the Member identifi
 // #100, #101. One Org Admin independently checks identity before
 // the replacement inbox proves ownership. Neither step alone transfers access.
 test("lost-inbox recovery requires deactivation and a distinct recovery code", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const member = await colleague(setup, orgAdmin);
+  const setup = await pair();
+  const { env, messages, admin: orgAdmin, member } = setup;
   const id = (await home(env, member)).me.id;
   const claim = { id, email: "else@example.org", confirmed: true };
   await assert.rejects(startRecovery(env, orgAdmin, claim));
@@ -152,10 +142,7 @@ test("lost-inbox recovery requires deactivation and a distinct recovery code", a
 
 // #102. Organization management, unlike the directory, includes deactivated identities.
 test("only Org Admins can identify deactivated invitees without reopening their profiles", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const member = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member } = await pair();
   const id = (await home(env, member)).me.id;
   await assert.rejects(roster(env, member));
   await deactivate(env, orgAdmin, { id });
@@ -169,8 +156,7 @@ test("only Org Admins can identify deactivated invitees without reopening their 
 
 // #107: the second device submits an earlier version of the same profile.
 test("a stale profile form cannot supersede changes saved on another device", async () => {
-  const { env, messages } = await site();
-  const member = await bootstrap(env, messages);
+  const { env, admin: member } = await org();
   const first = (await home(env, member)).me;
   await editProfile(env, member, { ...first, bio: "负责布展" });
   await assert.rejects(editProfile(env, member, { ...first, displayName: "南山" }), /资料已更新/);

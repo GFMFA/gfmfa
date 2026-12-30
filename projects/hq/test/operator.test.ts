@@ -10,7 +10,7 @@ import { publish } from "../src/posts.ts";
 import { erase } from "../src/trash.ts";
 import { consoleAction, type Query, request, result, suspend } from "../tools/operator.ts";
 import { opening } from "./post-data.ts";
-import { bootstrap, codeFor, colleague, login, site } from "./site.ts";
+import { bootstrap, codeFor, colleague, login, org, site } from "./site.ts";
 
 // #107, https://developers.cloudflare.com/api/resources/d1/subresources/database/methods/query/
 // Use the operator client and local D1 in place of a live account's query transport.
@@ -135,8 +135,7 @@ test("a fresh incident cancels older commands before verified revocation", async
 // #107. A Member can write normally while the backup is still being exported.
 // https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#put
 test("on-demand snapshots stay at one cutoff while collaboration continues", async () => {
-  const { env, messages } = await site();
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, admin: orgAdmin } = await org();
   await publish(env, orgAdmin, opening("导出之前"));
   const query: Query = async (sql, args) =>
     (
@@ -178,8 +177,7 @@ test("on-demand snapshots stay at one cutoff while collaboration continues", asy
 
 // #107. A cancellation that wins during manifest publication must change the operator receipt.
 test("an erased export cannot be handed off with a success receipt", async () => {
-  const { env, messages } = await site();
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, admin: orgAdmin } = await org();
   const head = await publish(env, orgAdmin, opening("临时文件"));
   const query: Query = async (sql, args) =>
     (
@@ -239,8 +237,7 @@ test("the console distinguishes suspension from approval and lists only ready ba
 
 // #101. Restrict the investigation to governance records after the last checked revision.
 test("the operator console limits an investigation to the requested audit interval", async () => {
-  const { env, messages } = await site();
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, admin: orgAdmin } = await org();
   const query: Query = async (sql, args) =>
     (
       await env.DB.prepare(sql)

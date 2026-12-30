@@ -4,7 +4,7 @@ import { copy, copyPlan } from "../src/copy.ts";
 import worker from "../src/index.ts";
 import { eraseItem, trashItem } from "../src/trash.ts";
 import { google, png, sendUpload, stored } from "./provider.ts";
-import { bootstrap, site } from "./site.ts";
+import { bootstrap, org, site } from "./site.ts";
 
 // ADR 0013, ADR 0015. Quarantine lasts 24 hours. Observe only the external Drive.
 // https://developers.google.com/workspace/drive/api/reference/rest/v3/files/delete
@@ -113,8 +113,7 @@ test("a pinned avatar survives until the last referencing snapshot rotates", asy
 // https://developers.google.com/workspace/drive/api/reference/rest/v3/files/delete
 test("a draft upload eventually releases its bytes without touching a published File", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 2, 1, 12) });
-  const { env, messages } = await site();
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, admin: orgAdmin } = await org();
   const remote = google(t);
   await stored(env, orgAdmin, "常用图.png", png);
   const published = [...remote.objects.keys()];

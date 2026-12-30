@@ -84,42 +84,44 @@
 .reading .post-head + .opening {
   padding-top: 16px;
 }
-:where(.ProseMirror, .prose) :is(h1, h2, h3, h4, h5, h6) {
-  font-size: 17px;
-  line-height: 1.6;
-  font-weight: 600;
-  margin: 1em 0 0.4em;
-}
-:where(.ProseMirror, .prose) :is(h1, h2, h3, h4, h5, h6):first-child {
-  margin-top: 0;
-}
-:where(.ProseMirror, .prose) blockquote {
-  margin: 10px 0;
-  border-left: 2px solid var(--accent);
-  padding-left: 14px;
-}
-:where(.ProseMirror, .prose) pre {
-  background: var(--subtle);
-  margin: 10px 0;
-  padding: 12px;
-  overflow: auto;
-}
-:where(.ProseMirror, .prose) code {
-  font-family: var(--mono);
-  font-size: 0.94em;
-  background: var(--subtle);
-  padding: 2px 4px;
-}
-:where(.ProseMirror, .prose) table {
-  border-collapse: collapse;
-  margin: 12px 0;
-  width: 100%;
-  font-size: 14px;
-}
-:where(.ProseMirror, .prose) :is(th, td) {
-  padding: 9px 6px;
-  border: 1px solid var(--edge);
-  text-align: left;
+:where(.ProseMirror, .prose) {
+  & :is(h1, h2, h3, h4, h5, h6) {
+    font-size: 17px;
+    line-height: 1.6;
+    font-weight: 600;
+    margin: 1em 0 0.4em;
+    &:first-child {
+      margin-top: 0;
+    }
+  }
+  & blockquote {
+    margin: 10px 0;
+    border-left: 2px solid var(--accent);
+    padding-left: 14px;
+  }
+  & pre {
+    background: var(--subtle);
+    margin: 10px 0;
+    padding: 12px;
+    overflow: auto;
+  }
+  & code {
+    font-family: var(--mono);
+    font-size: 0.94em;
+    background: var(--subtle);
+    padding: 2px 4px;
+  }
+  & table {
+    border-collapse: collapse;
+    margin: 12px 0;
+    width: 100%;
+    font-size: 14px;
+  }
+  & :is(th, td) {
+    padding: 9px 6px;
+    border: 1px solid var(--edge);
+    text-align: left;
+  }
 }
 .prose thead tr,
 .ProseMirror tr:first-child {
@@ -683,12 +685,6 @@ dialog:has(.versions) {
     border-left: 2px solid var(--selected-border);
     margin-left: -6px;
     padding-left: 10px;
-  }
-  .object-card > .picture:focus-visible {
-    outline-offset: -2px;
-  }
-  .object-card:has(> .picture:focus-visible) {
-    border-color: var(--link);
   }
   :is(.reading article, .draft-entry) .photos {
     margin-top: 10px;

@@ -20,14 +20,11 @@ import { begin, chunk } from "../src/transfer.ts";
 import { bin, erase, eraseItem, restore, trashItem } from "../src/trash.ts";
 import { attachmentBlock, opening } from "./post-data.ts";
 import { google, png, sendUpload, stored, upload } from "./provider.ts";
-import { bootstrap, colleague, login, site } from "./site.ts";
+import { bootstrap, colleague, login, org, pair, site } from "./site.ts";
 
 // ADR 0013 and #107. Physical provider availability is irrelevant to Folder organization.
 test("contributors organize a Drive without cycles, cross-Space moves or overwrites", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const first = await bootstrap(env, messages);
-  const second = await colleague(setup, first);
+  const { env, admin: first, member: second } = await pair();
   const { id: space } = await createSpace(env, first, { name: "资料室" });
   const a = await folder(env, first, { space, name: "备选" });
   const b = await folder(env, second, { space, name: "正片", parent: a.id });
@@ -68,10 +65,8 @@ test("contributors organize a Drive without cycles, cross-Space moves or overwri
 
 // #100. Independently removed children still participate in the authority check.
 test("recursive Folder Trash checks every creator and preserves earlier removals", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const writer = await colleague(setup, orgAdmin);
+  const setup = await pair();
+  const { env, admin: orgAdmin, member: writer } = setup;
   const other = await colleague(setup, orgAdmin, "other@example.org");
   const root = await folder(env, writer, { space: "commons", name: "底稿" });
   const a = await folder(env, writer, { space: "commons", parent: root.id, name: "成果" });
@@ -105,10 +100,7 @@ test("recursive Folder Trash checks every creator and preserves earlier removals
 
 // ADR 0018. A parent's creator cannot undermine steward priority over a child.
 test("permanent Folder removal respects steward priority and scrubs the complete subtree", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const lead = await bootstrap(env, messages);
-  const writer = await colleague(setup, lead);
+  const { env, admin: lead, member: writer } = await pair();
   const root = await folder(env, writer, { space: "commons", name: "修订" });
   const child = await folder(env, writer, { space: "commons", parent: root.id, name: "底稿" });
   const receipt = await trashItem(env, lead, {
@@ -133,10 +125,7 @@ test("permanent Folder removal respects steward priority and scrubs the complete
 
 // #107. Even an empty Folder qualifies its creator for the exclusion warning.
 test("an empty Folder contributes to private conversion until permanently erased", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const writer = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member: writer } = await pair();
   const actor = (await home(env, orgAdmin)).me.id;
   const creator = (await home(env, writer)).me.id;
   const room = await createSpace(env, orgAdmin, { name: "展台" });
@@ -172,10 +161,7 @@ test("scheduled Folder expiry scrubs previous reasons without resetting the cloc
 
 // ADR 0013. An archived private source can be copied explicitly. The copy is independent.
 test("a confirmed copy survives erasure of its archived source and creates just one File", async (t) => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const owner = await bootstrap(env, messages);
-  const copier = await colleague(setup, owner);
+  const { env, admin: owner, member: copier } = await pair();
   const peer = (await home(env, copier)).me.id;
   const source = await createSpace(env, owner, { name: "私密草图", private: true });
   await membership(env, owner, { ...source, member: peer, add: true });
@@ -221,10 +207,8 @@ test("a confirmed copy survives erasure of its archived source and creates just 
 
 // #107. Two five-byte logical Files may share one original. Authority gates every usage figure.
 test("only stewards see logical bytes, including copies and recoverable Files", async (t) => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const writer = await colleague(setup, orgAdmin);
+  const setup = await pair();
+  const { env, admin: orgAdmin, member: writer } = setup;
   const room = await createSpace(env, writer, { name: "图集", private: true });
   const reader = await colleague(setup, orgAdmin, "reader@example.org");
   const member = (await home(env, reader)).me.id;
@@ -256,8 +240,7 @@ test("only stewards see logical bytes, including copies and recoverable Files", 
 
 // #96. A logical copy of an Attachment stays independent even after deleting a locked Post.
 test("copying a locked attachment and erasing its Post releases only the original", async (t) => {
-  const { env, messages } = await site();
-  const writer = await bootstrap(env, messages);
+  const { env, admin: writer } = await org();
   google(t);
   const file = await sendUpload(env, writer, "纸样.png", png, { kind: "attachment" });
   const head = await publish(env, writer, {
@@ -284,8 +267,7 @@ test("copying a locked attachment and erasing its Post releases only the origina
 
 // #107. Reauthorize the Post, not just its Space, before accepting a reply attachment.
 test("a locked Post prevents attachment chunks and new transfers until unlocked", async (t) => {
-  const { env, messages } = await site();
-  const writer = await bootstrap(env, messages);
+  const { env, admin: writer } = await org();
   google(t);
   const { post } = await publish(env, writer, opening("待确认"));
   const input = { ...upload("图样.png", png), kind: "attachment" as const, post };
@@ -310,8 +292,7 @@ test("a locked Post prevents attachment chunks and new transfers until unlocked"
 
 // #107. The source remains readable. Its old copy request has already taken effect.
 test("a late copy retry cannot recreate a purged File", async (t) => {
-  const { env, messages } = await site();
-  const owner = await bootstrap(env, messages);
+  const { env, admin: owner } = await org();
   google(t);
   const original = await stored(env, owner, "展架.png", png);
   const destination = { space: "commons", handle: original.handle };
@@ -335,8 +316,7 @@ test("a late copy retry cannot recreate a purged File", async (t) => {
 // #107: the second removal may have new descendants despite sharing the same Folder ID and time.
 test("an old Trash confirmation cannot destroy a newer removal of the same Folder", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 2) });
-  const { env, messages } = await site();
-  const owner = await bootstrap(env, messages);
+  const { env, admin: owner } = await org();
   const space = "commons";
   const a = await folder(env, owner, { name: "旧稿", space });
   await trashItem(env, owner, a);

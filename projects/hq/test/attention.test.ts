@@ -9,7 +9,7 @@ import { lock, posts, publish, readPost, revise } from "../src/posts.ts";
 import { archive, createSpace, follow } from "../src/spaces.ts";
 import { restore, trash, trashItem } from "../src/trash.ts";
 import { opening, prose } from "./post-data.ts";
-import { bootstrap, colleague, login, site } from "./site.ts";
+import { bootstrap, colleague, login, org, pair, site } from "./site.ts";
 
 function mention(member: string, entry: string, text = "请核对") {
   return {
@@ -29,10 +29,8 @@ function mention(member: string, entry: string, text = "请核对") {
 
 // ADR 0014 and 0018. A mention and a reply are one signal. A citation is none.
 test("unfollowed Posts still deliver direct signals and deduplicate reply mentions", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const first = await bootstrap(env, messages);
-  const second = await colleague(setup, first);
+  const setup = await pair();
+  const { env, admin: first, member: second } = setup;
   const third = await colleague(setup, first, "third@example.org", "沈行");
   const { id } = await createSpace(env, first, { name: "选片" });
   const head = await publish(env, first, opening("请选三张", id));
@@ -73,10 +71,7 @@ test("unfollowed Posts still deliver direct signals and deduplicate reply mentio
 
 // #107. A late acknowledgement applies to the displayed revision, not future replies.
 test("ambient activity starts on follow and acknowledgements never erase unseen replies", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const writer = await bootstrap(env, messages);
-  const member = await colleague(setup, writer);
+  const { env, admin: writer, member } = await pair();
   const room = await createSpace(env, writer, { name: "季刊" });
   const head = await publish(env, member, opening("初稿", room.id));
   const add = () => publish(env, writer, { ...opening("校对", room.id), post: head.post });
@@ -118,10 +113,7 @@ test("ambient activity starts on follow and acknowledgements never erase unseen 
 
 // #107, Attention. Restoring access never replays old unread signals.
 test("Trash and archive retire both classes of unread activity", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const writer = await bootstrap(env, messages);
-  const member = await colleague(setup, writer);
+  const { env, admin: writer, member } = await pair();
   const room = await createSpace(env, writer, { name: "校样" });
   await follow(env, member, { ...room, following: true });
   const head = await publish(env, member, opening("初稿", room.id));
@@ -179,10 +171,8 @@ test("the unread summary counts each Entry once across both classes and excludes
 // #107 and #101: the read barrier applies even before a successful expiry sweep.
 test("expiry hides every related reason from activity while cleanup is delayed", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 1) });
-  const setup = await site();
-  const { env, messages } = setup;
-  const lead = await bootstrap(env, messages);
-  const author = await colleague(setup, lead);
+  const setup = await pair();
+  const { env, admin: lead, member: author } = setup;
   const { post } = await publish(env, author, opening("内部讨论"));
   await lock(env, lead, { id: post, locked: true, reason: "锁定说明" });
   await trash(env, lead, { id: post, kind: "post", reason: "移除说明" });
@@ -197,10 +187,8 @@ test("expiry hides every related reason from activity while cleanup is delayed",
 // #107: a parent's deadline covers the subjects of older notices in its subtree.
 test("an expired parent also hides prior reasons for the children it removed", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 1) });
-  const setup = await site();
-  const { env, messages } = setup;
-  const lead = await bootstrap(env, messages);
-  const writer = await colleague(setup, lead);
+  const setup = await pair();
+  const { env, admin: lead, member: writer } = setup;
   const { post } = await publish(env, lead, opening("确认"));
   const { entry } = await publish(env, writer, { ...opening("旧图"), post });
   const receipt = await trash(env, lead, { kind: "entry", id: entry, reason: "请补署名" });
@@ -221,10 +209,8 @@ test("an expired parent also hides prior reasons for the children it removed", a
 
 // #107 and ADR 0018: equal replies need context, but a retracted opening supplies none.
 test("activity identifies a reply by only a visible opening", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const author = await bootstrap(env, messages);
-  const reader = await colleague(setup, author);
+  const setup = await pair();
+  const { env, admin: author, member: reader } = setup;
   const writer = await colleague(setup, author, "third@example.org", "沈行");
   const ferry = await publish(env, author, { ...opening("水声"), title: "渡口" });
   const market = await publish(env, author, opening("早市"));
@@ -246,9 +232,8 @@ test("activity identifies a reply by only a visible opening", async () => {
 
 // #107: a mention alone is a live opening. Use its current public name, never the email.
 test("a mention alone still identifies the Post across activity and listings", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const member = await bootstrap(env, messages);
+  const setup = await org();
+  const { env, admin: member } = setup;
   const peer = await colleague(setup, member, "lian@example.org", "连青");
   const { me } = await home(env, peer);
   const post = await publish(env, member, {
@@ -269,9 +254,8 @@ test("a mention alone still identifies the Post across activity and listings", a
 
 // ADR 0018: include readable citations in the excerpt, not stale copies of their targets.
 test("activity preserves the words around mentions and readable citations", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const author = await bootstrap(env, messages);
+  const setup = await org();
+  const { env, admin: author } = setup;
   const peer = await colleague(setup, author, "lian@example.org", "连青");
   const member = (await home(env, peer)).me.id;
   const head = await publish(env, author, opening("水声"));
@@ -289,9 +273,8 @@ test("activity preserves the words around mentions and readable citations", asyn
 
 // #107: two identical replies can come from different Members. Show only the current byline.
 test("unread signals use current bylines without directory details", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const me = await bootstrap(env, messages);
+  const setup = await org();
+  const { env, admin: me } = setup;
   const one = await colleague(setup, me, "one@example.org", "张晓");
   const two = await colleague(setup, me, "two@example.org", "赵宁");
   const { post } = await publish(env, me, opening("还有谁一起去？"));

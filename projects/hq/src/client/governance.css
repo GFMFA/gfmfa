@@ -1,6 +1,3 @@
-.organization h2 {
-  font-size: 25px;
-}
 :is(.organization, .space-management) a {
   font-size: 14px;
   text-decoration: none;
@@ -326,11 +323,6 @@
   .organization .list-row:has(.invitation-actions),
   .participants .list-row:has(.participant-actions) {
     padding-bottom: 8px;
-  }
-}
-@media (max-width: 767px) {
-  .organization h2 {
-    font-size: 21px;
   }
 }
 @media (max-width: 767px), (pointer: coarse) {

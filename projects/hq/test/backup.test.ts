@@ -12,7 +12,7 @@ import { archive, createSpace, dispose } from "../src/spaces.ts";
 import { erase } from "../src/trash.ts";
 import { opening } from "./post-data.ts";
 import { google, png, stored } from "./provider.ts";
-import { bootstrap, colleague, site } from "./site.ts";
+import { bootstrap, colleague, org, site } from "./site.ts";
 
 // #107. The daily backup is an operator-readable artifact. Verify it without using the writer.
 test("daily snapshots have independent content, identity, binary and audit evidence", async (t) => {
@@ -147,8 +147,7 @@ test("an operator refresh preserves seven different daily restore points", async
 
 // #107, ADR 0013. Only a non-resurrectable handle may remain in the binary manifest.
 test("disposal keeps a redaction barrier without the private Space or file name", async (t) => {
-  const { env, messages } = await site();
-  const lead = await bootstrap(env, messages);
+  const { env, admin: lead } = await org();
   google(t);
   const space = await createSpace(env, lead, { name: "摄影工作组", private: true });
   const item = await stored(env, lead, "布展图.png", png, space.id);

@@ -21,12 +21,11 @@ import { begin, chunk } from "../src/transfer.ts";
 import { erase } from "../src/trash.ts";
 import { attachmentBlock, opening, prose, referenceBlock } from "./post-data.ts";
 import { google, png, sendUpload, stored, upload } from "./provider.ts";
-import { bootstrap, colleague, site } from "./site.ts";
+import { bootstrap, colleague, org, pair, site } from "./site.ts";
 
 // #107 optional title, #96, retryable writes and ADR 0018. The same operation may arrive twice.
 test("one untitled Post appears once after a submission retry", async () => {
-  const { env, messages } = await site();
-  const member = await bootstrap(env, messages);
+  const { env, admin: member } = await org();
   const request = opening("南窗的光线适合拍摄。");
   const [a, b] = await Promise.all([publish(env, member, request), publish(env, member, request)]);
   assert.equal(a.seq, 1);
@@ -42,8 +41,7 @@ test("one untitled Post appears once after a submission retry", async () => {
 
 // ADR 0018. Direct replies and inline citations are independent relationships.
 test("concurrent replies receive unique chronological numbers and cannot target another Post", async () => {
-  const { env, messages } = await site();
-  const member = await bootstrap(env, messages);
+  const { env, admin: member } = await org();
   const first = await publish(env, member, { ...opening("天窗"), title: "取景" });
   const another = await publish(env, member, opening("楼下"));
   const reply = (label: string) => ({ ...opening(label), post: first.post, replyTo: first.entry });
@@ -86,10 +84,7 @@ test("concurrent replies receive unique chronological numbers and cannot target 
 
 // #107 stale edits. Stewardship never grants authorship.
 test("only the author can edit the current version and readers see title history", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const writer = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member: writer } = await pair();
   const first = await publish(env, writer, { ...opening("北门"), title: "集合地点" });
   const revised = { id: first.entry, title: "集合时间", version: 1, blocks: [prose("八点")] };
   await assert.rejects(revise(env, orgAdmin, revised));
@@ -108,8 +103,7 @@ test("only the author can edit the current version and readers see title history
 
 // #107 counts encoded bytes, not JS code units. 333334 Hanzi alone are 1000002 bytes.
 test("the encoded Entry size cap applies to publishing and editing", async () => {
-  const { env, messages } = await site();
-  const member = await bootstrap(env, messages);
+  const { env, admin: member } = await org();
   const large = opening("雨".repeat(333334));
   await assert.rejects(publish(env, member, large), /1 MB/);
   const kept = await publish(env, member, opening("小雨"));
@@ -126,10 +120,7 @@ test("the encoded Entry size cap applies to publishing and editing", async () =>
 
 // #96 quiet reactions: no participation, edit revision or read advancement.
 test("each reaction keeps its identity and never marks a Post read", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const member = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member } = await pair();
   const id = (await home(env, member)).me.id;
   const post = await publish(env, orgAdmin, opening("色样"));
   const symbol = "👀";
@@ -150,10 +141,7 @@ test("each reaction keeps its identity and never marks a Post read", async () =>
 
 // ADR 0017 and 0018. Locks freeze writing but not pin changes.
 test("locking freezes all contributions but allows explicit pinning and unlocking", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const writer = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member: writer } = await pair();
   const check = { ...prose(""), data: [{ kind: "check", text: "拍照", checked: false }] };
   const head = await publish(env, writer, { ...opening(""), blocks: [check] });
   const id = head.post;
@@ -179,8 +167,7 @@ test("locking freezes all contributions but allows explicit pinning and unlockin
 
 // #96. Pin order is independent of the order for regular Posts.
 test("three pins stay in pin order until an explicit unpin", async () => {
-  const { env, messages } = await site();
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, admin: orgAdmin } = await org();
   const ids: string[] = [];
   for (const item of ["甲", "乙", "丙", "丁", "戊"])
     ids.push((await publish(env, orgAdmin, opening(item))).post);
@@ -198,10 +185,7 @@ test("three pins stay in pin order until an explicit unpin", async () => {
 
 // #107: 30 replies per cursor, opening independent, authorize each page.
 test("a grouped page ends mid-chain and its cursor cannot outlive membership", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const reader = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member: reader } = await pair();
   const member = (await home(env, reader)).me.id;
   const room = await createSpace(env, orgAdmin, { name: "拼版", private: true });
   await membership(env, orgAdmin, { ...room, member, add: true });
@@ -242,10 +226,7 @@ test("a grouped page ends mid-chain and its cursor cannot outlive membership", a
 
 // #102. My Posts is a list of authored Posts in presently readable Spaces.
 test("My Posts excludes lost access and replies while retaining readable archives", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const writer = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member: writer } = await pair();
   const room = await createSpace(env, orgAdmin, { name: "取景", private: true });
   const member = (await home(env, writer)).me.id;
   await membership(env, orgAdmin, { ...room, member, add: true });
@@ -263,10 +244,7 @@ test("My Posts excludes lost access and replies while retaining readable archive
 
 // ADR 0013. An opaque Reference in an open Post never grants access to the source Space.
 test("Drive links resolve live across moves and an unavailable sibling survives a prose edit", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const peer = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member: peer } = await pair();
   const room = await createSpace(env, orgAdmin, { name: "未发布", private: true });
   const a = await folder(env, orgAdmin, { space: room.id, name: "原样" });
   const b = await folder(env, orgAdmin, { space: room.id, name: "收纳" });
@@ -288,10 +266,7 @@ test("Drive links resolve live across moves and an unavailable sibling survives 
 
 // #96 and #107. A completed draft attachment is claimable only once by its uploader.
 test("an attachment-only Post claims the completed upload without creating a Drive File", async (t) => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const writer = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member: writer } = await pair();
   google(t);
   const input = { ...upload("展签.png", png), kind: "attachment" as const };
   const draft = await begin(env, writer, input);
@@ -322,10 +297,7 @@ test("an attachment-only Post claims the completed upload without creating a Dri
 
 // #102. The first Entry never appears as a row or contributes to the Gallery count.
 test("Gallery counts and Table filters span all visible replies and re-evaluate live links", async (t) => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const reader = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member: reader } = await pair();
   google(t);
   const source = await createSpace(env, orgAdmin, { name: "内部取景", private: true });
   const change = { ...source, member: (await home(env, reader)).me.id };
@@ -406,8 +378,7 @@ test("a Table sentence resolves its visible citation and mention and filters on 
 
 // #107. A delayed request can arrive after the author erased the original submission.
 test("retrying a purged submission cannot publish it again", async () => {
-  const { env, messages } = await site();
-  const author = await bootstrap(env, messages);
+  const { env, admin: author } = await org();
   const draft = opening("废弃版");
   const head = await publish(env, author, draft);
   const followup = { ...opening("号码误植"), post: head.post };
@@ -422,8 +393,7 @@ test("retrying a purged submission cannot publish it again", async () => {
 
 // #107: a lost response does not authorize treating a new submission as the old one.
 test("reusing a successful submission with a new draft cannot acknowledge unseen changes", async () => {
-  const { env, messages } = await site();
-  const author = await bootstrap(env, messages);
+  const { env, admin: author } = await org();
   const initial = opening("第一次提交");
   const created = await publish(env, author, initial);
   const newer = { ...initial, blocks: [prose("尚未送达的新稿")] };
@@ -439,10 +409,7 @@ test("reusing a successful submission with a new draft cannot acknowledge unseen
 // #107 story 23: identify an attachment-only opening without inventing a title.
 // Earlier versions stay readable in history, never as a live preview.
 test("untitled photos keep their own labels and only current previews", async (t) => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const me = await bootstrap(env, messages);
-  const peer = await colleague(setup, me);
+  const { env, admin: me, member: peer } = await pair();
   google(t);
   const put = async (name: string) => {
     const { handle } = await sendUpload(env, me, name, png, { kind: "attachment" });
@@ -468,10 +435,7 @@ test("untitled photos keep their own labels and only current previews", async (t
 
 // #107: placeholders aren't authored words. The same literal in prose remains searchable.
 test("Table cannot match an unavailable reference by its generic label", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const owner = await bootstrap(env, messages);
-  const reader = await colleague(setup, owner);
+  const { env, admin: owner, member: reader } = await pair();
   const room = await createSpace(env, owner, { name: "未发布", private: true });
   const change = { id: room.id, member: (await home(env, reader)).me.id };
   await membership(env, owner, { ...change, add: true });
@@ -493,10 +457,7 @@ test("Table cannot match an unavailable reference by its generic label", async (
 
 // ADR 0013: a reference-only Post follows its target, including loss of access.
 test("a reference-only Post has a per-reader label in lists and activity", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const owner = await bootstrap(env, messages);
-  const peer = await colleague(setup, owner);
+  const { env, admin: owner, member: peer } = await pair();
   const room = await createSpace(env, owner, { name: "现场", private: true });
   const change = { id: room.id, member: (await home(env, peer)).me.id };
   await membership(env, owner, { ...change, add: true });
@@ -517,9 +478,8 @@ test("a reference-only Post has a per-reader label in lists and activity", async
 
 // #107: live public bylines disambiguate duplicate titles, even after a profile change.
 test("a Space distinguishes same-titled Posts by their authors' current names", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const me = await bootstrap(env, messages);
+  const setup = await org();
+  const { env, admin: me } = setup;
   const first = await colleague(setup, me, "wang@example.org", "王晓");
   const second = await colleague(setup, me, "xu@example.org", "徐川");
   const add = (member: string) => publish(env, member, { ...opening("六点"), title: "南岸" });
@@ -542,10 +502,7 @@ test("a Space distinguishes same-titled Posts by their authors' current names", 
 
 // #107: citation previews must follow the same live target as the reader's list.
 test("a reader sees the same link excerpt across choosing and reading citations", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const owner = await bootstrap(env, messages);
-  const reader = await colleague(setup, owner);
+  const { env, admin: owner, member: reader } = await pair();
   const room = await createSpace(env, owner, { name: "未公开", private: true });
   const person = { id: room.id, member: (await home(env, reader)).me.id };
   await membership(env, owner, { ...person, add: true });
@@ -580,9 +537,8 @@ test("a reader sees the same link excerpt across choosing and reading citations"
 
 // #107: a live first line must retain both the text and the current mention.
 test("labels keep the wording around a mention in lists, activity and citations", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const me = await bootstrap(env, messages);
+  const setup = await org();
+  const { env, admin: me } = setup;
   const peer = await colleague(setup, me, "other@example.org", "连青");
   const person = (await home(env, peer)).me;
   const head = await publish(env, me, {
@@ -632,8 +588,7 @@ test("labels keep the wording around a mention in lists, activity and citations"
 test("active order uses the visible reply time and forgets a removed reply", async (t) => {
   const start = Date.UTC(2027, 2, 8, 7);
   t.mock.timers.enable({ apis: ["Date"], now: start });
-  const { env, messages } = await site();
-  const owner = await bootstrap(env, messages);
+  const { env, admin: owner } = await org();
   const a = await publish(env, owner, opening("沿岸的声音"));
   t.mock.timers.tick(60_000);
   const b = await publish(env, owner, opening("周末选片"));

@@ -6,14 +6,11 @@ import { completeOperatorRecovery, startOperatorRecovery } from "../src/operatio
 import { audit, pause, reopen, revokeIncident } from "../src/operations/control.ts";
 import { createSpace } from "../src/spaces.ts";
 import { exchange, google, png, stored } from "./provider.ts";
-import { bootstrap, codeFor, colleague, login, noWrites, site } from "./site.ts";
+import { codeFor, login, noWrites, org, pair } from "./site.ts";
 
 // #107 emergency response and ADR 0015. Suspension is independent of the ledger.
 test("an emergency closes both hosts during a ledger outage and requires revocation evidence", async (t) => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const member = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member } = await pair();
   const id = (await home(env, member)).me.id;
   google(t);
   const { handle } = await stored(env, orgAdmin, "最新排期.png", png);
@@ -38,10 +35,7 @@ test("an emergency closes both hosts during a ledger outage and requires revocat
 // #107. Operator receives the Org Admin's request over an existing trusted route.
 // A failed ledger write keeps both hosts closed. A committed deactivation permits reopening.
 test("emergency recovery needs an active Org Admin and a verified durable revocation", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const lead = await bootstrap(env, messages);
-  const peer = await colleague(setup, lead);
+  const { env, admin: lead, member: peer } = await pair();
   const orgAdmin = (await home(env, lead)).me.id;
   const incident = (await home(env, peer)).me.id;
   await pause(env, { incident });
@@ -67,9 +61,8 @@ test("emergency recovery needs an active Org Admin and a verified durable revoca
 
 // #101. The only Org Admin is recovered in place, with the same private-access reset.
 test("sole Org Admin recovery requires independent proof and a fresh mailbox", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
+  const setup = await org();
+  const { env, messages, admin: orgAdmin } = setup;
   const incident = (await home(env, orgAdmin)).me.id;
   const space = await createSpace(env, orgAdmin, { name: "试印", private: true });
   await pause(env, { incident });

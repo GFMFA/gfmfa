@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { app, google, upload } from "./provider.ts";
-import { bootstrap, site } from "./site.ts";
+import { bootstrap, org, site } from "./site.ts";
 
 // #107. Use the actual upload boundary, including same-origin credentials and byte ranges.
 // See provider.ts for the independent protocol examples.
@@ -79,8 +79,7 @@ test("409 reconciliation requires exact size and SHA-256, including after a lost
 
 // #107 and manage-uploads: a 308 with no Range has acknowledged zero bytes.
 test("a partial batch persists across restart, verifies reselection and can be closed", async (t) => {
-  const { env, messages } = await site();
-  const token = await bootstrap(env, messages);
+  const { env, admin: token } = await org();
   const options: { interrupt?: number } = {};
   google(t, options);
   const client = app(env, token);
@@ -145,8 +144,7 @@ test("physical capacity errors disclose neither account usage nor provider detai
 // https://developers.google.com/workspace/drive/api/guides/manage-uploads#resumable
 test("an expired relay can restart after a matching reselection without losing its batch", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 2, 3, 10) });
-  const { env, messages } = await site();
-  const token = await bootstrap(env, messages);
+  const { env, admin: token } = await org();
   const client = app(env, token);
   google(t);
   const bytes = new TextEncoder().encode("again");

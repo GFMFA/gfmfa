@@ -11,9 +11,9 @@ import {
 import type { DriveItem, Member, Post } from "./records.ts";
 import {
   access,
+  canRead,
   memberTx,
   readAccess,
-  readableSpaces,
   readSpace,
   spaceTx,
   summary,
@@ -187,22 +187,10 @@ export async function drive(env: Env, token: string, input: Path & { item?: stri
   });
 }
 
-export async function resolveItems(
-  tx: Change,
-  member: Member,
-  ids: string[],
-  visibleSpaces?: string[],
-) {
+export async function resolveItems(tx: Change, member: Member, ids: string[]) {
   if (!ids.length) return {} as Record<string, DriveItem>;
-  const spaces = visibleSpaces ?? (await readableSpaces(tx, member));
-  const links = await tx.list(
-    "item",
-    `id IN (SELECT value FROM json_each(?))
-   AND space IN (SELECT value FROM json_each(?))
-   AND removed IS NULL`,
-    JSON.stringify([...new Set(ids)]),
-    JSON.stringify(spaces),
-  );
+  const spaces = (await tx.list("space")).filter((s) => canRead(s, member)).map((s) => s.id);
+  const links = parseRows<DriveItem>((await tx.batch([tx.itemsIn(ids, spaces)]))[0]);
   return Object.fromEntries(links.map((item) => [item.id, item]));
 }
 

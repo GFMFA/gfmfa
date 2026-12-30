@@ -20,14 +20,11 @@ import {
 } from "../src/spaces.ts";
 import { erase, trash } from "../src/trash.ts";
 import { opening } from "./post-data.ts";
-import { bootstrap, colleague, login, noWrites, site } from "./site.ts";
+import { colleague, login, noWrites, pair } from "./site.ts";
 
 // ADR 0008, 0010, 0017. Space names cannot reveal that another private Space exists.
 test("ordinary Members create Spaces without exposing private names to Org Admins", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const member = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member } = await pair();
   const closed = await createSpace(env, member, {
     name: "冬季预算",
     private: true,
@@ -58,10 +55,8 @@ test("ordinary Members create Spaces without exposing private names to Org Admin
 
 // ADR 0017. Archive frees only the open name and freezes ordinary writes.
 test("archives retain access and follows and require a free name on return", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const member = await colleague(setup, orgAdmin);
+  const setup = await pair();
+  const { env, admin: orgAdmin, member } = setup;
   const space = await createSpace(env, member, { name: "春展" });
   await follow(env, orgAdmin, { ...space, following: true });
   assert.equal((await overview(env, orgAdmin, space)).following, true);
@@ -90,10 +85,7 @@ test("archives retain access and follows and require a free name on return", asy
 
 // #107 private removal, case 1. Membership loss removes discovery and activity.
 test("a removed Member loses the Space and all private activity, including on re-entry", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const member = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member } = await pair();
   const id = (await home(env, member)).me.id;
   const space = await createSpace(env, orgAdmin, { name: "审稿室", private: true });
   const change = { ...space, member: id };
@@ -119,10 +111,7 @@ test("a removed Member loses the Space and all private activity, including on re
 
 // #107 private removal, case 4. A failed append must leave access unchanged.
 test("a failed external record protects private removal and voluntary departure", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const first = await bootstrap(env, messages);
-  const other = await colleague(setup, first);
+  const { env, admin: first, member: other } = await pair();
   const space = await createSpace(env, first, { name: "校对", private: true });
   const member = (await home(env, other)).me.id;
   await membership(env, first, { ...space, member, add: true });
@@ -139,10 +128,7 @@ test("a failed external record protects private removal and voluntary departure"
 
 // ADR 0017. Voluntary handover is mandatory only in a populated private Space.
 test("private stewardship requires handover while open manager loss preserves follows", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const creator = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member: creator } = await pair();
   const a = (await home(env, orgAdmin)).me.id;
   const c = (await home(env, creator)).me.id;
   const room = await createSpace(env, creator, { name: "校样", private: true });
@@ -163,10 +149,8 @@ test("private stewardship requires handover while open manager loss preserves fo
 
 // ADR 0012, 0014 and 0016. The earliest remaining Member succeeds even in an archive.
 test("deactivation promotes the earliest private Member and resets archived open follows", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const creator = await colleague(setup, orgAdmin);
+  const setup = await pair();
+  const { env, admin: orgAdmin, member: creator } = setup;
   const earlier = await colleague(setup, orgAdmin, "lin@example.org");
   const id = (await home(env, creator)).me.id;
   const space = await createSpace(env, creator, { name: "归档校样", private: true });
@@ -191,10 +175,7 @@ test("deactivation promotes the earliest private Member and resets archived open
 
 // #100. Private Spaces without Members have exactly four visible fields.
 test("sole departure and deactivation orphan private Spaces for confirmed blind disposal", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const member = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member } = await pair();
   const a = await createSpace(env, member, { name: "保密文件", private: true });
   const b = await createSpace(env, member, { name: "二期", private: true });
   await assert.rejects(leave(env, member, a));
@@ -220,10 +201,7 @@ test("sole departure and deactivation orphan private Spaces for confirmed blind 
 
 // ADR 0017. The fallback Org Admin gains no private access by converting.
 test("a fallback steward converts an open Space with an explicit eligible roster", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const member = await colleague(setup, orgAdmin);
+  const { env, admin: orgAdmin, member } = await pair();
   const person = (await home(env, member)).me.id;
   const room = await createSpace(env, member, { name: "招标" });
   await follow(env, member, { ...room, following: true });
@@ -241,10 +219,8 @@ test("a fallback steward converts an open Space with an explicit eligible roster
 
 // ADR 0017. Count recoverable work. A newly excluded author requires another decision.
 test("conversion recalculates the exact contributors on commit without exposing past erasure", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const orgAdmin = await bootstrap(env, messages);
-  const writer = await colleague(setup, orgAdmin);
+  const setup = await pair();
+  const { env, admin: orgAdmin, member: writer } = setup;
   const peer = await colleague(setup, orgAdmin, "later@example.org");
   const a = (await home(env, orgAdmin)).me.id;
   const w = (await home(env, writer)).me.id;
@@ -273,10 +249,7 @@ test("conversion recalculates the exact contributors on commit without exposing 
 
 // #107: retain the first rename even when another Space Manager updates an older form.
 test("a stale Space description cannot overwrite a peer's new name", async () => {
-  const setup = await site();
-  const { env, messages } = setup;
-  const creator = await bootstrap(env, messages);
-  const other = await colleague(setup, creator);
+  const { env, admin: creator, member: other } = await pair();
   const room = await createSpace(env, creator, { name: "春季项目" });
   await manager(env, creator, { ...room, member: (await home(env, other)).me.id, appoint: true });
   const old = await overview(env, other, room);

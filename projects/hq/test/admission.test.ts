@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { home, join, requestCode, verifyCode } from "../src/admission.ts";
-import { bootstrap, codeFor, site } from "./site.ts";
+import { codeFor, org, site } from "./site.ts";
 
 // #107 Admission, #92, #94. Only the recipient gets the code.
 test("the configured first Member receives a six-digit code in a branded email", async () => {
@@ -38,8 +38,7 @@ test("one verified recipient establishes Commons and one Org Admin exactly once"
 
 // #107 Admission. Configuration is not the bootstrap seal.
 test("restarting with a different first address cannot reopen admission", async () => {
-  const { env, messages } = await site();
-  const first = await bootstrap(env, messages);
+  const { env, messages, admin: first } = await org();
   const restart = { ...env, OWNER: "other@example.org" };
   const denied = await requestCode(restart, { email: restart.OWNER });
   const known = await requestCode(restart, { email: env.OWNER });

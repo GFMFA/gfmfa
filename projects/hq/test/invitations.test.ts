@@ -2,12 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { home, join, requestCode, verifyCode } from "../src/admission.ts";
 import { invitations, invite, revoke } from "../src/invitations.ts";
-import { bootstrap, codeFor, site } from "./site.ts";
+import { bootstrap, codeFor, org, site } from "./site.ts";
 
 // #107 Admission and ADR 0016. Verification alone cannot spend a use.
 test("two verified recipients race for one ordinary membership", async () => {
-  const { env, messages } = await site();
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, messages, admin: orgAdmin } = await org();
   const { link } = await invite(env, orgAdmin, { note: "外拍组" });
   const invitation = new URL(link).pathname.split("/").at(-1);
   assert.ok(invitation);
@@ -40,8 +39,7 @@ test("two verified recipients race for one ordinary membership", async () => {
 
 // #91, ADR 0016. A link and inbox verification bind to the same invitation at commit.
 test("bound invitations mail the link without notes and can be revoked after verification", async () => {
-  const { env, messages } = await site();
-  const orgAdmin = await bootstrap(env, messages);
+  const { env, messages, admin: orgAdmin } = await org();
   const email = "chen@example.org";
   const { link, id } = await invite(env, orgAdmin, { email, note: "待定摄影师" });
   const message = messages.find((m) => m.to === email);
