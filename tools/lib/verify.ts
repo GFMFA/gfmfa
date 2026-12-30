@@ -187,9 +187,15 @@ export async function runTests(repoRoot: string): Promise<void> {
   }
 }
 
-type Baseline = "all" | "local" | "structural" | string[];
+export type Baseline = "all" | "local" | "structural" | string[];
 
-function impacted(root: string, baseline: Baseline) {
+interface ImpactScope {
+  readonly projects: ReadonlySet<string>;
+  readonly includeTools: boolean;
+  readonly docsOnly: boolean;
+}
+
+function listChangedFiles(root: string, baseline: Baseline): string[] | undefined {
   if (baseline === "all" || baseline === "structural") return;
   const commands =
     baseline === "local"
@@ -197,24 +203,51 @@ function impacted(root: string, baseline: Baseline) {
           ["diff", "--no-renames", "--name-only", "-z", "HEAD", "--"],
           ["ls-files", "--others", "--exclude-standard", "-z"],
         ]
-      : baseline.map((base) => ["diff", "--no-renames", "--name-only", "-z", base, "HEAD", "--"]);
-  const projects = new Set<string>();
+      : baseline.map((base) => [
+          "diff",
+          "--no-renames",
+          "--name-only",
+          "-z",
+          `${base}...HEAD`,
+          "--",
+        ]);
+  const files: string[] = [];
   for (const args of commands) {
     const diff = gitText(args, { cwd: root });
     if (diff.returncode !== 0) return;
-    for (const file of diff.stdout.split("\0").filter(Boolean)) {
-      const [prefix, name] = file.split("/");
-      if (prefix !== "projects" || !name) return;
-      projects.add(name);
-    }
+    files.push(...diff.stdout.split("\0").filter(Boolean));
   }
-  if (!projects.size) return;
+  return files;
+}
+
+function hasWorkspaceDependency(root: string): boolean {
   for (const name of discoverProjectDirs(root)) {
     const pkg = join(root, "projects", name, "package.json");
-    if (existsSync(pkg) && readFileSync(pkg, "utf8").includes("workspace:")) return;
+    if (existsSync(pkg) && readFileSync(pkg, "utf8").includes("workspace:")) return true;
   }
-  return projects;
+  return false;
 }
+
+function impacted(root: string, baseline: Baseline): ImpactScope | undefined {
+  const files = listChangedFiles(root, baseline);
+  if (!files || files.length === 0) return;
+  const projects = new Set<string>();
+  let includeTools = false;
+  for (const file of files) {
+    if (file.startsWith(".github/")) return;
+    if (/\.md$/i.test(file)) continue;
+    if (file.startsWith("tools/")) {
+      includeTools = true;
+      continue;
+    }
+    const [prefix, name] = file.split("/");
+    if (prefix !== "projects" || !name) return;
+    projects.add(name);
+  }
+  if (projects.size > 0 && hasWorkspaceDependency(root)) return;
+  return { projects, includeTools, docsOnly: !includeTools && projects.size === 0 };
+}
+
 export async function runVerify(repoRoot: string, baseline: Baseline = "local"): Promise<void> {
   const scope = impacted(repoRoot, baseline);
   const entries = listWorkspaceEntries(repoRoot);
@@ -234,7 +267,11 @@ export async function runVerify(repoRoot: string, baseline: Baseline = "local"):
         }),
     },
     ...discoverTsConfigs(repoRoot)
-      .filter((path) => !scope || scope.has(path.split("/")[1]))
+      .filter((configPath) => {
+        if (!scope || scope.docsOnly) return true;
+        if (configPath === "tsconfig.json") return scope.includeTools;
+        return scope.projects.has(configPath.split("/")[1] ?? "");
+      })
       .map((configPath) => ({
         label: `tsc (${configPath})`,
         run: () =>
@@ -246,11 +283,12 @@ export async function runVerify(repoRoot: string, baseline: Baseline = "local"):
   ];
 
   const behavioralTasks =
-    baseline === "structural"
+    baseline === "structural" || scope?.docsOnly
       ? []
-      : discoverTestTasks(repoRoot).filter(
-          (task) => !scope || (task.project && scope.has(task.project)),
-        );
+      : discoverTestTasks(repoRoot).filter((task) => {
+          if (!scope) return true;
+          return task.project ? scope.projects.has(task.project) : scope.includeTools;
+        });
 
   const allFailures = await runTasksConcurrently([...staticTasks, ...behavioralTasks]);
   if (allFailures.length > 0) {

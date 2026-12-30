@@ -1,6 +1,6 @@
 # Release HQ
 
-Merges to `main` that touch HQ or shared workspace inputs trigger [the HQ workflow](../../../.github/workflows/hq.yml). The workflow runs typecheck, build, unit tests, Chromium browser tests, D1 migrations, and a Worker deploy that keeps existing Cloudflare Worker secrets intact. First-time provisioning, database cutover, and secret rotation run locally from `projects/hq`.
+Merges to `main` that touch HQ runtime, browser test, or shared workspace inputs trigger [the HQ workflow](../../../.github/workflows/hq.yml). The workflow runs typecheck, build, unit tests, Chromium browser tests, D1 migrations, and a Worker deploy that keeps existing Cloudflare Worker secrets intact. First-time provisioning, database cutover, and secret rotation run locally from `projects/hq`.
 
 Keep a private inventory of the Cloudflare account, resource identifiers, domains, sender, Google OAuth grant, and operator custody outside this repository. Keep all credentials out of Git, build logs, and public issues.
 

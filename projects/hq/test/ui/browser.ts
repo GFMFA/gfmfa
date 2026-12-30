@@ -1,11 +1,28 @@
 import { once } from "node:events";
 import { createServer } from "node:https";
 import { join, resolve } from "node:path";
-import type { TestContext } from "node:test";
-import { type Browser, chromium, type Page } from "playwright";
+import { after, type TestContext } from "node:test";
+import { type Browser, type BrowserContext, chromium, type Page } from "playwright";
 import { generate } from "selfsigned";
 import worker from "../../src/index.ts";
 import { bootstrap, site } from "../site.ts";
+
+let sharedBrowser: Promise<Browser> | undefined;
+function getBrowser(): Promise<Browser> {
+  if (!sharedBrowser) {
+    sharedBrowser = chromium.launch({ args: ["--no-proxy-server"] }).catch((err) => {
+      sharedBrowser = undefined;
+      throw err;
+    });
+  }
+  return sharedBrowser;
+}
+after(async () => {
+  if (!sharedBrowser) return;
+  const browser = await sharedBrowser;
+  sharedBrowser = undefined;
+  await browser.close();
+});
 
 let certPromise: ReturnType<typeof generate> | undefined;
 function localCert() {
@@ -65,10 +82,15 @@ export async function visit(t: TestContext, phone = false) {
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  let opened: Browser | undefined;
+  const contexts: BrowserContext[] = [];
   t.after(async () => {
     try {
-      await opened?.close();
+      await Promise.allSettled(
+        contexts.map(async (ctx) => {
+          await ctx.unrouteAll({ behavior: "ignoreErrors" });
+          await ctx.close();
+        }),
+      );
     } finally {
       server.close();
       server.closeAllConnections();
@@ -79,15 +101,36 @@ export async function visit(t: TestContext, phone = false) {
   if (!address || typeof address === "string") throw new Error("Missing test port");
   env.MEDIA_ORIGIN = `https://media.hq.localhost:${address.port}`;
   env.ORIGIN = `https://app.hq.localhost:${address.port}`;
-  const browser = await chromium.launch({ args: ["--no-proxy-server"] });
-  opened = browser;
-  const page = await browser.newPage({
+  const rawBrowser = await getBrowser();
+  const context = await rawBrowser.newContext({
     ignoreHTTPSErrors: true,
     locale: "zh-CN",
     colorScheme: phone ? "dark" : "light",
     isMobile: phone,
     hasTouch: phone,
     viewport: phone ? { width: 375, height: 812 } : { width: 1440, height: 940 },
+  });
+  contexts.push(context);
+  const page = await context.newPage();
+  const browser = new Proxy(rawBrowser, {
+    get(target, prop) {
+      if (prop === "newPage") {
+        return async (...args: Parameters<Browser["newPage"]>) => {
+          const extraPage = await target.newPage(...args);
+          contexts.push(extraPage.context());
+          return extraPage;
+        };
+      }
+      if (prop === "newContext") {
+        return async (...args: Parameters<Browser["newContext"]>) => {
+          const extraCtx = await target.newContext(...args);
+          contexts.push(extraCtx);
+          return extraCtx;
+        };
+      }
+      const value = Reflect.get(target, prop);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
   });
   page.setDefaultTimeout(7000);
   page.on("pageerror", (error) => console.error(error));
