@@ -1,7 +1,8 @@
 import type { EditorView } from "prosemirror-view";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import type { Calls } from "../http.ts";
 import type { Entry } from "../records.ts";
-import { call, useLoad } from "./api.ts";
+import { call, HttpError, useLoad } from "./api.ts";
 import { ErrorText, FormDialog, hidePopover, MoreIcon, Popover } from "./Controls.tsx";
 import { useReturnToWriting } from "./draft.ts";
 import { type EditorStyles, format, insert, plainTextOnly, relabel, tokens } from "./editor.ts";
@@ -9,6 +10,39 @@ import { Picker } from "./Picker.tsx";
 import { glideHandlers, Icon } from "./ui.tsx";
 
 type Trigger = "" | "@" | "#" | "link";
+
+function collectTargets(views: Map<string, EditorView>) {
+  const members = new Set<string>();
+  const entries = new Set<string>();
+  for (const view of views.values()) {
+    for (const { item } of tokens(view)) {
+      if (item.kind === "mention") members.add(item.member);
+      else entries.add(item.entry);
+    }
+  }
+  return { members: [...members], entries: [...entries] };
+}
+
+function labels(ids: string[], prefix: "@" | "#", values?: Record<string, string | number>) {
+  return new Map(ids.map((id) => [id, values?.[id] ? prefix + values[id] : "此内容不可用"]));
+}
+
+async function resolveTargets(input: Calls["draftLabels"]["input"]) {
+  try {
+    return await call("draftLabels", input);
+  } catch (e) {
+    if (!(e instanceof HttpError && e.status === 404 && !e.action)) throw e;
+  }
+  const { members, citations } = input;
+  const [people, rows] = await Promise.all([
+    members.length ? call("directory", {}) : [],
+    citations ? call("citations", { id: citations.id, before: citations.before }) : [],
+  ]);
+  return {
+    names: Object.fromEntries(people.map((p) => [p.id, p.displayName || p.realName])),
+    numbers: Object.fromEntries(rows.map((row) => [row.id, row.seq])),
+  };
+}
 
 export function DraftTargets({
   views,
@@ -21,23 +55,23 @@ export function DraftTargets({
     let revision = 0;
     async function refresh() {
       const current = ++revision;
-      const targets = [...views.current.values()].flatMap(tokens);
-      if (!targets.length) return;
+      const { members, entries } = collectTargets(views.current);
+      if (!members.length && !entries.length) return change("");
+      let result: Calls["draftLabels"]["output"] | undefined;
+      let message = "";
       try {
-        const [people, rows] = await Promise.all([
-          targets.some(({ item }) => item.kind === "mention") ? call("directory", {}) : [],
-          post && targets.some(({ item }) => item.kind === "citation")
-            ? call("citations", { id: post, before })
-            : [],
-        ]);
-        if (current !== revision) return;
-        const names = new Map(people.map((p) => [p.id, `@${p.displayName || p.realName}`]));
-        const numbers = new Map(rows.map((row) => [row.id, `#${row.seq}`]));
-        for (const view of views.current.values()) relabel(view, names, numbers);
-        change("");
+        result = await resolveTargets({
+          members,
+          citations: post && entries.length ? { id: post, before, entries } : undefined,
+        });
       } catch (e) {
-        if (current === revision) change((e as Error).message);
+        message = (e as Error).message;
       }
+      if (current !== revision) return;
+      const names = labels(members, "@", result?.names);
+      const numbers = labels(entries, "#", result?.numbers);
+      for (const view of views.current.values()) relabel(view, names, numbers);
+      change(message);
     }
     retry.current = refresh;
     void refresh();

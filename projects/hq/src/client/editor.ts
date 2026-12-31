@@ -290,10 +290,10 @@ export function relabel(
   const tr = view.state.tr;
   for (const token of tokens(view)) {
     const { item, position } = token;
-    const label =
-      (item.kind === "mention" ? names.get(item.member) : numbers.get(item.entry)) ??
-      "此内容不可用";
-    if (label !== token.label) tr.setNodeMarkup(position, undefined, { item, label });
+    // Tokens inserted since the request already carry their picker label.
+    const label = item.kind === "mention" ? names.get(item.member) : numbers.get(item.entry);
+    if (label !== undefined && label !== token.label)
+      tr.setNodeMarkup(position, undefined, { item, label });
   }
   if (tr.docChanged) view.dispatch(tr.setMeta("addToHistory", false));
 }

@@ -6,6 +6,7 @@ export class NetworkError extends Error {}
 export class HttpError extends Error {
   status: number;
   suggestedName?: string;
+  action?: string;
   constructor(status: number, message: string, suggestedName?: string) {
     super(message);
     this.status = status;
@@ -16,8 +17,14 @@ export class HttpError extends Error {
     if (!response.headers.get("content-type")?.includes("application/json"))
       return new HttpError(response.status, fallback);
     try {
-      const body = await response.json<{ error: string; suggestedName?: string }>();
-      return new HttpError(response.status, body.error || fallback, body.suggestedName);
+      const body = await response.json<{
+        error: string;
+        suggestedName?: string;
+        action?: string;
+      }>();
+      const error = new HttpError(response.status, body.error || fallback, body.suggestedName);
+      error.action = body.action;
+      return error;
     } catch {
       // The body may contain private content. Keep the status for access checks.
       console.warn("Unreadable HQ error response.", response.status);
@@ -66,7 +73,8 @@ export async function call<K extends keyof Calls>(
   input: Calls[K]["input"],
 ): Promise<Calls[K]["output"]> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  const scopeSent = !!currentScope && NAV_READS.has(name);
+  const readsDirectory = name === "draftLabels" && "members" in input && input.members.length > 0;
+  const scopeSent = !!currentScope && (NAV_READS.has(name) || readsDirectory);
   if (scopeSent) headers["X-HQ-Scope"] = currentScope;
   let response: Response;
   try {

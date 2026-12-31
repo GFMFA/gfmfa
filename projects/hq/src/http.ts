@@ -11,6 +11,7 @@ import {
   requireThat,
 } from "./database.ts";
 import { directory, editProfile, roster } from "./directory.ts";
+import { draftLabels } from "./draft-labels.ts";
 import { drive, folder, links, organize } from "./drive.ts";
 import { changeEmail, finishRecovery, startChange, startRecovery } from "./email.ts";
 import { invitations, invite, revoke } from "./invitations.ts";
@@ -128,6 +129,13 @@ const actions = {
         .optional(),
     }),
     links,
+  ),
+  draftLabels: action(
+    z.strictObject({
+      members: group,
+      citations: byId.extend({ entries: group, before: z.int().positive().optional() }).optional(),
+    }),
+    draftLabels,
   ),
   folder: action(destination.extend({ name: itemName }), folder),
   organize: action(byId.extend({ name: itemName, version, parent: z.uuid().optional() }), organize),
@@ -289,7 +297,15 @@ async function json(request: Request) {
   }
 }
 
-const NAV_READS = new Set(["posts", "readPost", "drive", "directory", "activity", "myPosts"]);
+const NAV_READS = new Set([
+  "posts",
+  "readPost",
+  "drive",
+  "directory",
+  "activity",
+  "myPosts",
+  "draftLabels",
+]);
 const ATTENTION_WRITES = new Set(["acknowledge", "follow", "trash", "erase", "archive", "leave"]);
 
 async function resolveNavScope(
@@ -427,6 +443,8 @@ export async function endpoint(
       {
         error: expected ? error.message : "暂时无法完成操作，请稍后重试。",
         suggestedName: expected ? error.suggestedName : undefined,
+        // Distinguish a denied Post from an older Worker's unknown-action 404.
+        action: name === "draftLabels" ? name : undefined,
       },
       { status: expected ? error.status : 503, headers },
     );
