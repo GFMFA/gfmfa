@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
+import type { Route } from "playwright";
 import { home } from "../../src/admission.ts";
 import { deactivate } from "../../src/members.ts";
 import { publish } from "../../src/posts.ts";
@@ -32,36 +33,57 @@ async function savedReply(t: TestContext) {
   return { page, env, writer, person, head, reply, button, editor, add };
 }
 
+async function resumingReply(t: TestContext) {
+  const draft = await savedReply(t);
+  const pending = Promise.withResolvers<Route>();
+  await draft.page.route(labels, (route) => pending.resolve(route), { times: 1 });
+  await draft.button("写回复").click();
+  return { ...draft, lookup: await pending.promise };
+}
+
 // ADR 0018. A reply can change while its saved mentions and citations are resolving.
 test("resuming resolves only draft IDs and preserves new selections during lookup", async (t) => {
-  const { page, person, head, reply, button, editor, add } = await savedReply(t);
+  const { page, person, head, reply, editor, add, lookup } = await resumingReply(t);
   const saved = await page.evaluate(() => JSON.stringify(localStorage));
   assert.doesNotMatch(saved, /李澄|#2/);
-  const release = Promise.withResolvers<void>();
-  await page.route(
-    labels,
-    async (route) => {
-      await release.promise;
-      await route.continue();
-    },
-    { times: 1 },
-  );
-  try {
-    const pending = page.waitForRequest(labels);
-    await button("写回复").click();
-    assert.deepEqual((await pending).postDataJSON(), {
-      members: [person.id],
-      citations: { id: head.post, entries: [reply.entry] },
-    });
-    await add(/李文/, 1);
-    release.resolve();
-    await editor.getByText("@李澄", { exact: true }).waitFor();
-    for (const label of ["#1", "@李文", "#2"]) {
-      assert.equal(await editor.getByText(label, { exact: true }).count(), 1);
-    }
-  } finally {
-    release.resolve();
+  assert.deepEqual(lookup.request().postDataJSON(), {
+    members: [person.id],
+    citations: { id: head.post, entries: [reply.entry] },
+  });
+  await add(/李文/, 1);
+  await lookup.continue();
+  await editor.getByText("@李澄", { exact: true }).waitFor();
+  for (const label of ["#1", "@李文", "#2"]) {
+    assert.equal(await editor.getByText(label, { exact: true }).count(), 1);
   }
+});
+
+test("a dropped lookup preserves newer selections of the same targets until retry", async (t) => {
+  const { page, button, editor, add, lookup } = await resumingReply(t);
+  await add(/李澄/, 2);
+  await lookup.abort();
+  await button("重试").waitFor();
+  const tokens = editor.locator(".semantic");
+  assert.deepEqual((await tokens.allTextContents()).sort(), [
+    "#2",
+    "@李澄",
+    "此内容不可用",
+    "此内容不可用",
+  ]);
+  const retry = page.waitForRequest(labels);
+  await button("重试").click();
+  assert.deepEqual((await retry).postDataJSON(), lookup.request().postDataJSON());
+  await button("重试").waitFor({ state: "hidden" });
+  assert.deepEqual((await tokens.allTextContents()).sort(), ["#2", "#2", "@李澄", "@李澄"]);
+});
+
+test("a successful lookup hides every occurrence of a withdrawn target", async (t) => {
+  const { env, writer, person, reply, editor, add, lookup } = await resumingReply(t);
+  await add(/李澄/, 2);
+  await deactivate(env, writer, { id: person.id });
+  await trash(env, writer, { kind: "entry", id: reply.entry });
+  await lookup.continue();
+  await editor.getByText("此内容不可用", { exact: true }).nth(3).waitFor();
 });
 
 // ADR 0019. A failed refresh must not leave stale labels in the editor.
@@ -86,44 +108,26 @@ test("an older Worker can resolve a draft and a dropped refresh can retry", asyn
 });
 
 test("a late response cannot restore an inactive name or a trashed citation", async (t) => {
-  const { page, env, writer, person, reply, button, editor } = await savedReply(t);
-  const held = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  await page.route(
-    labels,
-    async (route) => {
-      const response = await app(env, writer).post("draftLabels", route.request().postDataJSON());
-      held.resolve();
-      await release.promise;
-      await route.fulfill({ json: await response.json() });
-    },
-    { times: 1 },
+  const { page, env, writer, person, reply, editor, lookup } = await resumingReply(t);
+  const response = await app(env, writer).post("draftLabels", lookup.request().postDataJSON());
+  await deactivate(env, writer, { id: person.id });
+  await trash(env, writer, { kind: "entry", id: reply.entry });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const missing = editor.getByText("此内容不可用", { exact: true });
+  await missing.nth(1).waitFor();
+  const late = page.waitForResponse(labels);
+  await lookup.fulfill({ json: await response.json() });
+  await (await late).finished();
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
   );
-  try {
-    await button("写回复").click();
-    await held.promise;
-    await deactivate(env, writer, { id: person.id });
-    await trash(env, writer, { kind: "entry", id: reply.entry });
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    const missing = editor.getByText("此内容不可用", { exact: true });
-    await missing.nth(1).waitFor();
-    const late = page.waitForResponse(labels);
-    release.resolve();
-    await (await late).finished();
-    await page.evaluate(
-      () =>
-        new Promise<void>((done) =>
-          requestAnimationFrame(() => requestAnimationFrame(() => done())),
-        ),
-    );
-    assert.equal(await missing.count(), 2);
-  } finally {
-    release.resolve();
-  }
+  assert.equal(await missing.count(), 2);
 });
 
 test("a denied Post never retries through the two full pickers", async (t) => {
-  const { page, env, writer, head, button, editor } = await savedReply(t);
+  const { page, env, writer, head, editor, add, lookup } = await resumingReply(t);
+  await add(/李文/, 1);
   await trash(env, writer, { kind: "post", id: head.post });
   const pickers: string[] = [];
   page.on("request", (request) => {
@@ -131,8 +135,8 @@ test("a denied Post never retries through the two full pickers", async (t) => {
     if (path === "/api/directory" || path === "/api/citations") pickers.push(path);
   });
   const denied = page.waitForResponse(labels);
-  await button("写回复").click();
+  await lookup.continue();
   assert.equal((await denied).status(), 404);
-  await editor.getByText("此内容不可用", { exact: true }).nth(1).waitFor();
+  await editor.getByText("此内容不可用", { exact: true }).nth(3).waitFor();
   assert.deepEqual(pickers, []);
 });

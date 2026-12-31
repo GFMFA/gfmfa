@@ -268,10 +268,12 @@ export function insert(view: EditorView, item: Inline, label: string, hash = fal
   view.focus();
 }
 
+export type TokenItem = Exclude<Inline, { kind: "text" | "web" }>;
+
 export function tokens(view: EditorView) {
   const items: {
     position: number;
-    item: Exclude<Inline, { kind: "text" | "web" }>;
+    item: TokenItem;
     label: string;
   }[] = [];
   view.state.doc.descendants((node, position) => {
@@ -282,16 +284,11 @@ export function tokens(view: EditorView) {
   return items;
 }
 
-export function relabel(
-  view: EditorView,
-  names: Map<string, string>,
-  numbers: Map<string, string>,
-) {
+export function relabel(view: EditorView, resolve: (item: TokenItem) => string | undefined) {
   const tr = view.state.tr;
   for (const token of tokens(view)) {
     const { item, position } = token;
-    // Tokens inserted since the request already carry their picker label.
-    const label = item.kind === "mention" ? names.get(item.member) : numbers.get(item.entry);
+    const label = resolve(item);
     if (label !== undefined && label !== token.label)
       tr.setNodeMarkup(position, undefined, { item, label });
   }

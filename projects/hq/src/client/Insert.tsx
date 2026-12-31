@@ -5,26 +5,50 @@ import type { Entry } from "../records.ts";
 import { call, HttpError, useLoad } from "./api.ts";
 import { ErrorText, FormDialog, hidePopover, MoreIcon, Popover } from "./Controls.tsx";
 import { useReturnToWriting } from "./draft.ts";
-import { type EditorStyles, format, insert, plainTextOnly, relabel, tokens } from "./editor.ts";
+import {
+  type EditorStyles,
+  format,
+  insert,
+  plainTextOnly,
+  relabel,
+  type TokenItem,
+  tokens,
+} from "./editor.ts";
 import { Picker } from "./Picker.tsx";
 import { glideHandlers, Icon } from "./ui.tsx";
 
 type Trigger = "" | "@" | "#" | "link";
 
 function collectTargets(views: Map<string, EditorView>) {
+  const original = new WeakSet<TokenItem>();
   const members = new Set<string>();
   const entries = new Set<string>();
   for (const view of views.values()) {
     for (const { item } of tokens(view)) {
+      original.add(item);
       if (item.kind === "mention") members.add(item.member);
       else entries.add(item.entry);
     }
   }
-  return { members: [...members], entries: [...entries] };
+  return { original, members, entries };
 }
 
-function labels(ids: string[], prefix: "@" | "#", values?: Record<string, string | number>) {
-  return new Map(ids.map((id) => [id, values?.[id] ? prefix + values[id] : "此内容不可用"]));
+function labels(
+  targets: ReturnType<typeof collectTargets>,
+  result: Calls["draftLabels"]["output"] | undefined,
+  denied: boolean,
+) {
+  return (item: TokenItem) => {
+    if (denied) return "此内容不可用";
+    const mention = item.kind === "mention";
+    const id = mention ? item.member : item.entry;
+    if (!(mention ? targets.members : targets.entries).has(id)) return;
+    const value = mention ? result?.names[id] : result?.numbers[id];
+    // A later selection has its own label, unless the target is no longer available.
+    if (result && !value) return "此内容不可用";
+    if (!targets.original.has(item)) return;
+    return value ? (mention ? "@" : "#") + value : "此内容不可用";
+  };
 }
 
 async function resolveTargets(input: Calls["draftLabels"]["input"]) {
@@ -55,22 +79,24 @@ export function DraftTargets({
     let revision = 0;
     async function refresh() {
       const current = ++revision;
-      const { members, entries } = collectTargets(views.current);
-      if (!members.length && !entries.length) return change("");
+      const targets = collectTargets(views.current);
+      const { members, entries } = targets;
+      if (!members.size && !entries.size) return change("");
       let result: Calls["draftLabels"]["output"] | undefined;
       let message = "";
+      let denied = false;
       try {
         result = await resolveTargets({
-          members,
-          citations: post && entries.length ? { id: post, before, entries } : undefined,
+          members: [...members],
+          citations: post && entries.size ? { id: post, before, entries: [...entries] } : undefined,
         });
       } catch (e) {
         message = (e as Error).message;
+        denied = e instanceof HttpError && [401, 403, 404].includes(e.status);
       }
       if (current !== revision) return;
-      const names = labels(members, "@", result?.names);
-      const numbers = labels(entries, "#", result?.numbers);
-      for (const view of views.current.values()) relabel(view, names, numbers);
+      const resolve = labels(targets, result, denied);
+      for (const view of views.current.values()) relabel(view, resolve);
       change(message);
     }
     retry.current = refresh;
