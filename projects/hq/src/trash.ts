@@ -15,9 +15,9 @@ import type { Member, Removal } from "./records.ts";
 import {
   access,
   memberTx,
-  readAccess,
-  spaceListStmts,
+  readSummaries,
   steward,
+  summaryStmts,
   touchSpaceContent,
   writable,
 } from "./scope.ts";
@@ -277,9 +277,8 @@ export async function restore(
 
 export async function bin(env: Env, token: string, { space }: { space: string }) {
   return readConsistent(env, async (r) => {
-    const wave1 = await r.batch([
-      r.actor(token),
-      ...spaceListStmts(r, token),
+    const [actor, spaces, postRows, itemRows] = await r.batch([
+      ...summaryStmts(r, token),
       r.sql(
         `SELECT ${TRASH_POST_COLS} FROM trash_posts WHERE space_id = ? AND expires_at > ? ORDER BY trashed_at DESC`,
         space,
@@ -291,17 +290,13 @@ export async function bin(env: Env, token: string, { space }: { space: string })
         r.now,
       ),
     ]);
-    const {
-      me,
-      visibleSpaces,
-      space: scope,
-    } = readAccess(r, wave1[0], [wave1[1], wave1[2], wave1[3], wave1[4]], space);
+    const { me, visibleSpaces, space: scope } = readSummaries(r, actor, spaces, space);
     requireThat(scope);
-    const manages = steward(scope, me);
-    const allowed = (wave1[5].results as TrashPostRow[])
+    const manages = scope.summary.steward;
+    const allowed = (postRows.results as TrashPostRow[])
       .map(toRemoval)
       .filter((row) => canUndo(row, me, manages));
-    const visible = (wave1[6].results as TrashItemRow[])
+    const visible = (itemRows.results as TrashItemRow[])
       .map(toRecycled)
       .filter((row) => canUndo(row, me, manages));
     if (!allowed.length && !visible.length) return [];

@@ -31,34 +31,30 @@ export interface SpaceRow {
   updated_at: number;
 }
 
-function spacesSql(descriptions: boolean) {
-  const description = descriptions ? "description" : "'' AS description";
-  return `SELECT id, name, ${description}, is_commons, is_private, archived_at,
-    orphaned_at, quiet_through, created_at, version, state_version, content_version, drive_version, updated_at
-  FROM spaces`;
-}
-
-export const SPACES_SQL = spacesSql(true);
+const SPACE_VERSIONS = `sp.id, sp.is_private, sp.state_version, sp.content_version,
+  sp.drive_version, sp.updated_at`;
+const SPACE_DETAILS = `sp.name, sp.is_commons, sp.archived_at, sp.orphaned_at,
+  sp.quiet_through, sp.created_at, sp.version`;
+export const SPACES_SQL = `SELECT ${SPACE_VERSIONS}, ${SPACE_DETAILS}, sp.description FROM spaces sp`;
 export const SPACE_MANAGERS_SQL = "SELECT space_id, member_id FROM space_managers";
 export const SPACE_MEMBERS_SQL = "SELECT space_id, member_id, joined_at FROM space_members";
 export const SPACE_FOLLOWS_SQL = "SELECT space_id, member_id, followed_at FROM space_follows";
 
-export function spaceListStmts(r: BatchReader, sessionToken?: string, descriptions = false) {
-  if (sessionToken) {
-    const memberSub = "(SELECT member_id FROM sessions WHERE id = ?)";
-    const visible = `is_private = 0 OR id IN (
-      SELECT space_id FROM space_members WHERE member_id = ${memberSub}
-    )`;
+const VISIBLE_SPACES = `FROM sessions s CROSS JOIN spaces sp
+LEFT JOIN space_members sm ON sm.space_id = sp.id AND sm.member_id = s.member_id
+WHERE s.id = ? AND (sp.is_private = 0 OR sm.member_id IS NOT NULL)`;
+
+export function spaceListStmts(r: BatchReader, sessionToken?: string) {
+  if (sessionToken !== undefined) {
+    const current = "WHERE member_id = (SELECT member_id FROM sessions WHERE id = ?)";
     return [
-      r.sql(`${spacesSql(descriptions)} WHERE ${visible}`, sessionToken),
-      // Start with Spaces so D1 skips manager lookups for hidden Spaces.
       r.sql(
-        `SELECT space_id, member_id FROM spaces
-         CROSS JOIN space_managers ON space_id = spaces.id WHERE ${visible}`,
+        `SELECT ${SPACE_VERSIONS}, ${SPACE_DETAILS}, '' AS description ${VISIBLE_SPACES}`,
         sessionToken,
       ),
-      r.sql(`${SPACE_MEMBERS_SQL} WHERE member_id = ${memberSub}`, sessionToken),
-      r.sql(`${SPACE_FOLLOWS_SQL} WHERE member_id = ${memberSub}`, sessionToken),
+      r.sql(`${SPACE_MANAGERS_SQL} ${current}`, sessionToken),
+      r.sql(`${SPACE_MEMBERS_SQL} ${current}`, sessionToken),
+      r.sql(`${SPACE_FOLLOWS_SQL} ${current}`, sessionToken),
     ] as const;
   }
   return [
@@ -66,6 +62,44 @@ export function spaceListStmts(r: BatchReader, sessionToken?: string, descriptio
     r.sql(SPACE_MANAGERS_SQL),
     r.sql(SPACE_MEMBERS_SQL),
     r.sql(SPACE_FOLLOWS_SQL),
+  ] as const;
+}
+
+type VisibilityRow = Pick<
+  SpaceRow,
+  "id" | "is_private" | "state_version" | "content_version" | "drive_version" | "updated_at"
+> & { joined_at: number | null };
+
+type Management = "self" | "other" | "none";
+
+type SpaceListRow = SpaceRow &
+  VisibilityRow & {
+    management: Management;
+    followed_at: number | null;
+  };
+
+export function visibilityStmts(r: ReadSession, token: string) {
+  return [
+    r.actor(token),
+    r.sql(`SELECT ${SPACE_VERSIONS}, sm.joined_at ${VISIBLE_SPACES}`, token),
+  ] as const;
+}
+
+export function summaryStmts(r: ReadSession, token: string, descriptions = false) {
+  return [
+    r.actor(token),
+    r.sql(
+      `SELECT ${SPACE_VERSIONS}, ${SPACE_DETAILS}, sm.joined_at,
+         ${descriptions ? "sp.description" : "'' AS description"},
+         CASE
+           WHEN EXISTS (SELECT 1 FROM space_managers WHERE space_id = sp.id AND member_id = s.member_id) THEN 'self'
+           WHEN EXISTS (SELECT 1 FROM space_managers WHERE space_id = sp.id) THEN 'other'
+           ELSE 'none'
+         END AS management,
+         (SELECT followed_at FROM space_follows WHERE space_id = sp.id AND member_id = s.member_id) AS followed_at
+       ${VISIBLE_SPACES}`,
+      token,
+    ),
   ] as const;
 }
 
@@ -111,24 +145,67 @@ export function hydrateSpaces(
     followsBySpace.set(row.space_id, map);
   }
   return (spacesRes.results as SpaceRow[]).map((row) => ({
+    ...spaceFields(row),
+    managers: managersBySpace.get(row.id) ?? [],
+    joined: joinedBySpace.get(row.id) ?? {},
+    follows: followsBySpace.get(row.id) ?? {},
+  }));
+}
+
+function scopeFields(row: VisibilityRow | SpaceRow) {
+  return {
     id: row.id,
+    private: Boolean(row.is_private),
+    stateVersion: row.state_version,
+    contentVersion: row.content_version,
+    driveVersion: row.drive_version,
+    updatedAt: row.updated_at,
+  };
+}
+
+function spaceFields(row: SpaceRow) {
+  return {
+    ...scopeFields(row),
     name: row.name,
     description: row.description,
     commons: Boolean(row.is_commons),
-    private: Boolean(row.is_private),
     archived: row.archived_at ?? undefined,
     orphaned: row.orphaned_at ?? undefined,
     quietThrough: row.quiet_through || undefined,
     created: row.created_at,
     version: row.version,
-    stateVersion: row.state_version,
-    contentVersion: row.content_version,
-    driveVersion: row.drive_version,
-    updatedAt: row.updated_at,
-    managers: managersBySpace.get(row.id) ?? [],
-    joined: joinedBySpace.get(row.id) ?? {},
-    follows: followsBySpace.get(row.id) ?? {},
+  };
+}
+
+function observeAccess<T extends Pick<Space, "id" | "private" | "joined">>(
+  r: ReadSession,
+  me: Member,
+  spaces: T[],
+  spaceId?: string,
+) {
+  const visible = spaces.filter((s) => canRead(s, me));
+  const space = spaceId ? visible.find((s) => s.id === spaceId) : undefined;
+  if (spaceId) requireThat(space);
+  r.observe(me, visible, space);
+  return { me, visible, visibleSpaces: visible.map((s) => s.id), space };
+}
+
+function memberTime(member: string, time: number | null): Record<string, number> {
+  return typeof time === "number" ? { [member]: time } : {};
+}
+
+export function readVisibility(
+  r: ReadSession,
+  actorRes: D1Result,
+  rows: D1Result,
+  spaceId?: string,
+) {
+  const me = requireActor(actorRes);
+  const spaces = (rows.results as VisibilityRow[]).map((row) => ({
+    ...scopeFields(row),
+    joined: memberTime(me.id, row.joined_at),
   }));
+  return observeAccess(r, me, spaces, spaceId);
 }
 
 export function readAccess(
@@ -138,12 +215,32 @@ export function readAccess(
   spaceId?: string,
 ) {
   const me = requireActor(actorRes);
-  const allSpaces = hydrateSpaces(...spaceResults);
-  const visible = allSpaces.filter((s) => canRead(s, me));
-  const space = spaceId ? allSpaces.find((s) => s.id === spaceId) : undefined;
-  if (spaceId) requireThat(space && canRead(space, me));
-  r.observe(me, visible, space);
-  return { me, allSpaces, visible, visibleSpaces: visible.map((s) => s.id), space };
+  // Only the current Member's roles were loaded. Never infer managerless stewardship from them.
+  return observeAccess<Pick<Space, "id" | "private" | "joined">>(
+    r,
+    me,
+    hydrateSpaces(...spaceResults),
+    spaceId,
+  );
+}
+
+export function readSummaries(
+  r: ReadSession,
+  actorRes: D1Result,
+  rows: D1Result,
+  spaceId?: string,
+) {
+  const me = requireActor(actorRes);
+  const spaces = (rows.results as SpaceListRow[]).map((row) => {
+    const space = {
+      ...spaceFields(row),
+      joined: memberTime(me.id, row.joined_at),
+      follows: memberTime(me.id, row.followed_at),
+    };
+    const manages = canSteward(space, me, row.management);
+    return { ...space, summary: describe(space, me, manages) };
+  });
+  return observeAccess(r, me, spaces, spaceId);
 }
 
 export function readSpace(
@@ -329,28 +426,49 @@ export function touchSpaceDrive(tx: Change, spaceId: string) {
   );
 }
 
-export function canRead(space: Space, member: Member) {
+export function canRead(space: Pick<Space, "private" | "joined">, member: Member) {
   return member.active && (!space.private || Object.hasOwn(space.joined, member.id));
 }
 
-export function steward(space: Space, member: Member) {
+function canSteward(
+  space: Pick<Space, "private" | "commons" | "joined">,
+  member: Member,
+  management: Management,
+) {
   return (
     canRead(space, member) &&
-    (space.managers.includes(member.id) ||
-      (member.orgAdmin && !space.private && (space.commons || !space.managers.length)))
+    (management === "self" ||
+      (member.orgAdmin && !space.private && (space.commons || management === "none")))
   );
 }
 
+export function steward(space: Space, member: Member) {
+  const management = space.managers.includes(member.id)
+    ? "self"
+    : space.managers.length
+      ? "other"
+      : "none";
+  return canSteward(space, member, management);
+}
+
+export function accessSince(space: Pick<Space, "joined">, member: Member) {
+  return space.joined[member.id] ?? member.activation;
+}
+
 export function summary(space: Space, member: Member) {
+  return describe(space, member, steward(space, member));
+}
+
+function describe(space: Omit<Space, "managers">, member: Member, manages: boolean) {
   return {
     id: space.id,
     name: space.name,
-    accessSince: space.joined[member.id] ?? member.activation,
+    accessSince: accessSince(space, member),
     private: space.private,
     archived: space.archived,
     commons: space.commons,
     following: space.commons || space.private || !!space.follows[member.id],
-    steward: steward(space, member),
+    steward: manages,
   };
 }
 
