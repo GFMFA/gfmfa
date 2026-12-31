@@ -1,3 +1,5 @@
+import { checksum } from "./secrets.ts";
+
 export const mark = "M2 2h5v8H2zm0 10h5v2H2zM9 2h5v2H9zm0 4h5v8H9z";
 
 const key = (value: string) => value.toLowerCase().replace(/\s/g, "");
@@ -5,6 +7,22 @@ const key = (value: string) => value.toLowerCase().replace(/\s/g, "");
 export function matches(member: { keys: string[] }, query: string) {
   const term = key(query);
   return member.keys.some((name) => key(name).includes(term));
+}
+
+export function canRevalidateList(name: string) {
+  return name === "posts" || name === "drive" || name === "directory";
+}
+
+// A missing or failed digest must never prevent a fresh, authorized read.
+export async function listDigest(body: string) {
+  // An empty list takes fewer bytes than the 77-byte HTTP/1.1 digest header.
+  if (body.length <= 77) return undefined;
+  try {
+    if (globalThis.crypto?.subtle) return await checksum(body);
+  } catch {
+    console.warn("Unable to verify the list digest. Using a full response.");
+  }
+  return undefined;
 }
 
 // Compact 64-bit FNV-1a digest of a Member's live identity and visible Space

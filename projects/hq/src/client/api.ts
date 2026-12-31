@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import type { Calls } from "../http.ts";
+import { canRevalidateList, listDigest } from "../recognition.ts";
 
 export class NetworkError extends Error {}
 
@@ -64,10 +65,15 @@ const ATTENTION_WRITES = new Set(["acknowledge", "follow", "trash", "erase", "ar
 export async function call<K extends keyof Calls>(
   name: K,
   input: Calls[K]["input"],
+  previous?: Calls[K]["output"],
 ): Promise<Calls[K]["output"]> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const scopeSent = !!currentScope && NAV_READS.has(name);
   if (scopeSent) headers["X-HQ-Scope"] = currentScope;
+  if (scopeSent && previous !== undefined) {
+    const digest = await listDigest(JSON.stringify(previous));
+    if (digest) headers["X-HQ-List"] = digest;
+  }
   let response: Response;
   try {
     response = await fetch(`/api/${name}`, {
@@ -90,6 +96,14 @@ export async function call<K extends keyof Calls>(
   }
   if (response.status === 401) window.dispatchEvent(new Event("hq-session-ended"));
   if (!response.ok) throw await HttpError.from(response);
+  if (
+    previous !== undefined &&
+    headers["X-HQ-List"] &&
+    response.status === 204 &&
+    scopeHeader === "match" &&
+    response.headers.get("X-HQ-List") === "match"
+  )
+    return previous;
   if (!response.headers.get("content-type")?.includes("application/json"))
     throw new Error("服务暂时不可用，请稍后再试。");
   if (ATTENTION_WRITES.has(name) && unreadHeader === null)
@@ -122,14 +136,23 @@ export function useLoad<K extends keyof Calls>(
 ) {
   const encoded = JSON.stringify(input);
   const [loaded, setData] = useState<
-    { key: string; request: Calls[K]["input"]; data: Calls[K]["output"] } | undefined
+    | { name: K; scope: string; key: string; request: Calls[K]["input"]; data: Calls[K]["output"] }
+    | undefined
   >(() => {
     const pre = takeInitial(name, encoded);
     return pre !== undefined
-      ? { key: encoded, request: JSON.parse(encoded), data: pre }
+      ? { name, scope: currentScope, key: encoded, request: JSON.parse(encoded), data: pre }
       : undefined;
   });
   const hydratedKey = useRef(loaded?.key);
+  const currentList = useEffectEvent(() =>
+    canRevalidateList(name) &&
+    loaded?.name === name &&
+    loaded.key === encoded &&
+    loaded.scope === currentScope
+      ? loaded.data
+      : undefined,
+  );
   // Sort and filter changes keep the authorized reading in place. A different
   // destination must never offer actions from the previous folder.
   const data =
@@ -155,11 +178,13 @@ export function useLoad<K extends keyof Calls>(
     let current = true;
     setError("");
     const request: Calls[K]["input"] = JSON.parse(encoded);
-    call(name, request).then(
+    const scope = currentScope;
+    const previous = currentList();
+    call(name, request, previous).then(
       (result) => {
         if (!current) return;
         if (accept && !accept(result)) return reload();
-        setData({ key: encoded, request, data: result });
+        if (previous !== result) setData({ name, scope, key: encoded, request, data: result });
       },
       (e) => {
         if (!current) return;

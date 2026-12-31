@@ -36,7 +36,7 @@ import {
   readPost,
   revise,
 } from "./posts.ts";
-import { mark, scopeDigest } from "./recognition.ts";
+import { canRevalidateList, listDigest, mark, scopeDigest } from "./recognition.ts";
 import {
   archive,
   createSpace,
@@ -410,6 +410,16 @@ export async function endpoint(
     const input = op.schema.safeParse(await json(request));
     requireThat(input.success, "请检查填写的内容后重试。", 400);
     const result = await runAction(env, token, name, input.data, clientScope, headers);
+    const previous = request.headers.get("X-HQ-List");
+    if (previous && canRevalidateList(name) && headers.get("X-HQ-Scope") === "match") {
+      const body = JSON.stringify(result);
+      if ((await listDigest(body)) === previous) {
+        headers.set("X-HQ-List", "match");
+        return new Response(null, { status: 204, headers });
+      }
+      headers.set("Content-Type", "application/json");
+      return new Response(body, { headers });
+    }
     return finalizeResponse(name, result, headers);
   } catch (error) {
     const expected = error instanceof Refusal;
