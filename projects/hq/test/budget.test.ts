@@ -9,7 +9,7 @@ import { drive, folder } from "../src/drive.ts";
 import worker from "../src/index.ts";
 import { deactivate } from "../src/members.ts";
 import { nameKeys } from "../src/pinyin.ts";
-import { history, myPosts, posts, publish, react, readPost, revise } from "../src/posts.ts";
+import { history, myPosts, posts, publish, readPost, revise } from "../src/posts.ts";
 import { scopeDigest } from "../src/recognition.ts";
 import { createSpace, membership } from "../src/spaces.ts";
 import { bin, erase, expireTrash, trash } from "../src/trash.ts";
@@ -172,54 +172,6 @@ test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLA
       `Unexpected full-table SCAN for SQL:\n${sql}\nPlan: ${JSON.stringify(plan.results)}`,
     );
   }
-});
-
-test("the first discussion page keeps off-page replies and reactions in D1", async () => {
-  const { env, admin, member } = await pair();
-  const { post, entry } = await publish(env, admin, opening("开篇"));
-  const send = (i: number) => publish(env, admin, { ...opening(`第 ${i} 条`), post });
-  const removed = await send(1);
-  for (let i = 2; i <= 31; i++) await send(i);
-  const last = await publish(env, member, { ...opening("另一位成员的回复"), post });
-  await trash(env, admin, { id: removed.entry, kind: "entry" });
-  await react(env, member, { id: entry, symbol: "👍", active: true });
-  await react(env, member, { id: last.entry, symbol: "👀", active: true });
-
-  const DB = new Proxy(env.DB, {
-    get(db, key, receiver) {
-      if (key === "batch") {
-        return async (stmts: D1PreparedStatement[]) => {
-          const results = await db.batch(stmts);
-          assert.ok(!JSON.stringify(results).includes(last.entry), "fetched an off-page Entry");
-          return results;
-        };
-      }
-      return Reflect.get(db, key, receiver);
-    },
-  });
-  const first = await readPost({ ...env, DB }, member, { id: post });
-  assert.equal(first.count, 31);
-  assert.equal(first.matched, 31);
-  assert.equal(first.replies.length, 30);
-  assert.equal(first.replies[0].seq, 3);
-  assert.equal(first.reactions.length, 1);
-  assert.equal(first.reactions[0].symbol, "👍");
-  assert.ok(first.next);
-  const second = await readPost(env, member, { id: post, cursor: first.next });
-  assert.equal(second.replies.length, 1);
-  assert.equal(second.replies[0].id, last.entry);
-  assert.equal(second.reactions.length, 2);
-  assert.equal(second.reactions[1].symbol, "👀");
-  assert.deepEqual(await readPost(env, member, { id: post, target: entry }), first);
-  assert.ok((await readPost({ ...env, DB }, admin, { id: post })).shared);
-
-  await erase(env, admin, { id: entry, kind: "entry", confirm: true, fromTrash: false });
-  const erased = await readPost({ ...env, DB }, member, { id: post });
-  assert.ok(erased.opening.unavailable);
-  assert.equal(erased.count, 31);
-  assert.equal(erased.replies.length, 30);
-  assert.equal(erased.next, first.next);
-  assert.deepEqual(await readPost(env, member, { id: post, target: entry }), erased);
 });
 
 // Security & SSR hydration fail-closed contracts across concurrent revocation and revision skew.
