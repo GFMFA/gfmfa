@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { home } from "../../src/admission.ts";
+import { editProfile } from "../../src/directory.ts";
 import { lock, pin, publish, revise } from "../../src/posts.ts";
 import { erase } from "../../src/trash.ts";
 import { opening, prose } from "../post-data.ts";
@@ -327,6 +328,23 @@ test("Post tools keep pinning available during a lock and after retraction", asy
   await button("移入回收站").click();
   await button("确认移入").click();
   await page.getByText(/还没有帖子/).waitFor();
+});
+
+test("an open Post list follows the local day and the author's current name", async (t) => {
+  const now = new Date(2026, 11, 31, 12).getTime();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const { env, page, me } = await open(t);
+  await publish(env, me, opening("集合地点"));
+  await page.clock.install({ time: now });
+  await page.goto(env.ORIGIN);
+  const row = page.getByRole("link", { name: /集合地点/ });
+  await row.getByText(/今天/).waitFor();
+  await page.clock.fastForward(86400000);
+  await row.getByText(/昨天/).waitFor();
+  await editProfile(env, me, { profileVersion: 1, displayName: "青禾", bio: "", contacts: "" });
+  await page.clock.fastForward(30000);
+  await row.getByText("青禾", { exact: true }).waitFor();
+  assert.match(await row.innerText(), /昨天/);
 });
 
 // #107. An old Post with a new reply precedes a newer Post only in activity order.
