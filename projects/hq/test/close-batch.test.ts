@@ -6,12 +6,13 @@ import { begin, closeBatch, pending, resume } from "../src/transfer.ts";
 import { app, google, upload } from "./provider.ts";
 import { org, pair } from "./site.ts";
 
-test("closing a batch keeps a File that finishes just before the close commits", async (t) => {
+test("closing a batch preserves Files finished or registered during the close", async (t) => {
   const { env, admin } = await org();
   google(t);
   const bytes = new TextEncoder().encode("hello");
   const file = upload("完成.txt", bytes);
   const { batch, space } = file;
+  const late = { ...upload("刚登记.txt", bytes), batch };
   await begin(env, admin, file);
   await begin(env, admin, { ...upload("取消.txt", bytes), batch });
 
@@ -21,11 +22,12 @@ test("closing a batch keeps a File that finishes just before the close commits",
     get(db, key) {
       if (key === "batch")
         return async (statements: D1PreparedStatement[]) => {
-          // The first D1 batch reads Space access. Finish the upload before the write batch.
+          // Interleave both changes after Space access and before the close commits.
           if (++batches === 2) {
             const result = await app(env, admin).put(file.id, "bytes 0-4/5", bytes);
             completed = (await result.json<{ file: string }>()).file;
             assert.ok(completed);
+            await begin(env, admin, late);
           }
           return db.batch(statements);
         };
@@ -36,7 +38,10 @@ test("closing a batch keeps a File that finishes just before the close commits",
   await closeBatch({ ...env, DB }, admin, { space, batch });
   assert.ok(completed);
   assert.equal((await resume(env, admin, file)).file, completed);
-  assert.deepEqual(await pending(env, admin, { space }), []);
+  assert.deepEqual(
+    (await pending(env, admin, { space })).map((row) => row.id),
+    [late.id],
+  );
 });
 
 test("closing twice releases only this Member's unfinished Files in this Space and batch", async (t) => {

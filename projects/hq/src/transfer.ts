@@ -442,17 +442,29 @@ export async function closeBatch(
   return spaceTx(env, token, space, {}, async (tx, me) => {
     const unfinished = `space_id = ? AND member_id = ? AND batch_id = ?
       AND kind = 'file' AND handle_id IS NULL`;
-    const args = [space, me.id, batch];
-    tx.writes.push(
-      tx.sql(
-        `UPDATE physical_objects SET expires_at = ?
-         FROM upload_transfers
-         WHERE physical_objects.id = upload_transfers.physical_id
-           AND physical_objects.state = 'uploading' AND ${unfinished}`,
-        tx.now,
-        ...args,
-      ),
-      tx.sql(`DELETE FROM upload_transfers WHERE ${unfinished}`, ...args),
-    );
+    const scope = [space, me.id, batch];
+    const { results } = await tx
+      .sql(`SELECT id FROM upload_transfers WHERE ${unfinished}`, ...scope)
+      .all<{ id: string }>();
+
+    // A File may finish or join this batch between the read and the commit.
+    const selected = `${unfinished} AND upload_transfers.id IN (SELECT value FROM json_each(?))`;
+    // Keep each UUID array below D1's 2 MB string limit without splitting the transaction.
+    const groupSize = 25_000;
+    for (let start = 0; start < results.length; start += groupSize) {
+      const ids = results.slice(start, start + groupSize).map((row) => row.id);
+      const args = [...scope, JSON.stringify(ids)];
+      tx.writes.push(
+        tx.sql(
+          `UPDATE physical_objects SET expires_at = ?
+           FROM upload_transfers
+           WHERE physical_objects.id = upload_transfers.physical_id
+             AND physical_objects.state = 'uploading' AND ${selected}`,
+          tx.now,
+          ...args,
+        ),
+        tx.sql(`DELETE FROM upload_transfers WHERE ${selected}`, ...args),
+      );
+    }
   });
 }
