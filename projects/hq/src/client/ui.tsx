@@ -104,22 +104,19 @@ export function Mark({ path }: { path?: string }) {
   );
 }
 
-const typedCoordinates = CSS.supports("top", "attr(data-glide-top px, 0px)");
+const typedCoordinates = globalThis.CSS?.supports?.("top", "attr(data-glide-top px, 0px)");
 
 function withinGap(container: HTMLElement, x: number, y: number, margin = 28) {
-  const top = Number(container.dataset.glideTop);
-  const left = Number(container.dataset.glideLeft);
-  const width = Number(container.dataset.glideWidth);
-  const height = Number(container.dataset.glideHeight);
-  if (
-    !width ||
-    !height ||
-    Number.isNaN(top) ||
-    Number.isNaN(left) ||
-    Number.isNaN(width) ||
-    Number.isNaN(height)
-  )
-    return false;
+  const coordinate = (key: string) =>
+    Number.parseFloat(
+      container.getAttribute(`data-glide-${key}`) ??
+        container.style.getPropertyValue(`--glide-${key}`),
+    );
+  const top = coordinate("top");
+  const left = coordinate("left");
+  const width = coordinate("width");
+  const height = coordinate("height");
+  if (!width || !height || Number.isNaN(top) || Number.isNaN(left)) return false;
   const base = container.getBoundingClientRect();
   const vTop = base.top + container.clientTop + top - container.scrollTop;
   const vLeft = base.left + container.clientLeft + left - container.scrollLeft;
@@ -140,6 +137,7 @@ function matchItem(container: HTMLElement, target: EventTarget | null, selector:
     }
     return null;
   }
+  // Keep the outermost match, as a container query in document order would.
   let item: HTMLElement | null = null;
   for (let el: Element | null = target; el && el !== container; el = el.parentElement) {
     if (el instanceof HTMLElement && el.matches(selector)) item = el;
@@ -166,8 +164,8 @@ export function glideHandlers(selector: string, options: { skip?: string } = {})
     const left = box.left - base.left - container.clientLeft + container.scrollLeft;
     const rect = { top, left, width: box.width, height: box.height };
     for (const [key, value] of Object.entries(rect)) {
-      container.setAttribute(`data-glide-${key}`, String(value));
-      if (!typedCoordinates) container.style.setProperty(`--glide-${key}`, `${value}px`);
+      if (typedCoordinates) container.setAttribute(`data-glide-${key}`, String(value));
+      else container.style.setProperty(`--glide-${key}`, `${value}px`);
     }
     if (entering) {
       container.dataset.glide = "snap";
