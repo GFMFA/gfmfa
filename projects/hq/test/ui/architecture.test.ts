@@ -9,6 +9,52 @@ import { google, png, sendUpload } from "../provider.ts";
 import { bootstrap, colleague } from "../site.ts";
 import { open, session, visit } from "./browser.ts";
 
+test("Post list highlights the hovered row without changing descendant styles", async (t) => {
+  const { page, env, me } = await open(t);
+  await publish(env, me, { ...opening("晨间"), title: "头班船" });
+  await publish(env, me, { ...opening("傍晚"), title: "末班船" });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(env.ORIGIN);
+  const rows = page.locator(".post-link");
+  await rows.last().locator("strong").hover();
+  const highlight = await rows.last().evaluate((row) => {
+    const list = row.parentElement;
+    if (!list?.firstElementChild) throw new Error("Post list missing");
+    const style = getComputedStyle(list, "::before");
+    const rect = row.getBoundingClientRect();
+    const base = list.getBoundingClientRect();
+    return {
+      visible: style.opacity,
+      centered:
+        Math.abs(
+          Number.parseFloat(style.top) +
+            Number.parseFloat(style.height) / 2 -
+            (rect.top - base.top + rect.height / 2),
+        ) < 1,
+      inheritedTop: getComputedStyle(list.firstElementChild).getPropertyValue("--glide-top"),
+    };
+  });
+  assert.deepEqual(highlight, { visible: "1", centered: true, inheritedTop: "" });
+  await page.mouse.move(1, 1);
+  assert.equal(
+    await page.locator(".post-list").evaluate((list) => getComputedStyle(list, "::before").opacity),
+    "0",
+  );
+});
+
+test("nested menu highlights stay inside the open formatting popover", async (t) => {
+  const { page, env } = await open(t);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(env.ORIGIN);
+  await page.getByRole("button", { name: "发新帖" }).click();
+  await page.getByRole("button", { name: "更多格式" }).click();
+  await page.getByRole("button", { name: "代码段", exact: true }).hover();
+  const opacity = (selector: string) =>
+    page.locator(selector).evaluate((element) => getComputedStyle(element, "::before").opacity);
+  assert.equal(await opacity(".format-tools .popover:popover-open"), "1");
+  assert.equal(await opacity(".format-tools"), "0");
+});
+
 test("Post list displays the author's avatar consistent with directory and reading views", async (t) => {
   const { page, env, me: owner } = await open(t);
   google(t);
