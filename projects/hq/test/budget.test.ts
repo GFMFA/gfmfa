@@ -62,22 +62,23 @@ test("dependencies and build output exclude pdfjs-dist, pdf.html, and runtime pi
   assert.equal(existsSync(join(rootDir, "assets/pdf.html")), false, "pdf.html must not be built");
 });
 
-test("Folder Trash and restore keep the same D1 batch budget as the tree grows", async () => {
+test("Folder Trash and restore avoid per-item statements and a second tree walk", async () => {
   const { env, admin } = await org();
   const space = "commons";
   const root = await folder(env, admin, { space, name: "资料" });
   const roundTrip = async (version: number) => {
     let statements = 0;
+    let reads = 0;
     const measured = observeBatches(env, {
-      after: (count) => {
+      after: (count, rowsRead) => {
         statements += count;
+        reads += rowsRead;
       },
     });
     const { removal } = await trashItem(measured, admin, { id: root.id, version });
-    const trashCount = statements;
-    statements = 0;
+    const trash = { statements, reads };
     await restore(measured, admin, { id: root.id, removal });
-    return { trash: trashCount, restore: statements };
+    return [trash, { statements: statements - trash.statements, reads: reads - trash.reads }];
   };
   const empty = await roundTrip(root.version);
   const ids = Array.from({ length: 128 }, () => crypto.randomUUID());
@@ -88,7 +89,14 @@ test("Folder Trash and restore keep the same D1 batch budget as the tree grows",
     .bind(space, root.id, root.creator, Date.now(), JSON.stringify(ids))
     .run();
   const populated = await roundTrip(root.version + 2);
-  assert.deepEqual(populated, empty);
+  for (const [i, cost] of populated.entries()) {
+    assert.equal(cost.statements, empty[i].statements);
+    const extraReads = cost.reads - empty[i].reads;
+    assert.ok(
+      extraReads <= ids.length * 4,
+      `Read ${extraReads} extra rows for ${ids.length} items`,
+    );
+  }
   const { items } = await drive(env, admin, { space, parent: root.id });
   assert.deepEqual(new Set(items.map((item) => item.id)), new Set(ids));
   assert.ok(items.every((item) => item.version === 3));

@@ -220,7 +220,7 @@ export function observeBatches(
   env: Env,
   hooks: {
     before?: Record<number, () => Promise<unknown>>;
-    after?: (statementCount: number) => void;
+    after?: (statementCount: number, rowsRead: number) => void;
   },
 ): Env {
   let calls = 0;
@@ -230,7 +230,10 @@ export function observeBatches(
         return async (statements: D1PreparedStatement[]) => {
           await hooks.before?.[++calls]?.();
           const outcome = await db.batch(statements);
-          hooks.after?.(statements.length);
+          hooks.after?.(
+            statements.length,
+            outcome.reduce((sum, row) => sum + row.meta.rows_read, 0),
+          );
           return outcome;
         };
       const method = Reflect.get(db, key);
