@@ -62,6 +62,25 @@ export function setScopeDigest(digest: string) {
 const NAV_READS = new Set(["posts", "readPost", "drive", "directory", "activity", "myPosts"]);
 const ATTENTION_WRITES = new Set(["acknowledge", "follow", "trash", "erase", "archive", "leave"]);
 
+function revalidatedList<T>(
+  name: keyof Calls,
+  previous: T | undefined,
+  digest: string | undefined,
+  response: Response,
+): T | undefined {
+  if (
+    previous === undefined ||
+    !digest ||
+    response.status !== 204 ||
+    response.headers.get("X-HQ-Scope") !== "match" ||
+    response.headers.get("X-HQ-List") !== "match"
+  )
+    return undefined;
+  // A private Space review observes a completed directory recheck by array identity.
+  if (name === "directory" && Array.isArray(previous)) return previous.slice() as T;
+  return previous;
+}
+
 export async function call<K extends keyof Calls>(
   name: K,
   input: Calls[K]["input"],
@@ -96,17 +115,8 @@ export async function call<K extends keyof Calls>(
   }
   if (response.status === 401) window.dispatchEvent(new Event("hq-session-ended"));
   if (!response.ok) throw await HttpError.from(response);
-  if (
-    previous !== undefined &&
-    headers["X-HQ-List"] &&
-    response.status === 204 &&
-    scopeHeader === "match" &&
-    response.headers.get("X-HQ-List") === "match"
-  ) {
-    // A private Space review observes a completed directory recheck by array identity.
-    if (name === "directory" && Array.isArray(previous)) return previous.slice() as typeof previous;
-    return previous;
-  }
+  const list = revalidatedList(name, previous, headers["X-HQ-List"], response);
+  if (list !== undefined) return list;
   if (!response.headers.get("content-type")?.includes("application/json"))
     throw new Error("服务暂时不可用，请稍后再试。");
   if (ATTENTION_WRITES.has(name) && unreadHeader === null)
