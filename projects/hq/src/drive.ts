@@ -16,8 +16,7 @@ import {
   loadSpaces,
   memberTx,
   readAccess,
-  readSpace,
-  singleSpaceStmts,
+  readDriveBatch,
   spaceListStmts,
   spaceTx,
   summary,
@@ -195,22 +194,15 @@ export async function drive(env: Env, token: string, input: Path & { item?: stri
     let parent = input.parent;
     let listing: D1Result[];
     if (!itemId) {
-      const wave = await r.batch([
-        r.actor(token),
-        ...singleSpaceStmts(r, input.space),
+      listing = await readDriveBatch(r, token, input.space, [
         ...(parent ? [r.sql(ANCESTORS_SQL, parent)] : []),
         r.sql(CHILDREN_SQL, input.space, parent ?? ""),
       ]);
-      readSpace(r, wave[0], [wave[1], wave[2], wave[3], wave[4]]);
-      listing = wave.slice(5);
     } else {
-      const wave = await r.batch([
-        r.actor(token),
-        ...singleSpaceStmts(r, input.space),
+      const [result] = await readDriveBatch(r, token, input.space, [
         r.sql(`SELECT ${ITEM_COLS} FROM drive_items WHERE id = ?`, itemId),
       ]);
-      readSpace(r, wave[0], [wave[1], wave[2], wave[3], wave[4]]);
-      const itemRow = wave[5].results[0] as DriveItemRow | undefined;
+      const itemRow = result.results[0] as DriveItemRow | undefined;
       const item = itemRow ? toDriveItem(itemRow) : undefined;
       requireThat(item && item.kind === "file" && item.space === input.space && !item.removed);
       parent = item.parent;

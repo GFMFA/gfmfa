@@ -8,8 +8,7 @@ import {
   actor,
   guardSpaceDrive,
   loadMember,
-  readSpace,
-  singleSpaceStmts,
+  readDriveBatch,
   touchSpaceDrive,
   writable,
 } from "./scope.ts";
@@ -426,9 +425,7 @@ async function outstanding(tx: Change, token: string, space: string) {
 
 export async function pending(env: Env, token: string, { space }: { space: string }) {
   return readConsistent(env, async (r) => {
-    const wave = await r.batch([
-      r.actor(token),
-      ...singleSpaceStmts(r, space),
+    const [transfers] = await readDriveBatch(r, token, space, [
       r.sql(
         `SELECT t.id, t.batch_id, t.member_id, t.space_id, t.parent_id, t.post_id, t.kind,
           t.name, t.bytes, t.sha256, t.physical_id, t.uri, t.offset, t.expires_at, t.file_id, t.handle_id
@@ -442,8 +439,7 @@ export async function pending(env: Env, token: string, { space }: { space: strin
         r.now,
       ),
     ]);
-    readSpace(r, wave[0], [wave[1], wave[2], wave[3], wave[4]]);
-    return (wave[5].results as TransferRow[]).map((row) => describe(toTransfer(row)));
+    return (transfers.results as TransferRow[]).map((row) => describe(toTransfer(row)));
   });
 }
 

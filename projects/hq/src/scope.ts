@@ -65,11 +65,13 @@ export function singleSpaceStmts(r: BatchReader, id: string) {
   ] as const;
 }
 
+type Rows = Pick<D1Result, "results">;
+
 export function hydrateSpaces(
-  spacesRes: D1Result,
-  managersRes: D1Result,
-  membersRes: D1Result,
-  followsRes: D1Result,
+  spacesRes: Rows,
+  managersRes: Rows,
+  membersRes: Rows,
+  followsRes: Rows,
 ): Space[] {
   const managersBySpace = new Map<string, string[]>();
   for (const row of managersRes.results as { space_id: string; member_id: string }[]) {
@@ -136,13 +138,36 @@ export function readAccess(
 export function readSpace(
   r: ReadSession,
   actorRes: D1Result,
-  spaceResults: [D1Result, D1Result, D1Result, D1Result],
+  spaceResults: [Rows, Rows, Rows, Rows],
 ) {
   const me = requireActor(actorRes);
   const [space] = hydrateSpaces(...spaceResults);
   requireThat(space && canRead(space, me));
   r.observe(me, [space], space);
   return { me, space };
+}
+
+export async function readDriveBatch(
+  r: ReadSession,
+  token: string,
+  id: string,
+  statements: D1PreparedStatement[],
+) {
+  const [actor, space, membership, ...results] = await r.batch([
+    r.actor(token),
+    r.sql(`${SPACES_SQL} WHERE id = ?`, id),
+    r.sql(
+      `${SPACE_MEMBERS_SQL}
+       WHERE space_id = ? AND member_id = (SELECT member_id FROM sessions WHERE id = ?)`,
+      id,
+      token,
+    ),
+    ...statements,
+  ]);
+  // Managers and follows never grant read access. Keep this partial Space out of stewardship checks.
+  const empty = { results: [] };
+  readSpace(r, actor, [space, empty, membership, empty]);
+  return results;
 }
 
 export async function loadSpace(tx: Change, id: string): Promise<Space | undefined> {
