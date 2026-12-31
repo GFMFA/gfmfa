@@ -31,19 +31,32 @@ export interface SpaceRow {
   updated_at: number;
 }
 
-export const SPACES_SQL = `SELECT id, name, description, is_commons, is_private, archived_at,
-  orphaned_at, quiet_through, created_at, version, state_version, content_version, drive_version, updated_at
-FROM spaces`;
+function spacesSql(descriptions: boolean) {
+  const description = descriptions ? "description" : "'' AS description";
+  return `SELECT id, name, ${description}, is_commons, is_private, archived_at,
+    orphaned_at, quiet_through, created_at, version, state_version, content_version, drive_version, updated_at
+  FROM spaces`;
+}
+
+export const SPACES_SQL = spacesSql(true);
 export const SPACE_MANAGERS_SQL = "SELECT space_id, member_id FROM space_managers";
 export const SPACE_MEMBERS_SQL = "SELECT space_id, member_id, joined_at FROM space_members";
 export const SPACE_FOLLOWS_SQL = "SELECT space_id, member_id, followed_at FROM space_follows";
 
-export function spaceListStmts(r: BatchReader, sessionToken?: string) {
+export function spaceListStmts(r: BatchReader, sessionToken?: string, descriptions = false) {
   if (sessionToken) {
     const memberSub = "(SELECT member_id FROM sessions WHERE id = ?)";
+    const visible = `is_private = 0 OR id IN (
+      SELECT space_id FROM space_members WHERE member_id = ${memberSub}
+    )`;
     return [
-      r.sql(SPACES_SQL),
-      r.sql(SPACE_MANAGERS_SQL),
+      r.sql(`${spacesSql(descriptions)} WHERE ${visible}`, sessionToken),
+      // Start with Spaces so D1 skips manager lookups for hidden Spaces.
+      r.sql(
+        `SELECT space_id, member_id FROM spaces
+         CROSS JOIN space_managers ON space_id = spaces.id WHERE ${visible}`,
+        sessionToken,
+      ),
       r.sql(`${SPACE_MEMBERS_SQL} WHERE member_id = ${memberSub}`, sessionToken),
       r.sql(`${SPACE_FOLLOWS_SQL} WHERE member_id = ${memberSub}`, sessionToken),
     ] as const;

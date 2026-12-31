@@ -482,7 +482,7 @@ export async function home(
   return readConsistent(env, async (r) => {
     const res = await r.batch([
       r.actor(token),
-      ...spaceListStmts(r, token),
+      ...spaceListStmts(r, token, descriptions),
       unreadCountSql(r.db, token, r.now),
     ]);
     const { me, visible } = readAccess(r, res[0], [res[1], res[2], res[3], res[4]]);
