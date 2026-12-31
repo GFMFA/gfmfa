@@ -12,7 +12,7 @@ import { Byline } from "./Profiles.tsx";
 import { subscribeLocation, syncLocation } from "./router.ts";
 import { deviceStorage, forgetPost, restoreScroll, saveScroll } from "./session.ts";
 import { Icon, type Summary, spacePath, stamp } from "./ui.tsx";
-import Visuals from "./Visuals.tsx";
+import Visuals, { type FilterInput } from "./Visuals.tsx";
 import "./reading.css";
 import "./identity.css";
 
@@ -61,28 +61,46 @@ function readPath(scope: string): PostPath {
 
 function usePostPath(scope: string) {
   const [path, setPath] = useState(() => readPath(scope));
+  const [editing, setEditing] = useState(false);
+  const draft = useRef<PostPath | undefined>(undefined);
+  const timer = useRef<number | undefined>(undefined);
+  const commit = useCallback((next: PostPath) => {
+    window.clearTimeout(timer.current);
+    draft.current = undefined;
+    setEditing(false);
+    setPath(next);
+  }, []);
   useEffect(() => {
-    const sync = () => setPath(readPath(scope));
+    const sync = () => commit(readPath(scope));
     addEventListener("popstate", sync);
     const unsub = subscribeLocation(sync);
     return () => {
+      window.clearTimeout(timer.current);
       removeEventListener("popstate", sync);
       unsub();
     };
-  }, [scope]);
-  function search(filter: string) {
+  }, [scope, commit]);
+  function search(filter: string, input?: FilterInput) {
+    const current = draft.current ?? path;
     const url = new URL(location.href);
     url.searchParams.delete("target");
     url.searchParams.delete("cursor");
-    const pageKey = path.cursor
+    const pageKey = current.cursor
       ? crypto.randomUUID()
       : (history.state?.pageKey ?? crypto.randomUUID());
     deviceStorage(() => sessionStorage.setItem(scope + pageKey, filter));
-    history[path.cursor ? "pushState" : "replaceState"]({ pageKey }, "", url);
+    history[current.cursor ? "pushState" : "replaceState"]({ pageKey }, "", url);
     syncLocation();
-    setPath({ ...path, filter, target: undefined, cursor: undefined });
+    const next = { ...current, filter, target: undefined, cursor: undefined };
+    if (!filter || !input) return commit(next);
+    // Keep history current without rebuilding every reply for each keystroke.
+    if (!draft.current) setEditing(true);
+    draft.current = next;
+    window.clearTimeout(timer.current);
+    if (input === "typing") timer.current = window.setTimeout(() => commit(next), 180);
   }
   function go(changes: Partial<Omit<PostPath, "filter">>) {
+    const current = draft.current ?? path;
     const url = new URL(location.href);
     const { cursor, ...query } = changes;
     for (const [key, value] of Object.entries(query)) {
@@ -92,25 +110,25 @@ function usePostPath(scope: string) {
     // Cursors are reader-specific. Put only a shareable target in the address.
     const pageKey = crypto.randomUUID();
     deviceStorage(() => {
-      if (path.filter) sessionStorage.setItem(scope + pageKey, path.filter);
+      if (current.filter) sessionStorage.setItem(scope + pageKey, current.filter);
       if (cursor) sessionStorage.setItem(`${scope}${pageKey}:cursor`, cursor);
     });
     saveScroll();
     history.pushState({ pageKey }, "", url);
     syncLocation();
-    setPath({ ...path, ...changes });
+    commit({ ...current, ...changes });
   }
-  return { path, go, search };
+  return { path, go, search, editing };
 }
 
-function useReading(id: string, path: PostPath) {
+function useReading(id: string, path: PostPath, editing: boolean) {
   const { view, target, cursor, filter } = path;
   const order = view === "discussion" ? path.order : path[view];
   const query = { id, order, target, cursor, view, filter: view === "table" ? filter : undefined };
   // A foreground correction can overtake a pending sort or page request.
   const corrected = useRef(0);
   const currentPage = useCallback((p: Reading) => p.through >= corrected.current, []);
-  const page = useLoad("readPost", query, currentPage);
+  const page = useLoad("readPost", editing ? null : query, currentPage);
   const loaded = page.data;
   const encoded = JSON.stringify(page.applied ?? query);
   const [update, setUpdate] = useState<Calls["changes"]["output"] | null>();
@@ -462,9 +480,11 @@ function Opening({
 }
 
 export default function Reader({ space, id, me }: { space: Summary; id: string; me: string }) {
-  const { path, go, search } = usePostPath(`filter:${me}:${space.id}:${space.accessSince}:${id}:`);
+  const { path, go, search, editing } = usePostPath(
+    `filter:${me}:${space.id}:${space.accessSince}:${id}:`,
+  );
   const { view, filter } = path;
-  const r = useReading(id, path);
+  const r = useReading(id, path, editing);
   const hasMedia =
     !!r.data && (Object.keys(r.data.assets).length > 0 || Object.keys(r.data.links).length > 0);
   useEffect(() => {
@@ -558,12 +578,12 @@ export default function Reader({ space, id, me }: { space: Summary; id: string; 
             reading={data}
             table={view === "table"}
             jump={jump}
-            filter={filter}
+            filter={editing ? undefined : filter}
             progress={r.progress}
-            search={(value) => {
+            search={(value, input) => {
               if (view === "gallery")
                 go({ view: "discussion", target: undefined, cursor: undefined });
-              else search(value);
+              else search(value, input);
             }}
           />
         )}

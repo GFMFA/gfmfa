@@ -75,14 +75,42 @@ export function Frame({ asset, open }: { asset: Photo; open: () => void }) {
   );
 }
 
+export type FilterInput = "typing" | "composing";
+
+function filterInput(event: Event): FilterInput | undefined {
+  if (!(event instanceof InputEvent)) return;
+  if (event.isComposing) return "composing";
+  if (event.inputType === "insertFromPaste" || (event.data?.length ?? 0) > 1) return;
+  return "typing";
+}
+
 type Props = {
   table: boolean;
   reading: Calls["readPost"]["output"];
   jump: (id: string) => void;
-  filter: string;
+  filter: string | undefined;
   progress: string;
-  search: (value: string) => void;
+  search: (value: string, editing?: FilterInput) => void;
 };
+function TableFilter({ filter, search }: Pick<Props, "filter" | "search">) {
+  const [draft, edit] = useState("");
+  return (
+    <input
+      className="filter"
+      type="search"
+      maxLength={128}
+      aria-label="筛选本帖回复"
+      placeholder="筛选本帖回复"
+      value={filter ?? draft}
+      onChange={(e) => {
+        edit(e.target.value);
+        search(e.target.value, filterInput(e.nativeEvent));
+      }}
+      onCompositionEnd={(e) => search(e.currentTarget.value)}
+    />
+  );
+}
+
 export default function Visuals({ reading, table, jump, filter, progress, search }: Props) {
   const [selected, view] = useState("");
   const { assets, links, bylines } = reading;
@@ -129,15 +157,7 @@ export default function Visuals({ reading, table, jump, filter, progress, search
       {table ? (
         <section>
           <div className="filter-line row">
-            <input
-              className="filter"
-              type="search"
-              maxLength={128}
-              aria-label="筛选本帖回复"
-              placeholder="筛选本帖回复"
-              value={filter}
-              onChange={(e) => search(e.target.value)}
-            />
+            <TableFilter filter={filter} search={search} />
             {(progress || filter) && (
               <small role="status">{progress || `${reading.matched} 条回复`}</small>
             )}

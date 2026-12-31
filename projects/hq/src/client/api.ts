@@ -117,13 +117,14 @@ export function useTask() {
 
 export function useLoad<K extends keyof Calls>(
   name: K,
-  input: Calls[K]["input"],
+  input: Calls[K]["input"] | null,
   accept?: (value: Calls[K]["output"]) => boolean,
 ) {
-  const encoded = JSON.stringify(input);
+  const encoded = input === null ? null : JSON.stringify(input);
   const [loaded, setData] = useState<
     { key: string; request: Calls[K]["input"]; data: Calls[K]["output"] } | undefined
   >(() => {
+    if (encoded === null) return undefined;
     const pre = takeInitial(name, encoded);
     return pre !== undefined
       ? { key: encoded, request: JSON.parse(encoded), data: pre }
@@ -154,6 +155,7 @@ export function useLoad<K extends keyof Calls>(
     }
     let current = true;
     setError("");
+    if (encoded === null) return;
     const request: Calls[K]["input"] = JSON.parse(encoded);
     call(name, request).then(
       (result) => {

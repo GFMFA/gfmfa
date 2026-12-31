@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import type { Page } from "playwright";
 import worker from "../../src/index.ts";
 import { publish } from "../../src/posts.ts";
@@ -113,6 +113,62 @@ test("an interrupted application load offers a way back to the original Post", a
   await page.unroute("**/*");
   await retry.tap();
   await page.getByRole("article").getByText("南岸集合点").waitFor();
+});
+
+async function startFilter(t: TestContext, replies: string[]) {
+  const { page, env, me } = await open(t);
+  const { post } = await publish(env, me, opening("照片"));
+  for (const text of replies) await publish(env, me, { ...opening(text), post });
+  await page.clock.install();
+  await page.goto(`${env.ORIGIN}/?post=${post}&view=table`);
+  const filter = page.getByRole("searchbox", { name: "筛选本帖回复" });
+  await filter.focus();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  const sent: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().endsWith("/api/readPost") && req.postDataJSON().view === "table")
+      sent.push(req.postDataJSON().filter);
+  });
+  return { page, filter, sent };
+}
+
+test("rapid Table filtering sends only the finished query and keeps the input current", async (t) => {
+  const { page, filter, sent } = await startFilter(t, ["photography.jpg", "photography.png"]);
+  await filter.pressSequentially("photography.jpg");
+  assert.equal(await filter.inputValue(), "photography.jpg");
+  await page.getByRole("status").filter({ hasText: "正在更新" }).waitFor();
+  await page.clock.runFor(500);
+  await page.getByText("1 条回复", { exact: true }).waitFor();
+  assert.deepEqual(sent, ["photography.jpg"]);
+  await filter.fill("");
+  await page.getByText("photography.png", { exact: true }).waitFor();
+  assert.deepEqual(sent, ["photography.jpg", ""]);
+});
+
+test("Table filtering waits for the committed characters during Chinese input", async (t) => {
+  const { page, filter, sent } = await startFilter(t, ["早市"]);
+  const ime = await page.context().newCDPSession(page);
+  await ime.send("Input.imeSetComposition", { text: "zaoshi", selectionStart: 6, selectionEnd: 6 });
+  await page.clock.runFor(1000);
+  assert.equal(await filter.inputValue(), "zaoshi");
+  await ime.send("Input.insertText", { text: "早市" });
+  await page.clock.runFor(500);
+  await page.getByText("1 条回复", { exact: true }).waitFor();
+  assert.deepEqual(sent, ["早市"]);
+});
+
+test("leaving a Table cancels the pending read but Back still restores the latest filter", async (t) => {
+  const { page, filter, sent } = await startFilter(t, ["winter.jpg", "summer.jpg"]);
+  await filter.pressSequentially("winter");
+  await page.getByRole("button", { name: "讨论", exact: true }).click();
+  await page.clock.runFor(500);
+  await page.getByRole("article").getByText("summer.jpg").waitFor();
+  assert.deepEqual(sent, []);
+  await page.goBack();
+  await page.getByText("1 条回复", { exact: true }).waitFor();
+  assert.equal(await filter.inputValue(), "winter");
+  assert.deepEqual(sent, ["winter"]);
+  assert.doesNotMatch(page.url(), /winter/);
 });
 
 // #107 stories 33 and 57. Only one of two replies mentions the market.
