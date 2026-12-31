@@ -164,7 +164,7 @@ function Contents({
   links?: ResolvedLinks;
   files: AttachmentState;
 }) {
-  const { passages, uploads } = draft;
+  const { passages } = draft;
   let passage = 0;
   return (
     <div
@@ -204,8 +204,7 @@ function Contents({
               remove={frozen ? undefined : () => draft.remove(part.id)}
             />
           );
-        const file = uploads.find((row) => row.id === part.id);
-        return file ? files.preview(file) : null;
+        return files.preview(part.id);
       })}
     </div>
   );

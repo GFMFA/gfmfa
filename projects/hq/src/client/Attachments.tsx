@@ -1,4 +1,13 @@
-import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import {
+  memo,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import type { Attachment, Block, Inline, Prose } from "../content.ts";
 import type { Asset } from "../handles.ts";
 import { mediaType } from "../media-type.ts";
@@ -172,17 +181,18 @@ export function useAttachments({
   removed,
   remove,
 }: Props) {
-  const [withSource, expand] = useState<string[]>([]);
+  const [withSource, expand] = useState(() => new Set<string>());
   const input = useRef<HTMLInputElement>(null);
   const originals = useRef(new Map<string, File>());
   const sending = useRef(new Set<string>());
   const [, render] = useReducer((n) => n + 1, 0);
   const current = useRef(rows);
+  const byId = useMemo(() => new Map(rows.map((row) => [row.id, row])), [rows]);
   useLayoutEffect(() => {
     current.current = rows;
     for (const id of originals.current.keys())
-      if (id !== removed && !rows.some((item) => item.id === id)) originals.current.delete(id);
-  }, [rows, removed]);
+      if (id !== removed && !byId.has(id)) originals.current.delete(id);
+  }, [rows, removed, byId]);
   function update(next: DraftFile[]) {
     current.current = next;
     change(next);
@@ -279,96 +289,148 @@ export function useAttachments({
       </button>
     </div>
   );
-  function picture(row: DraftFile) {
-    const file = originals.current.get(row.id);
-    if (file) return <LocalPreview file={file} />;
-    if (row.handle && assets[row.handle]) return <Thumb asset={assets[row.handle]} />;
-    if (row.preview && /^data:image\/(webp|png);base64,/.test(row.preview))
-      return <Picture src={row.preview} name={row.name} />;
-    return <small>暂无预览</small>;
+  function addSource(id: string) {
+    expand((ids) => new Set(ids).add(id));
   }
 
-  function preview(row: DraftFile) {
-    const busy = sending.current.has(row.id);
-    const file = originals.current.get(row.id);
-    return (
-      <div key={row.id} className="draft-file">
-        {row.image && <div className="draft-photo">{picture(row)}</div>}
-        <div className="draft-details">
-          <div className="row wrap">
-            <span className="grow">{row.name}</span>
-            {!row.handle && <small>{Math.floor((row.offset * 100) / row.bytes) || 0}%</small>}
-            {!frozen &&
-              !row.handle &&
-              !busy &&
-              (file ? (
-                <button type="button" className="link" onClick={() => void transfer(row, file)}>
-                  重试上传
-                </button>
-              ) : (
-                <label>
-                  继续上传
-                  <input
-                    type="file"
-                    aria-label={`重新选择${row.name}`}
-                    onChange={(e) => {
-                      const file = e.currentTarget.files?.[0];
-                      e.currentTarget.value = "";
-                      if (file) void transfer(row, file);
-                    }}
-                  />
-                </label>
-              ))}
-            {!frozen && (
+  // Keep event handlers current even when an unchanged row skips a render.
+  const actions = useRef({ patch, transfer, remove, addSource });
+  useLayoutEffect(() => {
+    actions.current = { patch, transfer, remove, addSource };
+  });
+
+  function preview(id: string) {
+    const row = byId.get(id);
+    return row ? (
+      <AttachmentRow
+        key={id}
+        row={row}
+        file={originals.current.get(id)}
+        asset={row.handle ? assets[row.handle] : undefined}
+        busy={sending.current.has(id)}
+        frozen={frozen}
+        expandSource={expandSource || withSource.has(id)}
+        actions={actions}
+      />
+    ) : null;
+  }
+  return {
+    choose,
+    preview,
+    add,
+    picture: (row: DraftFile) =>
+      picture(row, originals.current.get(row.id), row.handle ? assets[row.handle] : undefined),
+  };
+}
+
+function picture(row: DraftFile, file?: File, asset?: Asset) {
+  if (file) return <LocalPreview file={file} />;
+  if (asset) return <Thumb asset={asset} />;
+  if (row.preview && /^data:image\/(webp|png);base64,/.test(row.preview))
+    return <Picture src={row.preview} name={row.name} />;
+  return <small>暂无预览</small>;
+}
+
+const AttachmentRow = memo(function AttachmentRow({
+  row,
+  file,
+  asset,
+  busy,
+  frozen,
+  expandSource,
+  actions,
+}: {
+  row: DraftFile;
+  file?: File;
+  asset?: Asset;
+  busy: boolean;
+  frozen: boolean;
+  expandSource: boolean;
+  actions: RefObject<{
+    patch: (id: string, fields: Partial<DraftFile>) => void;
+    transfer: (row: DraftFile, file: File) => Promise<void>;
+    remove: Props["remove"];
+    addSource: (id: string) => void;
+  }>;
+}) {
+  return (
+    <div className="draft-file">
+      {row.image && <div className="draft-photo">{picture(row, file, asset)}</div>}
+      <div className="draft-details">
+        <div className="row wrap">
+          <span className="grow">{row.name}</span>
+          {!row.handle && <small>{Math.floor((row.offset * 100) / row.bytes) || 0}%</small>}
+          {!frozen &&
+            !row.handle &&
+            !busy &&
+            (file ? (
               <button
                 type="button"
-                aria-label={`移除${row.name}`}
-                title="移除"
-                onClick={() => remove(row.id)}
+                className="link"
+                onClick={() => void actions.current.transfer(row, file)}
               >
-                <Icon d="M3 3l10 10M3 13L13 3" round />
+                重试上传
               </button>
-            )}
-          </div>
-          {!row.handle && (
-            <progress max={row.bytes || 1} value={row.offset} aria-label={row.name} />
-          )}
-          <ErrorText message={row.error} />
-          <input
-            maxLength={1000}
-            aria-label={row.image ? "图片说明" : "附件说明"}
-            placeholder={row.image ? "图片说明" : "附件说明"}
-            readOnly={frozen}
-            value={row.caption}
-            onChange={(e) => patch(row.id, { caption: e.target.value })}
-          />
-          {row.image &&
-            !row.inline &&
-            (expandSource || row.group || row.source || withSource.includes(row.id) ? (
-              <input
-                aria-label="来源网址"
-                type="url"
-                inputMode="url"
-                maxLength={4096}
-                placeholder="来源网址"
-                readOnly={frozen}
-                value={row.source}
-                onChange={(e) => patch(row.id, { source: e.target.value })}
-              />
             ) : (
-              !frozen && (
-                <button
-                  type="button"
-                  className="link source-action"
-                  onClick={() => expand([...withSource, row.id])}
-                >
-                  添加来源
-                </button>
-              )
+              <label>
+                继续上传
+                <input
+                  type="file"
+                  aria-label={`重新选择${row.name}`}
+                  onChange={(e) => {
+                    const file = e.currentTarget.files?.[0];
+                    e.currentTarget.value = "";
+                    if (file) void actions.current.transfer(row, file);
+                  }}
+                />
+              </label>
             ))}
+          {!frozen && (
+            <button
+              type="button"
+              aria-label={`移除${row.name}`}
+              title="移除"
+              onClick={() => actions.current.remove(row.id)}
+            >
+              <Icon d="M3 3l10 10M3 13L13 3" round />
+            </button>
+          )}
         </div>
+        {!row.handle && <progress max={row.bytes || 1} value={row.offset} aria-label={row.name} />}
+        <ErrorText message={row.error} />
+        <input
+          maxLength={1000}
+          aria-label={row.image ? "图片说明" : "附件说明"}
+          placeholder={row.image ? "图片说明" : "附件说明"}
+          readOnly={frozen}
+          value={row.caption}
+          onChange={(e) => actions.current.patch(row.id, { caption: e.target.value })}
+        />
+        {row.image &&
+          !row.inline &&
+          (expandSource || row.group || row.source ? (
+            <input
+              aria-label="来源网址"
+              type="url"
+              inputMode="url"
+              maxLength={4096}
+              placeholder="来源网址"
+              readOnly={frozen}
+              value={row.source}
+              onChange={(e) => actions.current.patch(row.id, { source: e.target.value })}
+            />
+          ) : (
+            !frozen && (
+              <button
+                type="button"
+                className="link source-action"
+                onClick={() => actions.current.addSource(row.id)}
+              >
+                添加来源
+              </button>
+            )
+          ))}
       </div>
-    );
-  }
-  return { choose, preview, add, picture };
-}
+    </div>
+  );
+});
