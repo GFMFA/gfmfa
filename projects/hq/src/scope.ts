@@ -298,7 +298,7 @@ export function touchSpaceContent(tx: Change, spaceId: string) {
   );
 }
 
-export function guardSpaceDrive(tx: Change, space: Space) {
+export function guardSpaceDrive(tx: Change, space: Pick<Space, "id" | "driveVersion">) {
   tx.guard(
     "SELECT 1 FROM spaces WHERE id = ? AND drive_version = ?",
     space.id,
@@ -344,15 +344,19 @@ export function summary(space: Space, member: Member) {
 export async function access(tx: Change, me: Member, id: string, manage = false) {
   const space = await loadSpace(tx, id);
   requireThat(space && canRead(space, me) && (!manage || steward(space, me)));
+  guardSpaceState(tx, space);
+  return space;
+}
+
+export function guardSpaceState(tx: Change, space: Pick<Space, "id" | "stateVersion">) {
   tx.guard(
     "SELECT 1 FROM spaces WHERE id = ? AND state_version = ?",
     space.id,
     space.stateVersion ?? 1,
   );
-  return space;
 }
 
-export function writable(space: Space) {
+export function writable(space: Pick<Space, "archived">) {
   requireThat(!space.archived, "空间已归档，取消归档后才能修改。", 409);
 }
 

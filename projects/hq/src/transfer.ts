@@ -7,6 +7,7 @@ import {
   access,
   actor,
   guardSpaceDrive,
+  guardSpaceState,
   loadMember,
   readSpace,
   singleSpaceStmts,
@@ -61,11 +62,42 @@ function toTransfer(row: TransferRow): Transfer {
   };
 }
 
-async function getTransfer(tx: Change, id: string): Promise<Transfer | undefined> {
-  const row = await tx
-    .sql(`SELECT ${TRANSFER_COLS} FROM upload_transfers WHERE id = ?`, id)
-    .first<TransferRow>();
-  return row ? toTransfer(row) : undefined;
+interface UploadSpaceRow {
+  id: string;
+  archived_at: number | null;
+  state_version: number;
+  drive_version: number;
+  updated_at: number;
+}
+
+async function uploadContext(tx: Change, token: string, id: string, target?: string) {
+  const me = await actor(tx, token);
+  // Initiation checks the requested Space. Chunks and resumes use the stored destination.
+  const [transfers, spaces] = await tx.batch([
+    tx.sql(`SELECT ${TRANSFER_COLS} FROM upload_transfers WHERE id = ?`, id),
+    tx.sql(
+      `SELECT id, archived_at, state_version, drive_version, updated_at FROM spaces
+       WHERE id = coalesce(?, (SELECT space_id FROM upload_transfers WHERE id = ?))
+         AND (is_private = 0 OR EXISTS (
+           SELECT 1 FROM space_members WHERE space_id = spaces.id AND member_id = ?
+         ))`,
+      target ?? null,
+      id,
+      me.id,
+    ),
+  ]);
+  const row = transfers.results[0] as TransferRow | undefined;
+  const scope = spaces.results[0] as UploadSpaceRow | undefined;
+  requireThat(scope);
+  tx.advance(scope.updated_at);
+  const space = {
+    id: scope.id,
+    archived: scope.archived_at ?? undefined,
+    stateVersion: scope.state_version,
+    driveVersion: scope.drive_version,
+  };
+  guardSpaceState(tx, space);
+  return { me, row: row ? toTransfer(row) : undefined, space };
 }
 
 function describe(row: Transfer) {
@@ -102,14 +134,13 @@ async function destination(tx: Change, input: Upload) {
 }
 
 async function authorize(tx: Change, token: string, input: Upload, renew: boolean) {
-  const me = await actor(tx, token);
-  writable(await access(tx, me, input.space));
+  const { me, row: old, space } = await uploadContext(tx, token, input.id, input.space);
+  writable(space);
   await destination(tx, input);
   const redacted = await tx
     .sql("SELECT 1 FROM redacted_uploads WHERE upload_id = ? LIMIT 1", input.id)
     .first();
   requireThat(!redacted);
-  const old = await getTransfer(tx, input.id);
   if (old) {
     requireThat(
       old.member === me.id &&
@@ -190,10 +221,8 @@ async function allocate(env: Env, token: string, input: Upload, renew: boolean) 
 }
 
 async function current(tx: Change, token: string, id: string, reselected = false) {
-  const me = await actor(tx, token);
-  const row = await getTransfer(tx, id);
+  const { me, row, space } = await uploadContext(tx, token, id);
   requireThat(row?.member === me.id);
-  const space = await access(tx, me, row.space);
   writable(space);
   await destination(tx, row);
   requireThat(
@@ -204,7 +233,12 @@ async function current(tx: Change, token: string, id: string, reselected = false
   return { row, space };
 }
 
-async function publish(tx: Change, row: Transfer, spaceObj: Space, mime: string) {
+async function publish(
+  tx: Change,
+  row: Transfer,
+  spaceObj: Pick<Space, "id" | "driveVersion">,
+  mime: string,
+) {
   const asset = await tx
     .sql("SELECT id, state FROM physical_objects WHERE id = ?", row.physical)
     .first<{ id: string; state: string }>();
