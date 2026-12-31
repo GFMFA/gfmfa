@@ -157,6 +157,50 @@ test("Table filtering waits for the committed characters during Chinese input", 
   assert.deepEqual(sent, ["早市"]);
 });
 
+test("reloading the Table restores the last filter without submitting unfinished IME text", async (t) => {
+  const { page, filter, sent } = await startFilter(t, ["winter.jpg", "summer.jpg"]);
+  await filter.fill("winter");
+  await page.getByText("1 条回复", { exact: true }).waitFor();
+  const ime = await page.context().newCDPSession(page);
+  await ime.send("Input.imeSetComposition", { text: "zao", selectionStart: 3, selectionEnd: 3 });
+  await page.clock.runFor(500);
+  assert.equal(await filter.inputValue(), "winterzao");
+  await page.reload();
+  await filter.waitFor();
+  assert.equal(await filter.inputValue(), "winter");
+  await page.getByText("1 条回复", { exact: true }).waitFor();
+  assert.deepEqual(sent, ["winter", "winter"]);
+});
+
+test("a late Table response cannot replace the rows while a new filter is pending", async (t) => {
+  const { page, filter, sent } = await startFilter(t, ["winter.jpg", "summer.jpg"]);
+  const release = Promise.withResolvers<void>();
+  await page.route(
+    "**/api/readPost",
+    async (route) => {
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    const first = page.waitForRequest("**/api/readPost");
+    await filter.fill("summer");
+    await first;
+    await filter.pressSequentially("s");
+    const late = page.waitForResponse("**/api/readPost");
+    release.resolve();
+    await (await late).finished();
+    await page.clock.runFor(50);
+    assert.equal(await page.getByText("winter.jpg", { exact: true }).count(), 1);
+    await page.clock.runFor(500);
+    await page.getByText(/没有匹配的回复/).waitFor();
+    assert.deepEqual(sent, ["summer", "summers"]);
+  } finally {
+    release.resolve();
+  }
+});
+
 test("leaving a Table cancels the pending read but Back still restores the latest filter", async (t) => {
   const { page, filter, sent } = await startFilter(t, ["winter.jpg", "summer.jpg"]);
   await filter.pressSequentially("winter");

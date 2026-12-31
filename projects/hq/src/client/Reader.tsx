@@ -81,6 +81,12 @@ function usePostPath(scope: string) {
     };
   }, [scope, commit]);
   function search(filter: string, input?: FilterInput) {
+    // Uncommitted IME text belongs only in the field, even across a reload.
+    if (input === "composing") {
+      window.clearTimeout(timer.current);
+      setEditing(true);
+      return;
+    }
     const current = draft.current ?? path;
     const url = new URL(location.href);
     url.searchParams.delete("target");
@@ -97,7 +103,7 @@ function usePostPath(scope: string) {
     if (!draft.current) setEditing(true);
     draft.current = next;
     window.clearTimeout(timer.current);
-    if (input === "typing") timer.current = window.setTimeout(() => commit(next), 180);
+    timer.current = window.setTimeout(() => commit(next), 180);
   }
   function go(changes: Partial<Omit<PostPath, "filter">>) {
     const current = draft.current ?? path;
@@ -128,7 +134,8 @@ function useReading(id: string, path: PostPath, editing: boolean) {
   // A foreground correction can overtake a pending sort or page request.
   const corrected = useRef(0);
   const currentPage = useCallback((p: Reading) => p.through >= corrected.current, []);
-  const page = useLoad("readPost", editing ? null : query, currentPage);
+  const page = useLoad("readPost", query, currentPage, editing);
+  const ready = !editing && page.ready;
   const loaded = page.data;
   const encoded = JSON.stringify(page.applied ?? query);
   const [update, setUpdate] = useState<Calls["changes"]["output"] | null>();
@@ -194,9 +201,9 @@ function useReading(id: string, path: PostPath, editing: boolean) {
     data,
     order,
     update,
-    loaded: page.ready ? loaded : undefined,
-    ready: page.ready,
-    progress: page.ready ? "" : page.error ? "未更新" : "正在更新…",
+    loaded: ready ? loaded : undefined,
+    ready,
+    progress: ready ? "" : page.error ? "未更新" : "正在更新…",
     readError,
     errorAt,
     through,
