@@ -107,11 +107,17 @@ async function descendants(tx: Change, root: DriveItem) {
   return rows;
 }
 
-function* itemIdGroups(items: DriveItem[]) {
+function* itemGroups<T>(items: T[]) {
   // Keep each UUID array below D1's 2 MB string limit without splitting the transaction.
   const groupSize = 25_000;
   for (let start = 0; start < items.length; start += groupSize) {
-    yield JSON.stringify(items.slice(start, start + groupSize).map((item) => item.id));
+    yield items.slice(start, start + groupSize);
+  }
+}
+
+function* itemIdGroups(items: DriveItem[]) {
+  for (const group of itemGroups(items)) {
+    yield JSON.stringify(group.map((item) => item.id));
   }
 }
 
@@ -254,19 +260,23 @@ interface EraseItem {
 }
 
 export function scrubItems(tx: Change, targets: string[]) {
-  if (!targets.length) return;
-  const encoded = JSON.stringify(targets);
-  redact(tx, targets);
-  tx.writes.push(
-    tx.sql(
-      "UPDATE copies SET space_id = NULL, file_id = NULL, redacted = 1 WHERE file_id IN (SELECT value FROM json_each(?))",
-      encoded,
-    ),
-  );
-  scrubReasons(tx, targets);
-  tx.writes.push(
-    tx.sql("DELETE FROM drive_items WHERE id IN (SELECT value FROM json_each(?))", encoded),
-  );
+  const deletions: D1PreparedStatement[] = [];
+  for (const group of itemGroups(targets)) {
+    const encoded = JSON.stringify(group);
+    redact(tx, group);
+    tx.writes.push(
+      tx.sql(
+        "UPDATE copies SET space_id = NULL, file_id = NULL, redacted = 1 WHERE file_id IN (SELECT value FROM json_each(?))",
+        encoded,
+      ),
+    );
+    scrubReasons(tx, group);
+    deletions.push(
+      tx.sql("DELETE FROM drive_items WHERE id IN (SELECT value FROM json_each(?))", encoded),
+    );
+  }
+  // Deleting a parent cascades to descendants that may belong to a later group.
+  tx.writes.push(...deletions);
 }
 
 function removeTree(tx: Change, tree: DriveItem[]) {

@@ -102,23 +102,9 @@ test("Folder Trash and restore avoid per-item statements and a second tree walk"
   assert.ok(items.every((item) => item.version === 3));
 });
 
-test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLAN", async (t) => {
-  const { env, admin: token } = await org();
-  google(t);
-  const { post } = await publish(env, token, { ...opening("首帖内容"), title: "查询计划" });
-  await publish(env, token, { ...opening("第一条回复"), post });
-  const doomed = await publish(env, token, { ...opening("回收站内容"), title: "回收站" });
-  await trash(env, token, { id: doomed.post, kind: "post" });
-  await folder(env, token, { space: "commons", name: "资料夹" });
-  const file = await stored(env, token, "样图.png", png);
-  const { origin, cookie } = await exchange(env, token);
-
+function observeQueries(env: Env, record: (sql: string, args: unknown[]) => void): Env {
   const rawOf = new WeakMap<object, D1PreparedStatement>();
   const metaOf = new WeakMap<object, { sql: string; args: unknown[] }>();
-  const captured = new Map<string, { sql: string; args: unknown[] }>();
-  const record = (sql: string, args: unknown[]) => {
-    if (/^\s*(?:SELECT|WITH)\b/i.test(sql)) captured.set(sql, { sql, args });
-  };
   const wrapStmt = (
     real: D1PreparedStatement,
     sql: string,
@@ -143,7 +129,7 @@ test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLA
     metaOf.set(proxy, { sql, args });
     return proxy;
   };
-  const spyEnv: Env = {
+  return {
     ...env,
     DB: new Proxy(env.DB, {
       get(target, prop) {
@@ -164,6 +150,45 @@ test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLA
       },
     }),
   };
+}
+
+test("a large Folder enters and leaves Trash within D1's string limit", async () => {
+  const { env, member } = await pair();
+  const space = "commons";
+  const root = await folder(env, member, { space, name: "资料" });
+  // 51,283 UUIDs in one JSON array exceed D1's 2,000,000-byte limit, even if Miniflare accepts it.
+  await env.DB.prepare(
+    `WITH RECURSIVE children(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM children WHERE n < 51282)
+     INSERT INTO drive_items(id, space_id, parent_id, kind, name, creator_id, created_at)
+     SELECT printf('00000000-0000-4000-8000-%012d', n), ?, ?, 'folder', '子项' || n, ?, ?
+     FROM children`,
+  )
+    .bind(space, root.id, root.creator, Date.now())
+    .run();
+  const limited = observeQueries(env, (_sql, args) => {
+    for (const arg of args) {
+      if (typeof arg === "string") assert.ok(Buffer.byteLength(arg) <= 2_000_000);
+    }
+  });
+  await trashItem(limited, member, root);
+  assert.equal(await expireTrash(limited, Date.now() + 31 * 86400000), 1);
+  assert.deepEqual(await bin(env, member, { space }), []);
+});
+
+test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLAN", async (t) => {
+  const { env, admin: token } = await org();
+  google(t);
+  const { post } = await publish(env, token, { ...opening("首帖内容"), title: "查询计划" });
+  await publish(env, token, { ...opening("第一条回复"), post });
+  const doomed = await publish(env, token, { ...opening("回收站内容"), title: "回收站" });
+  await trash(env, token, { id: doomed.post, kind: "post" });
+  await folder(env, token, { space: "commons", name: "资料夹" });
+  const file = await stored(env, token, "样图.png", png);
+  const { origin, cookie } = await exchange(env, token);
+  const captured = new Map<string, { sql: string; args: unknown[] }>();
+  const spyEnv = observeQueries(env, (sql, args) => {
+    if (/^\s*(?:SELECT|WITH)\b/i.test(sql)) captured.set(sql, { sql, args });
+  });
 
   await home(spyEnv, token);
   await posts(spyEnv, token, { space: "commons" });
