@@ -10,7 +10,6 @@ import {
   loadMember,
   readSpace,
   singleSpaceStmts,
-  spaceTx,
   touchSpaceDrive,
   writable,
 } from "./scope.ts";
@@ -439,7 +438,9 @@ export async function closeBatch(
   token: string,
   { space, batch }: { space: string; batch: string },
 ) {
-  return spaceTx(env, token, space, {}, async (tx, me) => {
+  return transact(env, async (tx) => {
+    const me = await actor(tx, token);
+    await access(tx, me, space);
     const unfinished = `space_id = ? AND member_id = ? AND batch_id = ?
       AND kind = 'file' AND handle_id IS NULL`;
     const scope = [space, me.id, batch];
