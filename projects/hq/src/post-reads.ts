@@ -204,8 +204,11 @@ export async function citations(
       ...spaceListStmts(r, token),
       r.sql(
         `SELECT e.id, e.seq, ${staticSummary} AS summary
-         FROM entries e WHERE e.post_id = ? AND e.trashed = 0 ORDER BY e.seq`,
+         FROM entries e WHERE e.post_id = ?1 AND e.trashed = 0
+           AND e.seq < coalesce(?2, (SELECT last_seq + 1 FROM posts WHERE id = ?1))
+         ORDER BY e.seq`,
         id,
+        before ?? null,
       ),
     ]);
     const postRow = wave[1].results[0] as PostRow | undefined;
@@ -217,10 +220,7 @@ export async function citations(
       [wave[2], wave[3], wave[4], wave[5]],
       post.space,
     );
-    const limit = before ?? post.last + 1;
-    const results = (wave[6].results as Pick<Entry, "id" | "seq" | "summary">[]).filter(
-      (row) => row.seq < limit,
-    );
+    const results = wave[6].results as Pick<Entry, "id" | "seq" | "summary">[];
     await labelReferences(r, visibleSpaces, results, true);
     return results;
   });
