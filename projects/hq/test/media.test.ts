@@ -134,10 +134,14 @@ test("a private thumbnail is proxied and unrecognized bytes fall back to a small
   assert.equal(preview.headers.get("Content-Type"), "image/png");
   assert.doesNotMatch(JSON.stringify([...preview.headers]), /googleapis|provider-|local-access/);
   assert.deepEqual(new Uint8Array(await preview.arrayBuffer()), png);
-  options.thumbnail = new TextEncoder().encode("<html>not an image</html>");
-  const fallback = await read();
-  assert.equal(fallback.headers.get("Content-Type"), "image/gif");
-  assert.deepEqual(new Uint8Array(await fallback.arrayBuffer()), original);
+  const oversized = new Uint8Array(2 * 1024 * 1024 + 1);
+  oversized.set(png);
+  for (const invalid of [new TextEncoder().encode("<html>not an image</html>"), oversized]) {
+    options.thumbnail = invalid;
+    const fallback = await read();
+    assert.equal(fallback.headers.get("Content-Type"), "image/gif");
+    assert.deepEqual(new Uint8Array(await fallback.arrayBuffer()), original);
+  }
 });
 
 // #107. The previous avatar remains readable until a replacement actually succeeds.
