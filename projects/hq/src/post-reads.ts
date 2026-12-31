@@ -172,11 +172,12 @@ export async function readPost(env: Env, token: string, query: Query) {
       (!query.order || query.order === "oldest") &&
       !query.cursor &&
       !query.target;
+    const options = { narrowView, defaultOldest } as const;
     const wave1 = await r.batch([
       r.actor(token),
       r.sql(`SELECT ${POST_COLS} FROM posts WHERE id = ?`, query.id),
       ...spaceListStmts(r, token),
-      ...postBaseStmts(r, query.id, { narrowView, defaultOldest }),
+      ...postBaseStmts(r, query.id, options),
     ]);
     const postRow = wave1[1].results[0] as PostRow | undefined;
     const post = postRow ? toPost(postRow) : undefined;
@@ -187,7 +188,7 @@ export async function readPost(env: Env, token: string, query: Query) {
       [wave1[2], wave1[3], wave1[4], wave1[5]],
       post.space,
     );
-    const preload = parsePostBase(wave1, 6, post.last, !!narrowView);
+    const preload = parsePostBase(wave1, 6, post.last, options);
     return tagRead(await readPage(r, me, post, visibleSpaces, query, preload), r.revision, r.token);
   });
 }

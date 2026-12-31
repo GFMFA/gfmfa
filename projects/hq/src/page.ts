@@ -98,6 +98,7 @@ export function toReaction(row: ReactionRow): Reaction {
 
 export interface PagePreload {
   index: Link[];
+  totalReplies?: number;
   initialEntries: Entry[];
   reactions: Reaction[];
   handles: Handle[];
@@ -115,15 +116,38 @@ WHERE e.post_id = ? AND e.trashed = 0 AND e.id IN (SELECT value FROM json_each(?
 
 const pageSize = 30;
 
+// A retracted opening still gets a placeholder. It must not consume a reply slot.
+const FIRST_PAGE_SQL = `FROM entries WHERE post_id = ?1 AND trashed = 0 ORDER BY seq
+  LIMIT ${pageSize} + EXISTS(SELECT 1 FROM entries WHERE post_id = ?1 AND seq = 1 AND trashed = 0)`;
+
+interface BaseOptions {
+  narrowView?: "gallery" | "table";
+  defaultOldest?: boolean;
+  maxSeq?: number;
+}
+
 export function postBaseStmts(
   r: ReadSession,
   postId: string,
-  {
-    narrowView,
-    defaultOldest = false,
-    maxSeq,
-  }: { narrowView?: "gallery" | "table"; defaultOldest?: boolean; maxSeq?: number },
+  { narrowView, defaultOldest, maxSeq }: BaseOptions,
 ) {
+  if (defaultOldest) {
+    return [
+      r.sql(`SELECT ${ENTRY_COLS} ${FIRST_PAGE_SQL}`, postId),
+      // Probe by Post first so discussions without reactions skip the second page lookup.
+      r.sql(
+        `SELECT entry_id, member_id, symbol, post_id, space_id FROM reactions
+         WHERE EXISTS (SELECT 1 FROM reactions WHERE post_id = ?1)
+           AND entry_id IN (SELECT id ${FIRST_PAGE_SQL}) ORDER BY rowid`,
+        postId,
+      ),
+      r.sql(
+        `SELECT (SELECT count(*) FROM entries WHERE post_id = ?1 AND trashed = 1)
+              + (SELECT count(*) FROM entry_anchors WHERE post_id = ?1) AS removed`,
+        postId,
+      ),
+    ];
+  }
   const limitClause = maxSeq !== undefined ? " AND seq <= ?" : "";
   const indexArgs = maxSeq !== undefined ? [postId, maxSeq, postId, maxSeq] : [postId, postId];
   const stmts = [
@@ -142,9 +166,7 @@ export function postBaseStmts(
     ),
     r.sql(`SELECT ${HANDLE_COLS} FROM handles WHERE post_id = ? AND kind = 'attachment'`, postId),
     r.sql(
-      defaultOldest
-        ? `SELECT ${ENTRY_COLS} FROM entries WHERE post_id = ? AND trashed = 0 ORDER BY seq LIMIT 31`
-        : `SELECT ${ENTRY_COLS} FROM entries WHERE post_id = ? AND seq = 1 AND trashed = 0`,
+      `SELECT ${ENTRY_COLS} FROM entries WHERE post_id = ? AND seq = 1 AND trashed = 0`,
       postId,
     ),
   ];
@@ -159,8 +181,16 @@ export function parsePostBase(
   wave: D1Result[],
   offset: number,
   maxSeq: number,
-  hasCards: boolean,
+  { narrowView, defaultOldest }: BaseOptions,
 ): PagePreload {
+  const reactions = (wave[offset + 1].results as ReactionRow[]).map(toReaction);
+  if (defaultOldest) {
+    const initialEntries = (wave[offset].results as EntryRow[]).map(toEntry);
+    const { removed } = wave[offset + 2].results[0] as { removed: number };
+    // Sequence numbers are never reused. Each missing Entry is in Trash or has a purge anchor.
+    const totalReplies = maxSeq - removed - Number(initialEntries[0]?.seq === 1);
+    return { index: initialEntries, initialEntries, reactions, handles: [], totalReplies };
+  }
   const index = (
     wave[offset].results as {
       id: string;
@@ -178,14 +208,14 @@ export function parsePostBase(
     }));
   return {
     index,
-    reactions: (wave[offset + 1].results as ReactionRow[]).map(toReaction),
+    reactions,
     handles: (wave[offset + 2].results as HandleRow[]).map(toHandle),
     initialEntries: (wave[offset + 3].results as EntryRow[]).map(toEntry),
-    cards: hasCards ? (wave[offset + 4].results as ReplySummaryRow[]) : undefined,
+    cards: narrowView ? (wave[offset + 4].results as ReplySummaryRow[]) : undefined,
   };
 }
 
-function windowOf(rows: Position[], query: Query) {
+function windowOf(rows: Position[], query: Query, total: number) {
   const view = query.view ?? "discussion";
   const order = query.order ?? "oldest";
   const filter = query.filter ?? "";
@@ -233,7 +263,7 @@ function windowOf(rows: Position[], query: Query) {
   return {
     items,
     previous: start > 0 && items.length ? encode(items[0], "before") : undefined,
-    next: end < rows.length && items.length ? encode(items[items.length - 1], "after") : undefined,
+    next: end < total && items.length ? encode(items[items.length - 1], "after") : undefined,
   };
 }
 
@@ -594,11 +624,11 @@ export async function readPage(
       await r.batch(postBaseStmts(r, post.id, { narrowView, maxSeq: post.last })),
       0,
       post.last,
-      !!narrowView,
+      { narrowView },
     );
   const loader = new PageLoader(r, me, post, visibleSpaces, base);
   const results = base.index;
-  const first = results[0];
+  const first = results[0]?.seq === 1 ? results[0] : undefined;
   const ordered = discussion(results, query.order ?? "oldest");
   const narrowed = narrowView
     ? await loader.narrow(ordered, narrowView, query.filter ?? "", base.cards)
@@ -608,7 +638,8 @@ export async function readPage(
   const lost =
     refreshing && target ? results.find((row) => row.id === target && row.unavailable) : undefined;
   if (lost) target = (narrowed.rows.find((row) => row.seq >= lost.seq) ?? narrowed.rows.at(-1))?.id;
-  const { items, previous, next } = windowOf(narrowed.rows, { ...query, target });
+  const matched = base.totalReplies ?? narrowed.rows.length;
+  const { items, previous, next } = windowOf(narrowed.rows, { ...query, target }, matched);
   const neededIds = [
     ...new Set([first?.id, ...items.map((row) => row.id)].filter((x): x is string => !!x)),
   ];
@@ -619,12 +650,12 @@ export async function readPage(
     return e && !e.trashed ? [e] : [];
   });
   const map = new Map(entries.map((row) => [row.id, row]));
-  const opening = map.get(first?.id) ?? placeholder(post, 1);
+  const opening = (first && map.get(first.id)) ?? placeholder(post, 1);
   const replies = items.map((row) => ({
     ...(map.get(row.id) ?? placeholder(post, row.seq, row.id)),
     group: row.group,
   }));
-  const reactions = base.reactions.filter((row) => map.has(row.entry));
+  const reactions = base.reactions.filter((row) => row.post === post.id && map.has(row.entry));
 
   const { shared, refIds, rawTargets } = await loader.loadSecondary(
     opening,
@@ -647,7 +678,7 @@ export async function readPage(
     post,
     opening,
     withoutImages: narrowed.withoutImages,
-    matched: narrowed.rows.length,
+    matched,
     assets,
     links,
     linkVersions,
@@ -657,7 +688,7 @@ export async function readPage(
     reactions,
     bylines,
     targets,
-    count: results.filter((row) => row.seq > 1 && !row.unavailable).length,
+    count: base.totalReplies ?? results.filter((row) => row.seq > 1 && !row.unavailable).length,
     previous,
     next,
   };
