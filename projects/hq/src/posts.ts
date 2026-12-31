@@ -2,7 +2,7 @@ import type { Env } from "../cloudflare.config.ts";
 import { signal } from "./activity.ts";
 import { type Block, body, elements, firstLine } from "./content.ts";
 import { type Change, requireThat } from "./database.ts";
-import { resolveItems } from "./drive.ts";
+import { checkReferences } from "./drive.ts";
 import { claimAttachments } from "./handles.ts";
 import { ENTRY_COLS, type EntryRow, toEntry } from "./page.ts";
 import { POST_COLS, type PostRow, toPost } from "./post-reads.ts";
@@ -44,18 +44,11 @@ async function checkTargets(
             b.data.target === link.data.target,
         ),
     );
-  const available = await resolveItems(
+  await checkReferences(
     tx,
     me,
-    links.map((item) => item.data.target),
+    links.map((item) => item.data),
   );
-  requireThat(links.every((link) => available[link.data.target]?.kind === link.data.kind));
-  for (const link of links) {
-    tx.guard(
-      "SELECT 1 FROM drive_items WHERE id = ? AND removed_root_id IS NULL",
-      link.data.target,
-    );
-  }
   const previousTargets = new Set(
     elements(previous).flatMap((item) => (item.kind === "citation" ? [item.entry] : [])),
   );

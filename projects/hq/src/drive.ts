@@ -1,4 +1,5 @@
 import type { Env } from "../cloudflare.config.ts";
+import type { Reference } from "./content.ts";
 import {
   type Change,
   type DriveItemRow,
@@ -11,9 +12,7 @@ import {
 import type { DriveItem, Member } from "./records.ts";
 import {
   access,
-  canRead,
   guardSpaceDrive,
-  loadSpaces,
   memberTx,
   readAccess,
   readSpace,
@@ -228,13 +227,27 @@ export async function drive(env: Env, token: string, input: Path & { item?: stri
   });
 }
 
-export async function resolveItems(tx: Change, member: Member, ids: string[]) {
-  if (!ids.length) return {} as Record<string, DriveItem>;
-  const spaces = (await loadSpaces(tx)).filter((s) => canRead(s, member)).map((s) => s.id);
-  if (!spaces.length) return {} as Record<string, DriveItem>;
-  const res = (await tx.batch([tx.itemsIn(ids, spaces)]))[0];
-  const links = (res.results as DriveItemRow[]).map(toDriveItem);
-  return Object.fromEntries(links.map((item) => [item.id, item]));
+// Start with the requested links so each can use an indexed lookup, including repeated targets.
+const READABLE_REFERENCES = `SELECT count(*)
+  FROM json_each(?) AS link
+  CROSS JOIN drive_items i ON i.id = json_extract(link.value, '$.target')
+  JOIN spaces s ON s.id = i.space_id
+  LEFT JOIN space_members m ON m.space_id = s.id AND m.member_id = ?
+  WHERE i.removed_root_id IS NULL AND i.kind = json_extract(link.value, '$.kind')
+    AND (s.is_private = 0 OR m.member_id IS NOT NULL)
+  HAVING count(*) = ?`;
+
+export async function checkReferences(tx: Change, member: Member, targets: Reference["data"][]) {
+  if (!targets.length) return;
+  const args = [JSON.stringify(targets), member.id, targets.length];
+  const [watermark, readable] = await tx.batch([
+    // A linked Entry must still advance past every Space, including hidden ones.
+    tx.sql("SELECT max(updated_at) AS mark FROM spaces"),
+    tx.sql(READABLE_REFERENCES, ...args),
+  ]);
+  tx.advance((watermark.results[0] as { mark: number | null }).mark);
+  requireThat(member.active && readable.results.length);
+  tx.guard(READABLE_REFERENCES, ...args);
 }
 
 interface LinkQuery {
