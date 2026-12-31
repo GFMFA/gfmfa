@@ -10,6 +10,7 @@ import {
   loadMember,
   readSpace,
   singleSpaceStmts,
+  spaceTx,
   touchSpaceDrive,
   writable,
 } from "./scope.ts";
@@ -410,20 +411,6 @@ async function accept(
   });
 }
 
-async function outstanding(tx: Change, token: string, space: string) {
-  const me = await actor(tx, token);
-  await access(tx, me, space);
-  const { results } = await tx
-    .sql(
-      `SELECT ${TRANSFER_COLS} FROM upload_transfers
-       WHERE space_id = ? AND member_id = ? AND handle_id IS NULL AND kind = 'file'`,
-      space,
-      me.id,
-    )
-    .all<TransferRow>();
-  return results.map(toTransfer);
-}
-
 export async function pending(env: Env, token: string, { space }: { space: string }) {
   return readConsistent(env, async (r) => {
     const wave = await r.batch([
@@ -452,17 +439,20 @@ export async function closeBatch(
   token: string,
   { space, batch }: { space: string; batch: string },
 ) {
-  return transact(env, async (tx) => {
-    for (const row of await outstanding(tx, token, space)) {
-      if (row.batch !== batch) continue;
-      tx.writes.push(
-        tx.sql("DELETE FROM upload_transfers WHERE id = ?", row.id),
-        tx.sql(
-          "UPDATE physical_objects SET expires_at = ? WHERE id = ? AND state = 'uploading'",
-          tx.now,
-          row.physical,
-        ),
-      );
-    }
+  return spaceTx(env, token, space, {}, async (tx, me) => {
+    const unfinished = `space_id = ? AND member_id = ? AND batch_id = ?
+      AND kind = 'file' AND handle_id IS NULL`;
+    const args = [space, me.id, batch];
+    tx.writes.push(
+      tx.sql(
+        `UPDATE physical_objects SET expires_at = ?
+         FROM upload_transfers
+         WHERE physical_objects.id = upload_transfers.physical_id
+           AND physical_objects.state = 'uploading' AND ${unfinished}`,
+        tx.now,
+        ...args,
+      ),
+      tx.sql(`DELETE FROM upload_transfers WHERE ${unfinished}`, ...args),
+    );
   });
 }
