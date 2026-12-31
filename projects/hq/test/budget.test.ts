@@ -125,7 +125,7 @@ test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLA
     }),
   };
 
-  const names = Array.from({ length: 128 }, (_, i) => `资料夹（${i + 2}）`);
+  const names = Array.from({ length: 1024 }, (_, i) => `资料夹（${i + 2}）`);
   names.splice(1, 1);
   await env.DB.prepare(
     `INSERT INTO drive_items(id, space_id, kind, name, creator_id, created_at)
@@ -133,16 +133,22 @@ test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLA
   )
     .bind(dir.creator, dir.created, JSON.stringify(names))
     .run();
-  await assert.rejects(folder(spyEnv, token, { space: "commons", name: "资料夹" }), {
-    status: 409,
-    suggestedName: "资料夹（3）",
-  });
-  for (const { sql, args } of captured.values()) {
-    const { meta } = await env.DB.prepare(sql)
-      .bind(...args)
-      .all();
-    assert.ok(meta.rows_read < 32, `Naming a Folder read ${meta.rows_read} rows:\n${sql}`);
-  }
+  const checkSuggestion = async (suggestedName: string, maxRows: number) => {
+    await assert.rejects(folder(spyEnv, token, { space: "commons", name: dir.name }), {
+      status: 409,
+      suggestedName,
+    });
+    for (const { sql, args } of captured.values()) {
+      const { meta } = await env.DB.prepare(sql)
+        .bind(...args)
+        .all();
+      assert.ok(meta.rows_read <= maxRows, `Naming a Folder read ${meta.rows_read} rows:\n${sql}`);
+    }
+  };
+  await checkSuggestion("资料夹（3）", 32);
+  await folder(env, token, { space: "commons", name: "资料夹（3）" });
+  // Allow two reads per occupied name plus fixed overhead, even past 1,000 consecutive names.
+  await checkSuggestion("资料夹（1026）", 2 * 1025 + 32);
 
   await home(spyEnv, token);
   await posts(spyEnv, token, { space: "commons" });

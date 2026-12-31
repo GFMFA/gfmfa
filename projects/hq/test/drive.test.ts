@@ -63,6 +63,48 @@ test("contributors organize a Drive without cycles, cross-Space moves or overwri
   );
 });
 
+test("concurrent Folder creations keep one item and suggest the first free name in its parent", async () => {
+  const { env, admin, member } = await pair();
+  const space = "commons";
+  const suggestedName = "原样🌿.副本（2）.md";
+  const parent = await folder(env, admin, { space, name: suggestedName });
+  const target = { space, parent: parent.id, name: "原样🌿.副本.md" };
+  const attempts = await Promise.allSettled([
+    folder(env, admin, target),
+    folder(env, member, target),
+  ]);
+  assert.equal(attempts.filter((r) => r.status === "fulfilled").length, 1);
+  const conflict = attempts.find((r) => r.status === "rejected");
+  assert.equal(conflict?.reason.status, 409);
+  assert.equal(conflict?.reason.suggestedName, suggestedName);
+  const { items } = await drive(env, member, target);
+  assert.deepEqual(
+    items.map((item) => item.name),
+    [target.name],
+  );
+});
+
+test("a rename excludes itself and a restored Folder competes only with live siblings", async () => {
+  const { env, admin } = await org();
+  const space = "commons";
+  const input = { space, name: ".底稿" };
+  await folder(env, admin, input);
+  const second = await folder(env, admin, { space, name: ".底稿（2）" });
+  const same = await organize(env, admin, second);
+  assert.equal(same.id, second.id);
+  await assert.rejects(organize(env, admin, { ...same, name: input.name }), {
+    status: 409,
+    suggestedName: second.name,
+  });
+  const removed = await trashItem(env, admin, same);
+  await assert.rejects(folder(env, admin, input), { status: 409, suggestedName: second.name });
+  await folder(env, admin, { space, name: second.name });
+  await assert.rejects(restore(env, admin, { ...removed, id: same.id }), {
+    status: 409,
+    suggestedName: ".底稿（2）（2）",
+  });
+});
+
 // #100. Independently removed children still participate in the authority check.
 test("recursive Folder Trash checks every creator and preserves earlier removals", async () => {
   const setup = await pair();

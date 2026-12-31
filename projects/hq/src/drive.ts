@@ -99,30 +99,30 @@ export async function uniqueName(tx: Change, destination: FolderInput, except = 
   const { space, parent } = destination;
   const name = validName(destination.name);
   const dot = name.lastIndexOf(".");
-  const ext = dot > 0 ? name.slice(dot) : "";
-  const base = dot > 0 ? name.slice(0, dot) : name;
-  // Probe the unique index until the first gap, in one D1 request even for long runs of duplicates.
-  const suggestion = await tx
+  const prefix = `${dot > 0 ? name.slice(0, dot) : name}（`;
+  const suffix = `）${dot > 0 ? name.slice(dot) : ""}`;
+  // Only occupied names advance the counter. Its maximum is the first gap, without a sort.
+  const next = await tx
     .sql(
-      `WITH RECURSIVE candidates(n, candidate) AS (
-         VALUES (1, ?)
+      `WITH RECURSIVE candidates(n) AS (
+         VALUES (1)
          UNION ALL
-         SELECT n + 1, ? || '（' || (n + 1) || '）' || ?
-         FROM candidates WHERE EXISTS (
+         SELECT n + 1 FROM candidates WHERE EXISTS (
            SELECT 1 FROM drive_items
-           WHERE space_id = ? AND coalesce(parent_id, '') = ? AND name = candidate
-             AND removed_root_id IS NULL AND id <> ?
+           WHERE space_id = ? AND coalesce(parent_id, '') = ? AND removed_root_id IS NULL AND id <> ?
+             AND name = CASE n WHEN 1 THEN ? ELSE ? || n || ? END
          )
-       ) SELECT candidate FROM candidates WHERE n > 1 ORDER BY n DESC LIMIT 1`,
-      name,
-      base,
-      ext,
+       ) SELECT max(n) AS available FROM candidates HAVING max(n) > 1`,
       space,
       parent ?? "",
       except,
+      name,
+      prefix,
+      suffix,
     )
-    .first<string>("candidate");
-  if (suggestion === null) return name;
+    .first<number>("available");
+  if (next === null) return name;
+  const suggestion = `${prefix}${next}${suffix}`;
   throw new Refusal(`已有同名文件或文件夹，可改为“${suggestion}”。`, 409, suggestion);
 }
 
