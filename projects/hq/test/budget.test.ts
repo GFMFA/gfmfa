@@ -12,10 +12,10 @@ import { nameKeys } from "../src/pinyin.ts";
 import { history, myPosts, posts, publish, readPost, revise } from "../src/posts.ts";
 import { scopeDigest } from "../src/recognition.ts";
 import { createSpace, membership } from "../src/spaces.ts";
-import { bin, erase, expireTrash, trash } from "../src/trash.ts";
+import { bin, erase, expireTrash, restore, trash, trashItem } from "../src/trash.ts";
 import { opening, para, prose, referenceBlock, web } from "./post-data.ts";
 import { exchange, google, png, stored } from "./provider.ts";
-import { colleague, org, pair } from "./site.ts";
+import { afterBatch, colleague, org, pair } from "./site.ts";
 
 function postApi(
   env: Env,
@@ -60,6 +60,36 @@ test("dependencies and build output exclude pdfjs-dist, pdf.html, and runtime pi
   const rootDir = outDir.pathname.replace(/^\/([A-Za-z]:)/, "$1");
   assert.ok(existsSync(join(rootDir, "bundle/index.js")), "Missing Worker bundle/index.js");
   assert.equal(existsSync(join(rootDir, "assets/pdf.html")), false, "pdf.html must not be built");
+});
+
+test("Folder Trash and restore keep the same D1 batch budget as the tree grows", async () => {
+  const { env, admin } = await org();
+  const space = "commons";
+  const root = await folder(env, admin, { space, name: "资料" });
+  const roundTrip = async (version: number) => {
+    let statements = 0;
+    const measured = afterBatch(env, (count) => {
+      statements += count;
+    });
+    const { removal } = await trashItem(measured, admin, { id: root.id, version });
+    const trashCount = statements;
+    statements = 0;
+    await restore(measured, admin, { id: root.id, removal });
+    return { trash: trashCount, restore: statements };
+  };
+  const empty = await roundTrip(root.version);
+  const ids = Array.from({ length: 128 }, () => crypto.randomUUID());
+  await env.DB.prepare(
+    `INSERT INTO drive_items(id, space_id, parent_id, kind, name, creator_id, created_at)
+     SELECT value, ?, ?, 'folder', '子项' || key, ?, ? FROM json_each(?)`,
+  )
+    .bind(space, root.id, root.creator, Date.now(), JSON.stringify(ids))
+    .run();
+  const populated = await roundTrip(root.version + 2);
+  assert.deepEqual(populated, empty);
+  const { items } = await drive(env, admin, { space, parent: root.id });
+  assert.deepEqual(new Set(items.map((item) => item.id)), new Set(ids));
+  assert.ok(items.every((item) => item.version === 3));
 });
 
 test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLAN", async (t) => {

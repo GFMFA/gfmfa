@@ -216,13 +216,13 @@ export async function login({ env, messages }: Site, email: string) {
 }
 
 // #107 fault injection. Run real storage first. Never interpret SQL or fake rollback.
-export function afterBatch(env: Env, afterCommit: () => void): Env {
+export function afterBatch(env: Env, afterCommit: (statementCount: number) => void): Env {
   const DB = new Proxy(env.DB, {
     get(db, key) {
       if (key === "batch")
         return async (statements: D1PreparedStatement[]) => {
           const outcome = await db.batch(statements);
-          afterCommit();
+          afterCommit(statements.length);
           return outcome;
         };
       const method = Reflect.get(db, key);

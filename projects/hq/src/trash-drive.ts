@@ -91,16 +91,15 @@ export function scrubReasons(tx: Change, targets: string[]) {
   );
 }
 
+const TREE_IDS = `WITH RECURSIVE tree(id) AS (
+  SELECT ?
+  UNION
+  SELECT d.id FROM drive_items d JOIN tree ON d.parent_id = tree.id
+) SELECT id FROM tree`;
+
 async function descendants(tx: Change, root: DriveItem) {
   const { results } = await tx
-    .sql(
-      `WITH RECURSIVE tree(id) AS (
-         SELECT ?
-         UNION
-         SELECT d.id FROM drive_items d JOIN tree ON d.parent_id = tree.id
-       ) SELECT ${ITEM_COLS} FROM drive_items WHERE id IN (SELECT id FROM tree)`,
-      root.id,
-    )
+    .sql(`SELECT ${ITEM_COLS} FROM drive_items WHERE id IN (${TREE_IDS})`, root.id)
     .all<DriveItemRow>();
   const rows = results.map(toDriveItem);
   requireThat(rows.every((item) => item.space === root.space));
@@ -130,6 +129,20 @@ async function treeAuthority(tx: Change, me: Member, root: DriveItem) {
   return { space, tree, moderation, governs };
 }
 
+function setTreeRemoval(tx: Change, root: DriveItem, removedRoot: string | null) {
+  // Only descendants sharing the root's current removal state participate in this transition.
+  tx.writes.push(
+    tx.sql(
+      `UPDATE drive_items SET removed_root_id = ?, version = version + 1
+       WHERE space_id = ? AND removed_root_id IS ? AND id IN (${TREE_IDS})`,
+      removedRoot,
+      root.space,
+      root.removed ?? null,
+      root.id,
+    ),
+  );
+}
+
 export async function trashItem(
   env: Env,
   token: string,
@@ -147,7 +160,6 @@ export async function trashItem(
       root.version,
     );
     const { space, tree, moderation } = await treeAuthority(tx, me, root);
-    const live = tree.filter((item) => !item.removed);
     const removal = opaque();
     tx.writes.push(
       tx.sql(
@@ -163,15 +175,7 @@ export async function trashItem(
         tx.now + 30 * DAY_MS,
       ),
     );
-    for (const item of live) {
-      tx.writes.push(
-        tx.sql(
-          "UPDATE drive_items SET removed_root_id = ?, version = version + 1 WHERE id = ?",
-          root.id,
-          item.id,
-        ),
-      );
-    }
+    setTreeRemoval(tx, root, root.id);
     touchSpaceDrive(tx, space.id);
     if (moderation) {
       notify(
@@ -180,7 +184,7 @@ export async function trashItem(
         me.id,
         root.space,
         root.id,
-        live.map((item) => item.creator),
+        tree.filter((item) => !item.removed).map((item) => item.creator),
         input.reason?.trim(),
       );
       tx.audit(me.id, "trash", root.id, root.space);
@@ -199,7 +203,7 @@ export async function restoreDrive(tx: Change, me: Member, id: string, removal: 
     .first<DriveItemRow>();
   const root = rootRow ? toDriveItem(rootRow) : undefined;
   requireThat(row && row.expires > tx.now && root?.removed === id);
-  const { space, tree, governs } = await treeAuthority(tx, me, root);
+  const { space, governs } = await treeAuthority(tx, me, root);
   requireThat(canUndo(row, me, governs));
   checkRemoval(row, removal);
   tx.guard("SELECT 1 FROM trash_items WHERE id = ? AND removal_id = ?", id, removal);
@@ -211,16 +215,7 @@ export async function restoreDrive(tx: Change, me: Member, id: string, removal: 
   }
   await ancestors(tx, root);
   await uniqueName(tx, root);
-  for (const item of tree) {
-    if (item.removed === id) {
-      tx.writes.push(
-        tx.sql(
-          "UPDATE drive_items SET removed_root_id = NULL, version = version + 1 WHERE id = ?",
-          item.id,
-        ),
-      );
-    }
-  }
+  setTreeRemoval(tx, root, null);
   tx.writes.push(tx.sql("DELETE FROM trash_items WHERE id = ?", id));
   touchSpaceDrive(tx, space.id);
   if (row.steward || row.actor !== me.id) tx.audit(me.id, "restore", id, root.space);

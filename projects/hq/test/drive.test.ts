@@ -98,6 +98,33 @@ test("recursive Folder Trash checks every creator and preserves earlier removals
   );
 });
 
+test("failed Folder Trash and restore leave the tree and removal receipt intact", async () => {
+  const { env, admin } = await org();
+  const space = "commons";
+  const root = await folder(env, admin, { space, name: "底稿" });
+  const child = await folder(env, admin, { space, parent: root.id, name: "子项" });
+  const failCommit = async (action: () => Promise<unknown>) => {
+    await env.DB.prepare(
+      `CREATE TRIGGER fail_commit BEFORE UPDATE OF drive_version ON spaces
+       BEGIN SELECT RAISE(ABORT, 'failed Drive revision'); END`,
+    ).run();
+    await assert.rejects(action, /failed Drive revision/);
+    await env.DB.prepare("DROP TRIGGER fail_commit").run();
+  };
+  const childVersion = async () =>
+    (await drive(env, admin, { space, parent: root.id })).items[0].version;
+  await failCommit(() => trashItem(env, admin, root));
+  assert.deepEqual(await bin(env, admin, { space }), []);
+  assert.equal(await childVersion(), child.version);
+  const receipt = await trashItem(env, admin, root);
+  const undo = () => restore(env, admin, { id: root.id, ...receipt });
+  await failCommit(undo);
+  assert.deepEqual((await drive(env, admin, { space })).items, []);
+  assert.equal((await bin(env, admin, { space }))[0].removal, receipt.removal);
+  await undo();
+  assert.equal(await childVersion(), child.version + 2);
+});
+
 // ADR 0018. A parent's creator cannot undermine steward priority over a child.
 test("permanent Folder removal respects steward priority and scrubs the complete subtree", async () => {
   const { env, admin: lead, member: writer } = await pair();
