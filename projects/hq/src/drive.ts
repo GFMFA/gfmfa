@@ -11,7 +11,6 @@ import {
 import type { DriveItem, Member } from "./records.ts";
 import {
   access,
-  accessSince,
   canRead,
   guardSpaceDrive,
   loadSpaces,
@@ -22,6 +21,7 @@ import {
   spaceListStmts,
   spaceTx,
   touchSpaceDrive,
+  visibleSince,
   writable,
 } from "./scope.ts";
 import { opaque } from "./secrets.ts";
@@ -269,7 +269,9 @@ export async function links(env: Env, token: string, { ids, destination }: LinkQ
     if (destination) {
       const space = readable.get(destination.space);
       requireThat(
-        space && me.id === destination.member && accessSince(space, me) === destination.accessSince,
+        space &&
+          me.id === destination.member &&
+          visibleSince(space, me) === destination.accessSince,
       );
       if (destination.post) {
         const post = results[idx++].results[0] as

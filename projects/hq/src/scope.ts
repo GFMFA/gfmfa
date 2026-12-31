@@ -451,7 +451,7 @@ export function steward(space: Space, member: Member) {
   return canSteward(space, member, management);
 }
 
-export function accessSince(space: Pick<Space, "joined">, member: Member) {
+export function visibleSince(space: Pick<Space, "joined">, member: Member) {
   return space.joined[member.id] ?? member.activation;
 }
 
@@ -463,7 +463,7 @@ function describe(space: Omit<Space, "managers">, member: Member, manages: boole
   return {
     id: space.id,
     name: space.name,
-    accessSince: accessSince(space, member),
+    accessSince: visibleSince(space, member),
     private: space.private,
     archived: space.archived,
     commons: space.commons,
