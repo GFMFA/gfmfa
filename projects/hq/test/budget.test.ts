@@ -69,7 +69,7 @@ test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLA
   await publish(env, token, { ...opening("第一条回复"), post });
   const doomed = await publish(env, token, { ...opening("回收站内容"), title: "回收站" });
   await trash(env, token, { id: doomed.post, kind: "post" });
-  await folder(env, token, { space: "commons", name: "资料夹" });
+  const dir = await folder(env, token, { space: "commons", name: "资料夹" });
   const file = await stored(env, token, "样图.png", png);
   const { origin, cookie } = await exchange(env, token);
 
@@ -125,6 +125,25 @@ test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLA
     }),
   };
 
+  const names = Array.from({ length: 128 }, (_, i) => `资料夹（${i + 2}）`);
+  names.splice(1, 1);
+  await env.DB.prepare(
+    `INSERT INTO drive_items(id, space_id, kind, name, creator_id, created_at)
+     SELECT 'sibling-' || key, 'commons', 'folder', value, ?, ? FROM json_each(?)`,
+  )
+    .bind(dir.creator, dir.created, JSON.stringify(names))
+    .run();
+  await assert.rejects(folder(spyEnv, token, { space: "commons", name: "资料夹" }), {
+    status: 409,
+    suggestedName: "资料夹（3）",
+  });
+  for (const { sql, args } of captured.values()) {
+    const { meta } = await env.DB.prepare(sql)
+      .bind(...args)
+      .all();
+    assert.ok(meta.rows_read < 32, `Naming a Folder read ${meta.rows_read} rows:\n${sql}`);
+  }
+
   await home(spyEnv, token);
   await posts(spyEnv, token, { space: "commons" });
   await readPost(spyEnv, token, { id: post });
@@ -157,6 +176,7 @@ test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLA
     "me",
     "trail",
     "tree",
+    "candidates",
   ]);
   for (const { sql, args } of captured.values()) {
     const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`)

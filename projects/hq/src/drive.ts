@@ -98,25 +98,31 @@ export function validName(value: string) {
 export async function uniqueName(tx: Change, destination: FolderInput, except = "") {
   const { space, parent } = destination;
   const name = validName(destination.name);
-  const { results } = await tx
+  const dot = name.lastIndexOf(".");
+  const ext = dot > 0 ? name.slice(dot) : "";
+  const base = dot > 0 ? name.slice(0, dot) : name;
+  // Probe the unique index until the first gap, in one D1 request even for long runs of duplicates.
+  const suggestion = await tx
     .sql(
-      `SELECT name FROM drive_items
-       WHERE space_id = ? AND coalesce(parent_id, '') = ? AND removed_root_id IS NULL AND id <> ?`,
+      `WITH RECURSIVE candidates(n, candidate) AS (
+         VALUES (1, ?)
+         UNION ALL
+         SELECT n + 1, ? || '（' || (n + 1) || '）' || ?
+         FROM candidates WHERE EXISTS (
+           SELECT 1 FROM drive_items
+           WHERE space_id = ? AND coalesce(parent_id, '') = ? AND name = candidate
+             AND removed_root_id IS NULL AND id <> ?
+         )
+       ) SELECT candidate FROM candidates WHERE n > 1 ORDER BY n DESC LIMIT 1`,
+      name,
+      base,
+      ext,
       space,
       parent ?? "",
       except,
     )
-    .all<{ name: string }>();
-  const existing = new Set(results.map((r) => r.name));
-  if (!existing.has(name)) return name;
-  const dot = name.lastIndexOf(".");
-  const ext = dot > 0 ? name.slice(dot) : "";
-  const base = dot > 0 ? name.slice(0, dot) : name;
-  let n = 2;
-  let suggestion: string;
-  do {
-    suggestion = `${base}（${n++}）${ext}`;
-  } while (existing.has(suggestion));
+    .first<string>("candidate");
+  if (suggestion === null) return name;
   throw new Refusal(`已有同名文件或文件夹，可改为“${suggestion}”。`, 409, suggestion);
 }
 
