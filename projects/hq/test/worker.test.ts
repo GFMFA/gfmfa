@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { folder } from "../src/drive.ts";
 import worker from "../src/index.ts";
 import { invite } from "../src/invitations.ts";
-import { app, google, upload } from "./provider.ts";
-import { bootstrap, codeFor, colleague, org, site } from "./site.ts";
+import { createSpace } from "../src/spaces.ts";
+import { trashItem } from "../src/trash.ts";
+import { app, google, png, sendUpload, upload } from "./provider.ts";
+import { bootstrap, codeFor, colleague, org, pair, site } from "./site.ts";
 
 // #107 and #92: link previews are anonymous, neutral and repeatable.
 // https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Methods/HEAD
@@ -108,6 +111,33 @@ test("only a permitted upload receives a suggested name alongside the conflict m
     error: "已有同名文件或文件夹，可改为“南岸“首班”\u2028记录（2）.txt”。",
     suggestedName: "南岸“首班”\u2028记录（2）.txt",
   });
+});
+
+test("destination browsing returns only live Folders while ordinary Drive reads keep Files", async (t) => {
+  const { env, admin, member } = await pair();
+  google(t);
+  const { id: space } = await createSpace(env, member, { name: "校对", private: true });
+  const parent = await folder(env, member, { space, name: "初选" });
+  const path = { space, parent: parent.id };
+  const child = await folder(env, member, { ...path, name: "二轮" });
+  const removed = await folder(env, member, { ...path, name: "弃稿" });
+  await trashItem(env, member, { id: removed.id, version: removed.version });
+  const { file } = await sendUpload(env, member, "南岸.png", png, path);
+  const reader = app(env, member);
+  const picker = { ...path, foldersOnly: true };
+  const response = await reader.post("drive", picker);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    path: [{ id: parent.id, name: "初选" }],
+    items: [child],
+  });
+  const ordinary = await reader.post("drive", path);
+  const { items } = await ordinary.json<{ items: { id: string }[] }>();
+  assert.deepEqual(
+    items.map((item) => item.id),
+    [child.id, file],
+  );
+  assert.equal((await app(env, admin).post("drive", picker)).status, 404);
 });
 
 // #160 Acceptance Criterion #2: missing or incompatible D1 schema fails closed with HTTP 503.

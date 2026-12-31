@@ -411,6 +411,26 @@ test("Back from a nested Folder keeps the Member's place in Drive", async (t) =>
   assert.ok(before && after && Math.abs(before.y - after.y) < 2, `${before?.y} to ${after?.y}`);
 });
 
+test("a previous Worker can still supply destinations for a Folder move", async (t) => {
+  const { env, page, me } = await open(t, true);
+  google(t);
+  await folder(env, me, { space: "commons", name: "原件" });
+  await folder(env, me, { space: "commons", name: "目标" });
+  await stored(env, me, "南岸.png", png);
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  await page.getByRole("button", { name: "原件的操作" }).tap();
+  await page.route("**/api/drive", (route) =>
+    route.request().postDataJSON().foldersOnly
+      ? route.fulfill({ status: 400, json: { error: "请检查填写的内容后重试。" } })
+      : route.continue(),
+  );
+  await page.getByRole("button", { name: "移动", exact: true }).tap();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "目标" }).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "原件" }).count(), 0);
+  assert.equal(await dialog.getByRole("button", { name: "南岸.png" }).count(), 0);
+});
+
 // #107 stories 36 and 39. Closing the picker keeps the chosen destination.
 test("collapsing the folder picker keeps the path without offering hidden destinations", async (t) => {
   const { env, page, me } = await open(t, true);
@@ -424,7 +444,13 @@ test("collapsing the folder picker keeps the path without offering hidden destin
   await page.getByRole("button", { name: "复制到网盘" }).tap();
   const modal = page.getByRole("dialog", { name: "复制到网盘" });
   const pick = (name: string) => modal.getByRole("button", { name, exact: true });
+  const listing = page.waitForResponse("**/api/drive");
   await pick("选择文件夹").tap();
+  const { items }: { items: { id: string }[] } = await (await listing).json();
+  assert.deepEqual(
+    items.map((item) => item.id),
+    [chosen.id],
+  );
   await pick("初选").tap();
   await pick("二轮").waitFor();
   await pick("收起目录").tap();

@@ -52,9 +52,10 @@ const ANCESTORS_SQL = `WITH RECURSIVE trail(id, space_id, parent_id, kind, name,
   FROM trail JOIN drive_items i ON i.id = trail.parent_id
 ) SELECT ${ITEM_COLS} FROM trail`;
 
-export const CHILDREN_SQL = `SELECT ${ITEM_COLS} FROM drive_items
-WHERE space_id = ? AND coalesce(parent_id, '') = ? AND removed_root_id IS NULL
-ORDER BY kind DESC, name, id`;
+const LIVE_CHILDREN = `SELECT ${ITEM_COLS} FROM drive_items
+WHERE space_id = ? AND coalesce(parent_id, '') = ? AND removed_root_id IS NULL`;
+export const CHILDREN_SQL = `${LIVE_CHILDREN} ORDER BY kind DESC, name, id`;
+const FOLDERS_SQL = `${LIVE_CHILDREN} AND kind = 'folder' ORDER BY name, id`;
 
 function buildPath(rows: DriveItemRow[], space: string, parent?: string) {
   if (!parent) return [];
@@ -189,9 +190,14 @@ export async function organize(env: Env, token: string, input: Move) {
   });
 }
 
-export async function drive(env: Env, token: string, input: Path & { item?: string }) {
+export async function drive(
+  env: Env,
+  token: string,
+  input: Path & { item?: string; foldersOnly?: true },
+) {
   return readConsistent(env, async (r) => {
     const itemId = input.item;
+    const children = input.foldersOnly ? FOLDERS_SQL : CHILDREN_SQL;
     let parent = input.parent;
     let listing: D1Result[];
     if (!itemId) {
@@ -199,7 +205,7 @@ export async function drive(env: Env, token: string, input: Path & { item?: stri
         r.actor(token),
         ...singleSpaceStmts(r, input.space),
         ...(parent ? [r.sql(ANCESTORS_SQL, parent)] : []),
-        r.sql(CHILDREN_SQL, input.space, parent ?? ""),
+        r.sql(children, input.space, parent ?? ""),
       ]);
       readSpace(r, wave[0], [wave[1], wave[2], wave[3], wave[4]]);
       listing = wave.slice(5);
@@ -217,7 +223,7 @@ export async function drive(env: Env, token: string, input: Path & { item?: stri
       listing = await r.batch(
         [
           ...(parent ? [r.sql(ANCESTORS_SQL, parent)] : []),
-          r.sql(CHILDREN_SQL, input.space, parent ?? ""),
+          r.sql(children, input.space, parent ?? ""),
         ],
         { verify: true },
       );

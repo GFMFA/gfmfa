@@ -131,7 +131,10 @@ const actions = {
   ),
   folder: action(destination.extend({ name: itemName }), folder),
   organize: action(byId.extend({ name: itemName, version, parent: z.uuid().optional() }), organize),
-  drive: action(destination.extend({ item: z.uuid().optional() }), drive),
+  drive: action(
+    destination.extend({ item: z.uuid().optional(), foldersOnly: z.literal(true).optional() }),
+    drive,
+  ),
   pending: action(z.strictObject({ space: spaceId }), pending),
   closeBatch: action(z.strictObject({ space: spaceId, batch: z.uuid() }), closeBatch),
   begin: action(upload, begin),

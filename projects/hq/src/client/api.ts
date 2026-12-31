@@ -89,6 +89,10 @@ export async function call<K extends keyof Calls>(
     window.dispatchEvent(new Event("hq-scope-changed"));
   }
   if (response.status === 401) window.dispatchEvent(new Event("hq-session-ended"));
+  // An older Worker rejects the new filter during a rollback. Retry the original listing once.
+  if (response.status === 400 && name === "drive" && "foldersOnly" in input && input.foldersOnly) {
+    return call(name, { ...input, foldersOnly: undefined });
+  }
   if (!response.ok) throw await HttpError.from(response);
   if (!response.headers.get("content-type")?.includes("application/json"))
     throw new Error("服务暂时不可用，请稍后再试。");
