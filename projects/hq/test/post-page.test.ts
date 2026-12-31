@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Env } from "../cloudflare.config.ts";
 import { home } from "../src/admission.ts";
+import { ReadSession } from "../src/database.ts";
 import { publish, react, readPost, revise } from "../src/posts.ts";
 import { createSpace, membership } from "../src/spaces.ts";
 import { erase, restore, trash } from "../src/trash.ts";
@@ -93,6 +94,49 @@ test("the first discussion page keeps off-page replies, reactions and attachment
   assert.equal(erased.next, first.next);
   await trash(env, member, { id: last.entry, kind: "entry" });
   await checkPage(30);
+});
+
+test("an attachment-heavy page resolves its final handle within the D1 binding limit", async (t) => {
+  const { env, admin, member } = await pair();
+  google(t);
+  const author = (await home(env, admin)).me.id;
+  const { post } = await publish(env, admin, opening("相册"));
+  // Unavailable handles keep the lookup large without storing 52,200 binaries in the fixture.
+  await env.DB.batch([
+    env.DB.prepare(
+      `WITH RECURSIVE ids(i) AS (VALUES(0) UNION ALL SELECT i + 1 FROM ids WHERE i + 1 < 29 * 1800)
+       INSERT INTO entries(id, post_id, space_id, seq, author_id, blocks, created_at, published_at, updated_at)
+       SELECT printf('00000001-0000-4000-8000-%012d', i / 1800), ?, 'commons', i / 1800 + 2, ?,
+         json_group_array(json_object('type', 'attachment', 'schemaVersion', 1,
+           'id', printf('00000002-0000-4000-8000-%012d', i),
+           'data', json_object('handle', printf('00000003-0000-4000-8000-%012d', i)))),
+         1, 1, 1 FROM ids GROUP BY i / 1800`,
+    ).bind(post, author),
+    env.DB.prepare("UPDATE posts SET last_seq = 30 WHERE id = ?").bind(post),
+  ]);
+  const { handle } = await sendUpload(env, member, "末张.png", png, { kind: "attachment", post });
+  await publish(env, member, { ...opening(""), post, blocks: [attachmentBlock(handle)] });
+
+  const sql = ReadSession.prototype.sql;
+  t.mock.method(
+    ReadSession.prototype,
+    "sql",
+    function (this: ReadSession, ...args: Parameters<typeof sql>) {
+      for (const value of args.slice(1)) {
+        if (typeof value === "string") assert.ok(Buffer.byteLength(value) <= 2_000_000);
+      }
+      return sql.apply(this, args);
+    },
+  );
+  let batches = 0;
+  const page = await readPost(
+    observeReads(env, () => ++batches),
+    admin,
+    { id: post },
+  );
+  assert.equal(page.assets[handle].name, "末张.png");
+  assert.equal(page.shared, true);
+  assert.equal(batches, 2);
 });
 
 test("the first discussion page rechecks edits and access while resolving attachments", async (t) => {

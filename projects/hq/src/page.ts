@@ -115,6 +115,8 @@ FROM entries e
 WHERE e.post_id = ? AND e.trashed = 0 AND e.id IN (SELECT value FROM json_each(?))`;
 
 const pageSize = 30;
+// 25,000 UUIDs occupy 975,001 bytes as a JSON array, below D1's 2 MB value limit.
+const idsPerQuery = 25_000;
 
 // A retracted opening still gets a placeholder. It must not consume a reply slot.
 const FIRST_PAGE_SQL = `FROM entries WHERE post_id = ?1 AND trashed = 0 ORDER BY seq
@@ -334,11 +336,13 @@ class PageLoader {
       parse: (res: D1Result) => T[],
     ) => {
       const missing = [...new Set(ids ?? [])].filter((id) => !map.has(id));
-      if (!missing.length) return;
-      stmts.push(build(missing));
-      fillers.push((res) => {
+      const fill = (res: D1Result) => {
         for (const row of parse(res)) map.set(row.id, row);
-      });
+      };
+      for (let start = 0; start < missing.length; start += idsPerQuery) {
+        stmts.push(build(missing.slice(start, start + idsPerQuery)));
+        fillers.push(fill);
+      }
     };
     add(
       req.items,
