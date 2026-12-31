@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import type { Request } from "playwright";
-import { folder } from "../../src/drive.ts";
+import { folder, organize } from "../../src/drive.ts";
 import { publish } from "../../src/posts.ts";
 import { eraseItem, restore, trashItem } from "../../src/trash.ts";
 import { opening, prose, referenceBlock } from "../post-data.ts";
@@ -25,6 +25,35 @@ test("clicking outside a photo returns to the original File", async (t) => {
   await page.mouse.click(6, 6);
   await photo.waitFor({ state: "hidden" });
   assert.ok(await file.evaluate((element) => document.activeElement === element));
+});
+
+test("the live Drive sequence follows the selected File through a rename and closes on removal", async (t) => {
+  const { env, page, me: owner } = await open(t);
+  google(t);
+  await stored(env, owner, "01.png", png);
+  const second = await stored(env, owner, "02.png", png);
+  await stored(env, owner, "03.png", png);
+  await page.clock.install();
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  await page.getByRole("button", { name: "预览01.png" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("img", { name: "01.png" }).waitFor();
+  await page.keyboard.press("ArrowRight");
+  await dialog.getByRole("img", { name: "02.png" }).waitFor();
+
+  const renamed = await organize(env, owner, { id: second.file, version: 1, name: "04.png" });
+  await page.clock.fastForward(30000);
+  await dialog.getByRole("img", { name: "04.png" }).waitFor();
+  await dialog.getByText("3 / 3").waitFor();
+  assert.ok(await dialog.getByRole("button", { name: "下一张" }).isDisabled());
+
+  const receipt = await trashItem(env, owner, { id: second.file, version: renamed.version });
+  await page.clock.fastForward(30000);
+  await dialog.waitFor({ state: "detached" });
+  await restore(env, owner, { ...receipt, id: second.file });
+  await page.clock.fastForward(30000);
+  await page.getByRole("button", { name: "预览04.png" }).waitFor();
+  assert.equal(await dialog.count(), 0);
 });
 
 async function filePost(t: TestContext, name: string, intro = "") {
