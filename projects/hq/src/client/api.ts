@@ -102,8 +102,11 @@ export async function call<K extends keyof Calls>(
     response.status === 204 &&
     scopeHeader === "match" &&
     response.headers.get("X-HQ-List") === "match"
-  )
+  ) {
+    // A private Space review observes a completed directory recheck by array identity.
+    if (name === "directory" && Array.isArray(previous)) return previous.slice() as typeof previous;
     return previous;
+  }
   if (!response.headers.get("content-type")?.includes("application/json"))
     throw new Error("服务暂时不可用，请稍后再试。");
   if (ATTENTION_WRITES.has(name) && unreadHeader === null)

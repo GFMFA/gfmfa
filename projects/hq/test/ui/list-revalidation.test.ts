@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { Page } from "playwright";
 import { folder } from "../../src/drive.ts";
 import { publish } from "../../src/posts.ts";
+import { createSpace } from "../../src/spaces.ts";
 import { opening } from "../post-data.ts";
 import { colleague } from "../site.ts";
 import { open } from "./browser.ts";
@@ -109,4 +110,41 @@ test("tiny payloads and unavailable browser digests still load full Post lists",
   await publish(env, me, opening("最新行程"));
   assert.equal((await refresh(page, "posts")).status(), 200);
   await page.getByRole("link", { name: /最新行程/ }).waitFor();
+});
+
+test("a matching background directory check completes a pending private Space review", async (t) => {
+  const setup = await open(t);
+  const { page, env, me } = setup;
+  const writer = await colleague(setup, me);
+  const { id } = await createSpace(env, me, { name: "选片" });
+  await page.clock.install();
+  await page.goto(`${env.ORIGIN}/s/${id}?tab=manage`);
+  await page.getByRole("button", { name: "改为私密空间" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "核对名单" }).click();
+  await publish(env, writer, opening("新底片", id));
+
+  const release = Promise.withResolvers<void>();
+  await page.route(
+    "**/api/directory",
+    async (route) => {
+      const response = await route.fetch();
+      await release.promise;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  const confirm = dialog.getByRole("button", { name: "确认改为私密空间" });
+  try {
+    const pending = page.waitForRequest("**/api/directory");
+    await confirm.click();
+    await pending;
+    assert.ok(await confirm.isDisabled());
+    assert.equal((await refresh(page, "directory")).status(), 204);
+    await dialog.getByText(/名单已更新/).waitFor();
+    await dialog.getByText("李澄", { exact: true }).waitFor();
+    assert.ok(await confirm.isEnabled());
+  } finally {
+    release.resolve();
+  }
 });
