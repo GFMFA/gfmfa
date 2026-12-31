@@ -75,11 +75,20 @@ export async function ancestors(tx: Change, { parent, space }: Path) {
   if (!parent) return [];
   const { results } = await tx.sql(ANCESTORS_SQL, parent).all<DriveItemRow>();
   const path = buildPath(results, space, parent);
-  for (const node of path) {
+  // 10,000 UUID pairs serialize to under 1 MB, below D1's 2 MB string limit.
+  const perGuard = 10_000;
+  for (let offset = 0; offset < results.length; offset += perGuard) {
+    const group = results.slice(offset, offset + perGuard);
+    // CROSS JOIN keeps the path first. Otherwise SQLite can scan the entire Space before ANALYZE.
     tx.guard(
-      "SELECT 1 FROM drive_items WHERE id = ? AND space_id = ? AND kind = 'folder' AND removed_root_id IS NULL",
-      node.id,
+      `SELECT count(*) FROM json_each(?) AS expected
+       CROSS JOIN drive_items AS item ON item.id = json_extract(expected.value, '$.id')
+       WHERE item.parent_id IS json_extract(expected.value, '$.parent_id')
+         AND item.space_id = ? AND item.kind = 'folder' AND item.removed_root_id IS NULL
+       HAVING count(*) = ?`,
+      JSON.stringify(group.map(({ id, parent_id }) => ({ id, parent_id }))),
       space,
+      group.length,
     );
   }
   return path;
