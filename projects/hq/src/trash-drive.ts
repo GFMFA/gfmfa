@@ -130,7 +130,9 @@ async function treeAuthority(tx: Change, me: Member, root: DriveItem) {
 }
 
 function setTreeRemoval(tx: Change, root: DriveItem, removedRoot: string | null) {
-  // Only descendants sharing the root's current removal state participate in this transition.
+  // treeAuthority guards the Drive version before checking descendants. Every tree edit must
+  // advance it in the same batch so this traversal cannot include unchecked items.
+  // Matching the old removal root preserves independent removals.
   tx.writes.push(
     tx.sql(
       `UPDATE drive_items SET removed_root_id = ?, version = version + 1

@@ -215,14 +215,22 @@ export async function login({ env, messages }: Site, email: string) {
   return session;
 }
 
-// #107 fault injection. Run real storage first. Never interpret SQL or fake rollback.
-export function afterBatch(env: Env, afterCommit: (statementCount: number) => void): Env {
+// Interleave real operations at D1 batch boundaries without interpreting SQL or faking rollback.
+export function observeBatches(
+  env: Env,
+  hooks: {
+    before?: Record<number, () => Promise<unknown>>;
+    after?: (statementCount: number) => void;
+  },
+): Env {
+  let calls = 0;
   const DB = new Proxy(env.DB, {
     get(db, key) {
       if (key === "batch")
         return async (statements: D1PreparedStatement[]) => {
+          await hooks.before?.[++calls]?.();
           const outcome = await db.batch(statements);
-          afterCommit(statements.length);
+          hooks.after?.(statements.length);
           return outcome;
         };
       const method = Reflect.get(db, key);

@@ -15,7 +15,7 @@ import { createSpace, membership } from "../src/spaces.ts";
 import { bin, erase, expireTrash, restore, trash, trashItem } from "../src/trash.ts";
 import { opening, para, prose, referenceBlock, web } from "./post-data.ts";
 import { exchange, google, png, stored } from "./provider.ts";
-import { afterBatch, colleague, org, pair } from "./site.ts";
+import { colleague, observeBatches, org, pair } from "./site.ts";
 
 function postApi(
   env: Env,
@@ -68,8 +68,10 @@ test("Folder Trash and restore keep the same D1 batch budget as the tree grows",
   const root = await folder(env, admin, { space, name: "资料" });
   const roundTrip = async (version: number) => {
     let statements = 0;
-    const measured = afterBatch(env, (count) => {
-      statements += count;
+    const measured = observeBatches(env, {
+      after: (count) => {
+        statements += count;
+      },
     });
     const { removal } = await trashItem(measured, admin, { id: root.id, version });
     const trashCount = statements;
@@ -235,23 +237,8 @@ test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and 
     const h = await home(env, token);
     return { home: h, digest: scopeDigest(h.me, h.spaces) };
   };
-  const onBatch = (hooks: Record<number, () => Promise<unknown>>): Env => {
-    let calls = 0;
-    return {
-      ...env,
-      DB: new Proxy(env.DB, {
-        get(target, prop, receiver) {
-          if (prop === "batch") {
-            return async (stmts: D1PreparedStatement[]) => {
-              await hooks[++calls]?.();
-              return target.batch(stmts);
-            };
-          }
-          return Reflect.get(target, prop, receiver);
-        },
-      }),
-    };
-  };
+  const onBatch = (before: Record<number, () => Promise<unknown>>) =>
+    observeBatches(env, { before });
 
   // Hashed static assets serve when open and fail closed with 503 when closed.
   const assetEnv: Env = {

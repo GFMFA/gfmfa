@@ -20,7 +20,7 @@ import { begin, chunk } from "../src/transfer.ts";
 import { bin, erase, eraseItem, restore, trashItem } from "../src/trash.ts";
 import { attachmentBlock, opening } from "./post-data.ts";
 import { google, png, sendUpload, stored, upload } from "./provider.ts";
-import { bootstrap, colleague, login, org, pair, site } from "./site.ts";
+import { bootstrap, colleague, login, observeBatches, org, pair, site } from "./site.ts";
 
 // ADR 0013 and #107. Physical provider availability is irrelevant to Folder organization.
 test("contributors organize a Drive without cycles, cross-Space moves or overwrites", async () => {
@@ -95,6 +95,51 @@ test("recursive Folder Trash checks every creator and preserves earlier removals
   assert.equal(
     (await drive(env, writer, { space: "commons", parent: b.id })).items[0].name,
     "附件",
+  );
+});
+
+// The first batch reads the Space. Interleave another Member's write just before commit.
+test("Folder Trash rechecks authority when another Member adds a child before commit", async () => {
+  const { env, admin, member } = await pair();
+  const space = "commons";
+  const root = await folder(env, member, { space, name: "底稿" });
+  const race = observeBatches(env, {
+    before: { 2: () => folder(env, admin, { space, parent: root.id, name: "新增" }) },
+  });
+  await assert.rejects(trashItem(race, member, root), { status: 403 });
+  assert.deepEqual(await bin(env, admin, { space }), []);
+  const { items } = await drive(env, member, { space, parent: root.id });
+  assert.deepEqual(
+    items.map((item) => [item.name, item.version]),
+    [["新增", 1]],
+  );
+});
+
+test("a concurrent second removal cannot be undone by an in-flight Folder restore", async () => {
+  const { env, admin, member } = await pair();
+  const space = "commons";
+  const root = await folder(env, admin, { space, name: "底稿" });
+  const previous = { id: root.id, ...(await trashItem(env, admin, root)) };
+  const race = observeBatches(env, {
+    before: {
+      2: async () => {
+        await restore(env, admin, previous);
+        await folder(env, member, { space, parent: root.id, name: "新增" });
+        const [current] = (await drive(env, admin, { space })).items;
+        await trashItem(env, admin, current);
+      },
+    },
+  });
+  await assert.rejects(restore(race, admin, previous), /已变化/);
+  assert.deepEqual((await drive(env, admin, { space })).items, []);
+  const [latest] = await bin(env, admin, { space });
+  assert.notEqual(latest.removal, previous.removal);
+  assert.equal(latest.steward, true);
+  await restore(env, admin, latest);
+  const { items } = await drive(env, member, { space, parent: root.id });
+  assert.deepEqual(
+    items.map((item) => [item.name, item.version]),
+    [["新增", 3]],
   );
 });
 
