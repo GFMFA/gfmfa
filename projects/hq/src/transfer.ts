@@ -133,7 +133,7 @@ async function destination(tx: Change, input: Upload) {
   tx.guard("SELECT 1 FROM posts WHERE id = ? AND trashed = 0 AND locked = 0", input.post);
 }
 
-async function authorize(tx: Change, token: string, input: Upload, renew: boolean) {
+async function authorize(tx: Change, token: string, input: Upload, replacing?: string) {
   const { me, row: old, space } = await uploadContext(tx, token, input.id, input.space);
   writable(space);
   await destination(tx, input);
@@ -157,16 +157,33 @@ async function authorize(tx: Change, token: string, input: Upload, renew: boolea
       "文件不匹配，请重新选择原文件。",
       409,
     );
-    if (old.handle || old.expires > tx.now) return old;
-  } else requireThat(!renew);
+    if (old.handle || old.expires > tx.now) return { current: old };
+  }
+  requireThat(replacing === undefined || old?.physical === replacing);
   if (input.kind === "file") await uniqueName(tx, input);
+  return { expiredPhysical: old?.physical };
+}
+
+function guardRegistration(tx: Change, id: string, expiredPhysical?: string) {
+  tx.guard("SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM redacted_uploads WHERE upload_id = ?)", id);
+  if (expiredPhysical !== undefined) {
+    tx.guard(
+      `SELECT 1 FROM upload_transfers
+       WHERE id = ? AND physical_id = ? AND handle_id IS NULL AND expires_at <= ?`,
+      id,
+      expiredPhysical,
+      tx.now,
+    );
+  } else {
+    tx.guard("SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM upload_transfers WHERE id = ?)", id);
+  }
 }
 
 export async function begin(env: Env, token: string, input: Upload) {
-  return allocate(env, token, input, false);
+  return allocate(env, token, input);
 }
 
-async function allocate(env: Env, token: string, input: Upload, renew: boolean) {
+async function allocate(env: Env, token: string, input: Upload, replacing?: string) {
   if (input.kind === "avatar")
     requireThat(input.space === "commons" && !input.post && !input.parent);
   const limit = Number(env.MAX_BYTES);
@@ -175,14 +192,17 @@ async function allocate(env: Env, token: string, input: Upload, renew: boolean) 
     "文件为空或超出单个文件大小限制，请重新选择。",
     413,
   );
-  const old = await transact(env, (tx) => authorize(tx, token, input, renew));
-  if (old) return describe(old);
+  const first = await transact(env, (tx) => authorize(tx, token, input, replacing));
+  if (first.current) return describe(first.current);
   const physical = await reserve(env, input.bytes);
   const uri = await start(env, physical, input.bytes);
   requireThat(typeof uri === "string", "无法建立上传，请重试上传。", 503);
   return transact(env, async (tx) => {
-    const again = await authorize(tx, token, input, renew);
-    if (again) return describe(again);
+    const again = await authorize(tx, token, input, replacing);
+    if (again.current) return describe(again.current);
+    // Keep the expected transfer fixed across provider calls and transaction retries.
+    requireThat(again.expiredPhysical === first.expiredPhysical);
+    guardRegistration(tx, input.id, first.expiredPhysical);
     const member = (await actor(tx, token)).id;
     const expires = tx.now + lease;
     tx.writes.push(
@@ -244,7 +264,11 @@ async function publish(
     .first<{ id: string; state: string }>();
   requireThat(asset?.state === "uploading");
   tx.guard("SELECT 1 FROM physical_objects WHERE id = ? AND state = 'uploading'", row.physical);
-  tx.guard("SELECT 1 FROM upload_transfers WHERE id = ? AND handle_id IS NULL", row.id);
+  tx.guard(
+    "SELECT 1 FROM upload_transfers WHERE id = ? AND physical_id = ? AND handle_id IS NULL",
+    row.id,
+    row.physical,
+  );
   const { space, physical, bytes, parent } = row;
   const file = row.kind === "file" ? opaque() : undefined;
   if (file) guardSpaceDrive(tx, spaceObj);
@@ -372,7 +396,7 @@ export async function resume(env: Env, token: string, input: Upload) {
     409,
   );
   if (row.handle) return describe(row);
-  if (row.expires <= Date.now()) return allocate(env, token, input, true);
+  if (row.expires <= Date.now()) return allocate(env, token, input, row.physical);
   requireThat(row.uri);
   return accept(
     env,
@@ -407,8 +431,10 @@ async function accept(
       const nextUri = result.uri ?? live.uri ?? null;
       const nextExpires = tx.now + lease;
       tx.guard(
-        "SELECT 1 FROM upload_transfers WHERE id = ? AND handle_id IS NULL AND offset = ?",
+        `SELECT 1 FROM upload_transfers
+         WHERE id = ? AND physical_id = ? AND handle_id IS NULL AND offset = ?`,
         live.id,
+        live.physical,
         live.offset,
       );
       tx.writes.push(
