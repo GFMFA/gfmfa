@@ -24,6 +24,7 @@
 
 ## Verification
 
+- **Commit**: the [pre-commit check](tools/pre-commit.sh) runs the installed Biome on staged files without rewriting them. Markdown-only commits skip Biome. When tracked edits remain unstaged or dependencies are missing, the check defers to normal verification.
 - **Local edits**: run `pnpm run verify` for structural checks plus fail-closed impacted typechecks and tests defined in [tools/lib/verify.ts](tools/lib/verify.ts). Run `pnpm run verify:all` for every suite, `node tools/repo.ts verify --structural` for structural checks alone, or `node tools/repo.ts verify --base <ref>` to scope against a commit or branch.
 - **Push**: the [pre-push hook](tools/lib/pre-push.ts) requires a clean working tree matching `HEAD`, skips delete-only pushes and checks the union of changes from previous remote tips. The hook chooses the baseline for new branches and runs all checks when it cannot establish a safe range.
 - **Continuous integration**: [`pull-request`](.github/workflows/pull-request.yml) validates pull request metadata and closing-issue acceptance items. [`verify`](.github/workflows/verify.yml) chooses the comparison range for pull requests and pushes to `main`. An unknown scope runs the full suite.
