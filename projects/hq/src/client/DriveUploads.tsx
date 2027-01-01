@@ -12,6 +12,7 @@ interface Step {
   offset: number;
   progress?: Progress;
   file?: File;
+  retryHash?: string;
   request?: Input;
   error?: string;
   suggestion?: string;
@@ -26,6 +27,11 @@ interface Props {
 
 function showSuffix(input: HTMLInputElement | null) {
   if (input) input.scrollLeft = input.scrollWidth;
+}
+
+function uploadHash(step: Step, file: File) {
+  if (step.file === file && step.retryHash) return step.retryHash;
+  return hash(file);
 }
 
 function recovery(cause: unknown, registered: boolean, proposedName?: string) {
@@ -107,8 +113,9 @@ export function DriveUploads({ space, parent, reload }: Props) {
       });
       return;
     }
+    let request = step.request;
     try {
-      const request = step.request ?? {
+      request ??= {
         space,
         kind: "file",
         parent: step.parent,
@@ -116,7 +123,7 @@ export function DriveUploads({ space, parent, reload }: Props) {
         id: step.id,
         batch: step.batch,
         bytes: file.size,
-        sha256: await hash(file),
+        sha256: await uploadHash(step, file),
       };
       const progress =
         mode === "continue" && step.progress
@@ -130,7 +137,12 @@ export function DriveUploads({ space, parent, reload }: Props) {
       done(step.id);
     } catch (cause) {
       const registered = mode === "prepare" || !!current.request;
-      update({ ...current, ...recovery(cause, registered, step.suggestion && step.name) });
+      // Until registration succeeds the Member can still change the name.
+      update({
+        ...current,
+        retryHash: registered ? undefined : request?.sha256,
+        ...recovery(cause, registered, step.suggestion && step.name),
+      });
     }
   }
 
