@@ -58,7 +58,7 @@ export function google(
   t: TestContext,
   options: {
     interrupt?: number;
-    beforeInterrupt?: () => Promise<void>;
+    rejectChunk?: () => Promise<boolean>;
     lost?: boolean;
     proof?: string;
     full?: boolean;
@@ -120,10 +120,10 @@ export function google(
       body.length !== Number(parts[2]) - Number(parts[1]) + 1
     )
       throw new Error("Invalid relay range");
+    if (await options.rejectChunk?.()) return new Response(null, { status: 503 });
     if (!interrupted && options.interrupt !== undefined) {
       interrupted = true;
       session.data = body.slice(0, options.interrupt);
-      await options.beforeInterrupt?.();
       return new Response(null, { status: 503 });
     }
     const accepted = new Uint8Array(body.length + session.data.length);
