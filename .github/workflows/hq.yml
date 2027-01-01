@@ -57,8 +57,16 @@ jobs:
           node-version: "24"
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --dir projects/hq exec playwright install --with-deps chromium --only-shell
-      - run: pnpm --dir projects/hq run build
+      - name: Prepare Chromium and build HQ in parallel
+        working-directory: projects/hq
+        run: |
+          pnpm exec playwright install-deps chromium &
+          deps=$!
+          pnpm exec playwright install chromium --only-shell &
+          browser=$!
+          pnpm run build
+          wait "$browser"
+          wait "$deps"
       - working-directory: projects/hq
         run: node test/ui/shard.ts ${{ matrix.shard }} 2
 
