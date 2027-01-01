@@ -1,4 +1,4 @@
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as path } from "node:path";
 import { after } from "node:test";
@@ -19,7 +19,12 @@ globalThis.fetch = async (input, init) => {
 };
 
 const batchSize = 32;
-const rawMigration = readFileSync(new URL("../migrations/0001_hq.sql", import.meta.url), "utf8");
+const migrations = new URL("../migrations/", import.meta.url);
+const rawMigration = readdirSync(migrations)
+  .filter((name) => name.endsWith(".sql"))
+  .sort()
+  .map((name) => readFileSync(new URL(name, migrations), "utf8"))
+  .join("\n");
 const tableOrder = [...rawMigration.matchAll(/CREATE TABLE\s+([a-z_]+)/gi)].map((m) => m[1]);
 const migrationSql = rawMigration
   .split(";")

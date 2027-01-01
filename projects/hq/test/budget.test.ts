@@ -174,6 +174,36 @@ test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLA
   }
 });
 
+test("a Post list reads at most one extra D1 row per live reply", async () => {
+  const { env, admin } = await org();
+  const { post } = await publish(env, admin, opening("拍摄计划"));
+  let reads = 0;
+  const DB = new Proxy(env.DB, {
+    get(db, key) {
+      if (key === "batch")
+        return async (statements: D1PreparedStatement[]) => {
+          const results = await db.batch(statements);
+          for (const result of results) reads += result.meta.rows_read;
+          return results;
+        };
+      const method = Reflect.get(db, key);
+      return typeof method === "function" ? method.bind(db) : method;
+    },
+  });
+  const list = () => posts({ ...env, DB }, admin, { space: "commons" });
+  await publish(env, admin, { ...opening("约在河边"), post });
+  assert.equal((await list())[0].replies, 1);
+  const baseline = reads;
+  assert.ok(baseline > 0);
+  await publish(env, admin, { ...opening("八点集合"), post });
+  const removed = await publish(env, admin, { ...opening("改到九点"), post });
+  await trash(env, admin, { kind: "entry", id: removed.entry });
+  reads = 0;
+  const [row] = await list();
+  assert.equal(row.replies, 2);
+  assert.ok(reads - baseline <= 1, `Read ${reads - baseline} extra rows for one reply`);
+});
+
 // Security & SSR hydration fail-closed contracts across concurrent revocation and revision skew.
 test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and revision skew", async () => {
   const kit = await pair();
