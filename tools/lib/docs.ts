@@ -4,7 +4,7 @@ import { listWorkspaceEntries, RepoError, type WorkspaceEntry } from "./git.ts";
 import { type IndexedMarkdownDocument, indexMarkdownDocument } from "./markdown.ts";
 
 const SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
-const MARKDOWN_EXT_RE = /\.(?:md|markdown)$/i;
+export const MARKDOWN_EXT_RE = /\.(?:md|markdown)$/i;
 const INDIVIDUAL_ADR_RE = /(?:^|\/)docs\/adr\/\d{4}-[^/]+\.md$/i;
 
 function decode(value: string): string {
