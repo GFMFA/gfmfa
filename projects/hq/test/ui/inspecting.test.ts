@@ -341,37 +341,57 @@ test("withdrawal from an already open Drive listing leaves no stale download pre
 test("readers can step past a photo while its current Drive access is still loading", async (t) => {
   const { env, page, me: owner } = await open(t);
   google(t);
-  for (const name of ["01.png", "02.png", "03.png"]) await stored(env, owner, name, png);
+  await stored(env, owner, "01.png", png);
+  const second = await stored(env, owner, "02.png", png);
+  const third = await stored(env, owner, "03.png", png);
+  await page.clock.install();
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   await page.getByRole("button", { name: "预览01.png" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("img", { name: "01.png" }).waitFor();
-  const held = Promise.withResolvers<Request>();
-  const release = Promise.withResolvers<void>();
-  await page.route(
-    "**/api/links",
-    async (route) => {
-      const response = await route.fetch();
-      held.resolve(route.request());
-      await release.promise;
-      await route.fulfill({ response });
-    },
-    { times: 1 },
-  );
-  try {
-    await page.keyboard.press("ArrowRight");
-    await held.promise;
+  const checkingSecond = (request: Request) => {
+    if (!request.url().endsWith("/api/links")) return false;
+    const { ids } = request.postDataJSON();
+    return ids.length === 1 && ids[0] === second.file;
+  };
+  async function expectPending() {
+    await dialog.getByText("2 / 3").waitFor();
     assert.doesNotMatch(await dialog.innerText(), /02\.png/);
     assert.equal(await dialog.getByRole("link", { name: "下载原件" }).count(), 0);
+  }
+  const held: Request[] = [];
+  const release = Promise.withResolvers<void>();
+  await page.route("**/api/links", async (route) => {
+    if (!checkingSecond(route.request())) return route.continue();
+    held.push(route.request());
+    const response = await route.fetch();
+    await release.promise;
+    await route.fulfill({ response });
+  });
+  try {
+    await Promise.all([page.waitForRequest(checkingSecond), page.keyboard.press("ArrowRight")]);
+    await expectPending();
+    // A foreground refresh rechecks the selected File while its first request is pending.
+    await Promise.all([page.waitForRequest(checkingSecond), page.clock.fastForward(20000)]);
+    await expectPending();
     await page.keyboard.press("ArrowRight");
     await dialog.getByRole("img", { name: "03.png" }).waitFor({ timeout: 3000 });
+    assert.ok(held.length >= 2);
   } finally {
     release.resolve();
   }
-  const request = await held.promise;
-  await (await request.response())?.finished();
+  for (const request of held) {
+    const response = await request.response();
+    assert.ok(response);
+    assert.equal(response.status(), 200);
+    assert.equal(await response.finished(), null);
+  }
   await dialog.getByRole("img", { name: "03.png" }).evaluate((el: HTMLImageElement) => el.decode());
   assert.doesNotMatch(await dialog.innerText(), /02\.png/);
+  assert.equal(
+    await dialog.getByRole("link", { name: "下载原件" }).getAttribute("href"),
+    `${env.MEDIA_ORIGIN}/m/${third.handle}?download=1`,
+  );
 });
 
 test("restoration before the next Post read brings back an unavailable reference without reopening it", async (t) => {
