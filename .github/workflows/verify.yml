@@ -20,11 +20,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
-          cache: "pnpm"
+      - run: corepack enable pnpm
       - run: pnpm install --frozen-lockfile
       - if: github.event_name == 'pull_request'
         run: node tools/repo.ts verify --base "${{ github.event.pull_request.base.sha }}"
@@ -37,79 +36,3 @@ jobs:
           else
             pnpm run verify:all
           fi
-      - name: Compare full and scoped main checks with two disposable commits
-        if: github.event_name == 'pull_request' && github.head_ref == 'ci/main-scope'
-        shell: bash
-        run: |
-          set -euo pipefail
-          sample="$RUNNER_TEMP/main-check"
-          git worktree add --detach "$sample" "$GITHUB_SHA"
-          cd "$sample"
-          pnpm install --frozen-lockfile --offline --ignore-scripts
-          profile() {
-            local start
-            start=$(date +%s%3N)
-            "$@"
-            echo "SAMPLE $* elapsed_ms=$(($(date +%s%3N) - start))"
-          }
-          commit_sample() {
-            git add "$1"
-            git -c user.name="CI fixture" -c user.email="sample@example.invalid" commit -m "test: prepare fixture"
-          }
-          printf '# Example\n' > docs/feedback.md
-          commit_sample docs/feedback.md
-          profile pnpm run verify:all
-          profile node tools/repo.ts verify --base HEAD^
-          printf 'export const sample = 1;\n' > tools/sample.ts
-          commit_sample tools/sample.ts
-          profile node tools/repo.ts verify --base HEAD^
-          profile pnpm run verify:all
-
-  measure-browser:
-    if: github.event_name == 'pull_request' && github.head_ref == 'ci/main-scope'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - shard: 1
-            order: "3 4 2"
-          - shard: 2
-            order: "2 4 3"
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: "24"
-      - run: corepack enable pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Prepare Chromium and build HQ in parallel
-        working-directory: projects/hq
-        run: |
-          pnpm exec playwright install-deps chromium &
-          deps=$!
-          pnpm exec playwright install chromium --only-shell &
-          browser=$!
-          pnpm run build
-          wait "$browser"
-          wait "$deps"
-      - name: Compare the same tests at three levels of concurrency
-        working-directory: projects/hq
-        env:
-          SEQUENCE: ${{ matrix.order }}
-          SHARD: ${{ matrix.shard }}
-        run: |
-          set -euo pipefail
-          nproc
-          free -m
-          for count in $SEQUENCE; do
-            echo "BEGIN shard=$SHARD concurrency=$count"
-            sed "s/--test-concurrency=3/--test-concurrency=$count/" test/ui/shard.ts > test/ui/bench-shard.ts
-            grep -q -- "--test-concurrency=$count" test/ui/bench-shard.ts
-            start=$(date +%s%3N)
-            node test/ui/bench-shard.ts "$SHARD" 2
-            echo "BROWSER shard=$SHARD concurrency=$count elapsed_ms=$(($(date +%s%3N) - start))"
-          done

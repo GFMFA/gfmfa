@@ -18,12 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
-          cache: "pnpm"
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run repo pr
+      - run: corepack pnpm --filter @gfmfa/tools... install --fail-if-no-match --frozen-lockfile --ignore-scripts
+      - run: node tools/repo.ts pr
         env:
           GH_TOKEN: ${{ github.token }}
