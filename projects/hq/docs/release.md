@@ -1,6 +1,6 @@
 # Release HQ
 
-Merges to `main` matching [the HQ workflow](../../../.github/workflows/hq.yml) run typecheck, build, unit tests, Chromium browser tests, D1 migrations, and a Worker deploy that keeps existing Cloudflare Worker secrets intact. First-time provisioning, database cutover, and secret rotation run locally from `projects/hq`.
+Merges to `main` matching the push paths in [the HQ workflow](../../../.github/workflows/hq.yml) run typecheck, build, unit tests, Chromium browser tests, D1 migrations, and a Worker deploy that keeps existing Cloudflare Worker secrets intact. First-time provisioning, database cutover, and secret rotation run locally from `projects/hq`.
 
 Keep a private inventory of the Cloudflare account, resource identifiers, domains, sender, Google OAuth grant, and operator custody outside this repository. Keep all credentials out of Git, build logs, and public issues.
 
@@ -57,6 +57,8 @@ The Worker fails closed with HTTP `503` whenever the `installation` metadata tab
 4. Confirm `status` via [the operator guide](operations.md) reports the expected `schemaVersion`, set `HQ_MAINTENANCE` back to `open`, dispatch [the HQ workflow](../../../.github/workflows/hq.yml), and have `OWNER` complete verified-email bootstrap if starting from an empty database.
 
 ## Continuous deployment
+
+Only changes to HQ runtime, build or migration inputs trigger automatic deployment. Browser checks also run on ready pull requests that change their fixtures, shared dependency files or the workflow. Test-only and workflow-only merges do not deploy. When a root dependency or lockfile change alters the HQ build without touching an HQ push path, dispatch the HQ workflow on `main` after review. Update the push paths when adding a new build input.
 
 [The HQ workflow](../../../.github/workflows/hq.yml) gates every `main` deploy on HQ typecheck, build, unit tests, Chromium browser tests, and a built-binding check. It deploys using the `hq` GitHub Environment, restricted to `main`, and runs `cf deploy --prebuilt --no-provision --force` without `--secrets-file` so Cloudflare preserves all Worker secrets.
 

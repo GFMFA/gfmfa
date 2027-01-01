@@ -6,9 +6,13 @@ staged=$(git diff --cached --name-only -- . ':(exclude,icase)*.md' ':(exclude,ic
 
 # Biome selects staged paths but reads the working copy. Leave split edits to verification.
 unstaged=$(git diff --name-only --)
-[ -z "$unstaged" ] || exit 0
+if [ -n "$unstaged" ]; then
+  echo "Staged check deferred to pre-push: unstaged changes present." >&2
+  exit 0
+fi
 
 biome=node_modules/@biomejs/biome/bin/biome
 if [ -f "$biome" ]; then
   exec node "$biome" check --staged --error-on-warnings --no-errors-on-unmatched
 fi
+echo "Staged check deferred to pre-push: install workspace dependencies." >&2

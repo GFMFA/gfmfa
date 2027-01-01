@@ -4,10 +4,22 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: &hq-paths
+    paths:
+      - projects/hq/src/**
+      - projects/hq/public/**
+      - projects/hq/migrations/**
+      - projects/hq/index.html
+      - projects/hq/cloudflare.config.ts
+      - projects/hq/vite.config.ts
+      - projects/hq/package.json
+      - projects/hq/tsconfig.json
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths:
       - projects/hq/**
-      - "!projects/hq/**/*.md"
-      - "!projects/hq/**/*.markdown"
+      - "!projects/hq/docs/**"
+      - "!projects/hq/README.md"
+      - "!projects/hq/GLOSSARY.md"
       - "!projects/hq/tools/**"
       - "!projects/hq/verify.json"
       - "!projects/hq/test/*.test.ts"
@@ -16,9 +28,6 @@ on:
       - pnpm-workspace.yaml
       - tsconfig.json
       - .github/workflows/hq.yml
-  pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
-    paths: *hq-paths
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
