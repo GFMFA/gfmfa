@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+git diff --cached --quiet -- . ':(exclude,icase)*.md' && exit 0
+
 # Biome selects staged paths but reads the working copy. Leave split edits to verification.
 biome=node_modules/@biomejs/biome/bin/biome
 if [ -f "$biome" ] && git diff --quiet --; then
