@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { checkBoundaries } from "./boundaries.ts";
-import { checkDocs } from "./docs.ts";
+import { checkDocs, MARKDOWN_EXT_RE } from "./docs.ts";
 import {
   type CommandResult,
   gitText,
@@ -243,7 +243,7 @@ function impacted(root: string, baseline: Baseline): ImpactScope | undefined {
   let includeTools = false;
   for (const file of files) {
     if (file.startsWith(".github/")) return;
-    if (/\.md$/i.test(file)) continue;
+    if (MARKDOWN_EXT_RE.test(file)) continue;
     if (file.startsWith("tools/")) {
       includeTools = true;
       continue;
@@ -262,6 +262,7 @@ export async function runVerify(repoRoot: string, baseline: Baseline = "local"):
   checkTextBudgets(repoRoot, entries);
   checkBoundaries(repoRoot, entries);
   checkDocs(repoRoot, entries);
+  if (scope?.docsOnly) return;
 
   const biomeBin = join(repoRoot, "node_modules", "@biomejs", "biome", "bin", "biome");
   const tscBin = join(repoRoot, "node_modules", "typescript", "bin", "tsc");
@@ -291,7 +292,7 @@ export async function runVerify(repoRoot: string, baseline: Baseline = "local"):
   ];
 
   const behavioralTasks =
-    baseline === "structural" || scope?.docsOnly
+    baseline === "structural"
       ? []
       : discoverTestTasks(repoRoot).filter((task) => {
           if (!scope) return true;
