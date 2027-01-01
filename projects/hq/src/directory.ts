@@ -31,7 +31,13 @@ export function profileDigest(env: Env, post: string, scope: string, profiles: D
 // A name can change and change back between batches. A digest of the first
 // batch is only reusable if it describes every byline the page actually sent.
 export function matchesBylines(profiles: D1Result, bylines: ReturnType<typeof bylinesOf>) {
-  const byId = new Map(profiles.results.map((row) => [row.id, row]));
+  const rows = profiles.results as {
+    id: string;
+    author: string;
+    authorActive: number;
+    authorAvatar: string | null;
+  }[];
+  const byId = new Map(rows.map((row) => [row.id, row]));
   return Object.entries(bylines).every(([id, byline]) => {
     const row = byId.get(id);
     return (
