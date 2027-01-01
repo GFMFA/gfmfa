@@ -11,6 +11,36 @@ import { google, png } from "../provider.ts";
 import { bootstrap, colleague } from "../site.ts";
 import { capture, open, session, visit } from "./browser.ts";
 
+test("an attachment retry rereads the header but hashes the same File only once", async (t) => {
+  const { page, env } = await open(t, true);
+  google(t, { interrupt: 0 });
+  await page.goto(env.ORIGIN);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("发新帖").click();
+  const reads = await page.evaluateHandle(() => {
+    const counts = { full: 0, header: 0 };
+    const read = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = function () {
+      if (this instanceof File) counts.full++;
+      else if (this.size === 64) counts.header++;
+      return read.call(this);
+    };
+    return counts;
+  });
+  await page.route("**/api/begin", (route) => route.abort("connectionreset"), { times: 1 });
+  const file = { name: "说明.txt", mimeType: "text/plain", buffer: Buffer.alloc(128) };
+  await page.getByLabel("添加附件", { exact: true }).setInputFiles(file);
+  const retry = button("重试上传");
+  const interrupted = page.waitForResponse("**/upload/*");
+  await retry.click();
+  assert.equal((await interrupted).status(), 503);
+  const resumed = page.waitForResponse("**/api/resume");
+  await retry.click();
+  assert.ok((await resumed).ok());
+  await page.getByRole("progressbar", { name: file.name }).waitFor({ state: "detached" });
+  assert.deepEqual(await reads.jsonValue(), { full: 1, header: 3 });
+});
+
 // #107, local drafts and stories 31 and 42. Delay the actual final upload response.
 test("a late photo upload cannot overwrite writing in a reopened reply", async (t) => {
   const { page, env, me: writer } = await open(t);
@@ -65,7 +95,10 @@ test("a late photo upload cannot overwrite writing in a reopened reply", async (
     await capture(page, "reopened-upload");
     assert.equal(await body.innerText(), "改用乙图");
     assert.equal(await page.getByLabel("图片说明").inputValue(), "入口向北");
-    await page.getByLabel("重新选择布展.png").setInputFiles(photo);
+    const picker = page.getByLabel("重新选择布展.png");
+    await picker.setInputFiles({ ...photo, buffer: Buffer.alloc(photo.buffer.length) });
+    await page.getByText(/文件不匹配/).waitFor();
+    await picker.setInputFiles(photo);
     await button("发送回复").click();
     const reply = page.getByRole("article").filter({ hasText: "改用乙图" });
     await reply.getByText("入口向北", { exact: true }).waitFor();

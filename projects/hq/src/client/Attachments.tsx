@@ -176,9 +176,12 @@ export function useAttachments({
   const input = useRef<HTMLInputElement>(null);
   const originals = useRef(new Map<string, File>());
   const sending = useRef(new Set<string>());
+  const verified = useRef(new WeakMap<File, Input>());
   const [, render] = useReducer((n) => n + 1, 0);
   const current = useRef(rows);
   useLayoutEffect(() => {
+    const discarded = removed && originals.current.get(removed);
+    if (discarded) verified.current.delete(discarded);
     current.current = rows;
     for (const id of originals.current.keys())
       if (id !== removed && !rows.some((item) => item.id === id)) originals.current.delete(id);
@@ -195,7 +198,14 @@ export function useAttachments({
     sending.current.add(row.id);
     render();
     try {
-      const [sha256, header] = await Promise.all([hash(file), file.slice(0, 64).arrayBuffer()]);
+      // A restored request alone cannot vouch for a reselected file. A failed read
+      // must also leave the next attempt without a reusable checksum.
+      const previous = verified.current.get(file);
+      verified.current.delete(file);
+      const [sha256, header] = await Promise.all([
+        previous?.id === row.id && previous === row.request ? previous.sha256 : hash(file),
+        file.slice(0, 64).arrayBuffer(),
+      ]);
       const mime = mediaType(new Uint8Array(header));
       const image = mime.startsWith("image/");
       if (
@@ -224,6 +234,7 @@ export function useAttachments({
         bytes: file.size,
         sha256,
       };
+      verified.current.set(file, request);
       patch(row.id, { request, image, mime, error: "" });
       const initial = await call(row.started ? "resume" : "begin", request);
       patch(row.id, { started: true, offset: initial.offset });
