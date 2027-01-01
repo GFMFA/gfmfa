@@ -60,7 +60,7 @@ jobs:
       - run: pnpm --dir projects/hq exec playwright install --with-deps chromium --only-shell
       - run: pnpm --dir projects/hq run build
       - working-directory: projects/hq
-        run: node test/ui/shard.ts ${{ matrix.shard }} 2
+        run: node test/ui/shard.ts ${{ matrix.shard }} ${{ strategy.job-total }}
 
   deploy:
     if: success() && github.ref == 'refs/heads/main'
