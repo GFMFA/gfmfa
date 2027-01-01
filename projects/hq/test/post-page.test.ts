@@ -60,7 +60,7 @@ test("the first discussion page keeps off-page replies, reactions and attachment
     assert.ok(!payload.includes(later.handle), "fetched an off-page Attachment");
   });
 
-  // Targeting the opening takes the full index path and must produce the same first page.
+  // Targeting even a removed opening must produce the same first page.
   async function checkPage(expected: number) {
     const page = await readPost(measured, member, { id: post });
     assert.equal(page.count, expected);
@@ -132,10 +132,12 @@ test("flat Post pages seek in either direction without reading every Entry and r
       assert.equal(first.replies[0].seq, order === "oldest" ? 2 : 1501);
       assert.equal(first.previous, undefined);
       assert.ok(first.next);
-      const middle = await readPost(env, member, {
+      assert.deepEqual(await readMeasured({ ...query, target: entry }), first);
+      const middle = await readMeasured({
         ...query,
         target: "00000001-0000-4000-8000-000000000750",
       });
+      assert.equal(middle.replies[15].seq, 750);
       assert.ok(middle.next);
       const following = await page(middle.next);
       assert.equal(following.reactions.length, 31);
@@ -160,6 +162,19 @@ test("flat Post pages seek in either direction without reading every Entry and r
   assert.equal(back.replies.length, 29);
   assert.equal(back.previous, undefined);
   assert.ok(back.next);
+  await assert.rejects(
+    readPost(env, member, { ...newest, target: first.replies[29].id }),
+    /此内容不可用/,
+  );
+
+  const outside = next.replies[0];
+  const tail = await publish(env, admin, { ...opening("更新"), post, replyTo: outside.id });
+  const jump = await readMeasured({ id: post, target: tail.entry });
+  assert.equal(jump.count, 1500);
+  assert.equal(jump.replies[29].id, tail.entry);
+  assert.equal(jump.targets[outside.id].seq, outside.seq);
+  assert.ok(jump.previous);
+  assert.equal(jump.next, undefined);
 });
 
 test("an attachment-heavy page resolves its final handle within the D1 binding limit", async (t) => {

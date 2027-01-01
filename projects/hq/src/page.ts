@@ -146,7 +146,7 @@ function decodeCursor(query: Query) {
 
 interface BaseOptions {
   narrowView?: "gallery" | "table";
-  range?: { descending: boolean; seq?: number };
+  range?: { descending: boolean; seq?: number; target?: string };
   maxSeq?: number;
 }
 
@@ -155,8 +155,12 @@ export function postBaseOptions(query: Query, maxSeq?: number): BaseOptions {
     query.view === "gallery" || (query.view === "table" && !!(query.filter ?? "").trim())
       ? query.view
       : undefined;
-  if (narrowView || maxSeq !== undefined || query.target || query.order === "grouped")
+  if (narrowView || maxSeq !== undefined || query.order === "grouped")
     return { narrowView, maxSeq };
+  if (query.target)
+    return query.cursor
+      ? {}
+      : { range: { descending: query.order === "newest", target: query.target } };
   const cursor = decodeCursor(query);
   // Leave unusual cursors to the full index, including validation after the access check.
   if (
@@ -168,28 +172,46 @@ export function postBaseOptions(query: Query, maxSeq?: number): BaseOptions {
   return { range: { descending, seq: cursor?.seq } };
 }
 
+function nearbyIndex(live: string, descending: boolean) {
+  // A jump to the opening, even after removal, starts at the first reply in display order.
+  const pivot = `coalesce((SELECT seq FROM entries WHERE id = ?2 AND post_id = ?1 AND seq > 1),
+    ${descending ? "(SELECT last_seq FROM posts WHERE id = ?1)" : "1"})`;
+  // Either side can fill a page near an edge. Fetch bodies only after windowOf picks the page.
+  const cols = "id, seq, reply_to_id AS replyTo, trashed AS unavailable";
+  return `SELECT ${cols} FROM entries WHERE post_id = ?1 AND seq = 1
+    UNION ALL SELECT id, seq, reply_to_id, 1 FROM entry_anchors WHERE post_id = ?1 AND seq = 1
+    UNION ALL SELECT * FROM (
+      SELECT ${cols} ${live} AND seq > 1 AND seq <= ${pivot} ORDER BY seq DESC LIMIT ${pageSize}
+    )
+    UNION ALL SELECT * FROM (
+      SELECT ${cols} ${live} AND seq > ${pivot} ORDER BY seq LIMIT ${pageSize}
+    )`;
+}
+
 export function postBaseStmts(
   r: ReadSession,
   postId: string,
   { narrowView, range, maxSeq }: BaseOptions,
 ) {
   if (range) {
-    const { descending, seq } = range;
-    const args = seq === undefined ? [postId] : [postId, seq];
-    const limit = seq === undefined ? "seq > 1" : descending ? "seq > 1 AND seq < ?2" : "seq > ?2";
+    const { descending, seq, target } = range;
     const live = "FROM entries WHERE post_id = ?1 AND trashed = 0";
+    const args = target ? [postId, target] : seq === undefined ? [postId] : [postId, seq];
+    const limit = seq === undefined ? "seq > 1" : descending ? "seq > 1 AND seq < ?2" : "seq > ?2";
     // The opening never consumes a reply slot, even when paging backwards.
     const page = (cols: string) => `SELECT ${cols} ${live} AND seq = 1
       UNION ALL SELECT * FROM (
         SELECT ${cols} ${live} AND ${limit} ORDER BY seq ${descending ? "DESC" : "ASC"} LIMIT ${pageSize}
       )`;
+    const nearby = target && nearbyIndex(live, descending);
+    const ids = nearby ? `SELECT id FROM (${nearby}) WHERE unavailable = 0` : page("id");
     return [
-      r.sql(page(ENTRY_COLS), ...args),
+      r.sql(nearby || page(ENTRY_COLS), ...args),
       // Probe by Post first so discussions without reactions skip the second page lookup.
       r.sql(
         `SELECT entry_id, member_id, symbol, post_id, space_id FROM reactions
          WHERE EXISTS (SELECT 1 FROM reactions WHERE post_id = ?1)
-           AND entry_id IN (${page("id")}) ORDER BY rowid`,
+           AND entry_id IN (${ids}) ORDER BY rowid`,
         ...args,
       ),
       r.sql(
@@ -237,40 +259,42 @@ export function parsePostBase(
   { narrowView, range }: BaseOptions,
 ): PagePreload {
   const reactions = (wave[offset + 1].results as ReactionRow[]).map(toReaction);
+  const initialEntries =
+    range && !range.target ? (wave[offset].results as EntryRow[]).map(toEntry) : undefined;
+  const index =
+    initialEntries ??
+    (
+      wave[offset].results as {
+        id: string;
+        seq: number;
+        replyTo: string | null;
+        unavailable: number;
+      }[]
+    )
+      .filter((row) => row.seq <= maxSeq)
+      .map((row) => ({
+        id: row.id,
+        seq: row.seq,
+        replyTo: row.replyTo ?? undefined,
+        unavailable: Boolean(row.unavailable),
+      }));
   if (range) {
-    const initialEntries = (wave[offset].results as EntryRow[])
-      .map(toEntry)
-      .sort((a, b) => a.seq - b.seq);
+    index.sort((a, b) => a.seq - b.seq);
     const { removed, min, max } = wave[offset + 2].results[0] as {
       removed: number;
       min: number | null;
       max: number | null;
     };
     // Sequence numbers are never reused. Each missing Entry is in Trash or has a purge anchor.
-    const count = maxSeq - removed - Number(initialEntries[0]?.seq === 1);
+    const count = maxSeq - removed - Number(index[0]?.seq === 1 && !index[0].unavailable);
     return {
-      index: initialEntries,
-      initialEntries,
+      index,
+      initialEntries: initialEntries ?? [],
       reactions,
       handles: [],
       bounds: { count, min, max },
     };
   }
-  const index = (
-    wave[offset].results as {
-      id: string;
-      seq: number;
-      replyTo: string | null;
-      unavailable: number;
-    }[]
-  )
-    .filter((row) => row.seq <= maxSeq)
-    .map((row) => ({
-      id: row.id,
-      seq: row.seq,
-      replyTo: row.replyTo ?? undefined,
-      unavailable: Boolean(row.unavailable),
-    }));
   return {
     index,
     reactions,
