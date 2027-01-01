@@ -213,6 +213,23 @@ test("only stewards see logical bytes, including copies and recoverable Files", 
   const reader = await colleague(setup, orgAdmin, "reader@example.org");
   const member = (await home(env, reader)).me.id;
   await membership(env, writer, { ...room, member, add: true });
+  const mentionReads = async () => {
+    let rows = 0;
+    const DB = new Proxy(env.DB, {
+      get(db, key, receiver) {
+        if (key !== "batch") return Reflect.get(db, key, receiver);
+        return async (statements: D1PreparedStatement[]) => {
+          const results = await db.batch(statements);
+          for (const result of results) rows += result.meta.rows_read;
+          return results;
+        };
+      },
+    });
+    await overview({ ...env, DB }, writer, { ...room, usage: false });
+    assert.ok(rows > 0);
+    return rows;
+  };
+  const empty = await mentionReads();
   google(t);
   const file = await stored(env, writer, "清单", new TextEncoder().encode("hello"), room.id);
   const dest = { space: room.id, handle: file.handle };
@@ -226,6 +243,7 @@ test("only stewards see logical bytes, including copies and recoverable Files", 
     confirmed: false,
     operation,
   });
+  assert.equal(await mentionReads(), empty);
   assert.equal((await overview(env, writer, room)).bytes, 10);
   assert.equal((await overview(env, reader, room)).bytes, undefined);
   await assert.rejects(overview(env, orgAdmin, room));

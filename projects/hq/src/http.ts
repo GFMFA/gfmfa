@@ -192,7 +192,7 @@ const actions = {
   ),
   readPost: action(reading, readPost),
   citations: action(byId.extend({ before: z.int().positive().optional() }), citations),
-  overview: action(space, overview),
+  overview: action(space.extend({ usage: z.boolean().optional() }), overview),
   editSpace: action(space.extend({ name: spaceName, description, version }), editSpace),
   archive: action(space.extend({ archive: z.boolean(), name: spaceName.optional() }), archive),
   manager: action(space.extend({ member: z.uuid(), appoint: z.boolean() }), manager),

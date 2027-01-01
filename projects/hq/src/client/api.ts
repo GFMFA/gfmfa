@@ -78,6 +78,9 @@ export async function call<K extends keyof Calls>(
   } catch {
     throw new NetworkError("网络连接中断，请检查网络后重试。");
   }
+  // A previous Worker rejects the optional field during a rollback. Retry the original read once.
+  if (response.status === 400 && name === "overview" && "usage" in input && input.usage === false)
+    return call(name, { ...input, usage: undefined });
   const scopeHeader = response.headers.get("x-hq-scope");
   const unreadHeader = response.headers.get("x-hq-unread");
   const revHeader = response.headers.get("x-hq-rev");
