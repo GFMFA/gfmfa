@@ -258,7 +258,11 @@ function impacted(root: string, baseline: Baseline): ImpactScope | undefined {
   let includeTools = false;
   for (const file of files) {
     if (file.startsWith(".github/")) return;
-    if (MARKDOWN_EXT_RE.test(file)) continue;
+    if (
+      MARKDOWN_EXT_RE.test(file) &&
+      /^(?:[^/]+$|docs\/|projects\/[^/]+\/(?:docs\/|(?:README|GLOSSARY|AGENTS)\.))/i.test(file)
+    )
+      continue;
     if (file.startsWith("tools/")) {
       includeTools = true;
       continue;

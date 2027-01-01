@@ -278,6 +278,18 @@ describe("fail-closed impacted verification tiers and --base", () => {
     assert.doesNotMatch(mixed.stderr, /client check|biome check|projects\/beta failed/);
   });
 
+  it("runs project checks for Markdown in a runtime directory", (t) => {
+    const dir = setupTierRepo();
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const assets = join(dir, "projects/alpha/public");
+    mkdirSync(assets);
+    writeFileSync(join(assets, "welcome.md"), "# Welcome\n");
+    const result = runCli(dir);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /projects\/alpha failed/);
+    assert.doesNotMatch(result.stderr, /projects\/beta failed/);
+  });
+
   it("skips behavioral suites on docs-only changes while still enforcing structural checks", () => {
     const dir = setupTierRepo();
     try {
