@@ -26,32 +26,6 @@ jobs:
           node-version: "24"
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
-      - name: Replay client changes on both revisions for this PR
-        if: github.event_name == 'pull_request' && github.head_ref == 'ci/affected'
-        shell: bash
-        run: |
-          set -euo pipefail
-          measure() {
-            local rev=$1 example=$2 location="$RUNNER_TEMP/$1-$2"
-            git worktree add --detach "$location" "$rev"
-            git diff 3c77361dcf43aa0f7b70ff224650e928c9e4ab25 "$example" -- projects/hq/src/client projects/hq/test/ui | git -C "$location" apply
-            (
-              cd "$location"
-              pnpm install --offline --frozen-lockfile --ignore-scripts
-              git diff --name-only
-              start=$(date +%s%3N)
-              node tools/repo.ts verify
-              echo "SAMPLE $rev $example elapsed_ms=$(($(date +%s%3N) - start))"
-            )
-          }
-          original=3c77361dcf43aa0f7b70ff224650e928c9e4ab25
-          focused=6f9118dbf141d507cb27d0b2cc09781c8e5bcc26
-          first=c3fac7f7560348612600b207ff775da087c42aba
-          second=6b0da7d879baf9d3604541a080962fa34b91a08c
-          measure "$original" "$first"
-          measure "$focused" "$first"
-          measure "$focused" "$second"
-          measure "$original" "$second"
       - if: github.event_name == 'pull_request'
         run: node tools/repo.ts verify --base "${{ github.event.pull_request.base.sha }}"
       - if: github.event_name != 'pull_request'
