@@ -299,47 +299,35 @@ test("closing one upload batch names its files and leaves the next batch intact"
   assert.doesNotMatch(await page.locator("body").innerText(), /清单.txt|展签.png/);
 });
 
-// #107. Closing a tab can release a Playwright route, so interrupt at Drive before it accepts bytes.
-for (let i = 0; i < 25; i++) test(`drive probe ${i}`, async (t) => {
-  const { page, env } = await open(t);
-  async function observe(where: string) {
-    const rows = await env.DB.prepare("SELECT id, name, handle_id FROM upload_transfers").all();
-    console.log(where, i, JSON.stringify(rows.results));
-  }
-  google(t, { interrupt: 0, beforeInterrupt: async () => {
-    await page.close();
-  } });
-  const drive = `${env.ORIGIN}/?tab=drive`;
-  await page.goto(drive);
-  page.on("response", (r) => {
-    if (r.url().endsWith("/api/begin")) console.log("begin probe", i, r.status(), r.request().postData());
-  });
-  page.on("request", (r) => {
-    if (r.url().includes("/upload/")) console.log("upload probe", i, r.url());
-  });
-  const closed = page.waitForEvent("close");
-  const file = { name: "先发.txt", mimeType: "text/plain", buffer: Buffer.from("first") };
-  const other = { ...file, name: "排队.txt", buffer: Buffer.from("second") };
-  await page.getByLabel("上传文件", { exact: true }).setInputFiles([file, other]);
-  await closed;
-  const resumed = await page.context().newPage();
-  resumed.setDefaultTimeout(7000);
-  resumed.on("response", async (r) => {
-    if (r.url().endsWith("/api/pending")) console.log("pending probe", i, await r.text());
-  });
-  await resumed.goto(drive);
-  await resumed.getByLabel("重新选择先发.txt").waitFor();
-  try {
+// #107. Closing a tab alone can still let the next upload finish during teardown.
+for (let i = 0; i < 25; i++)
+  test(`recovery probe ${i}`, async (t) => {
+    const { page, env } = await open(t);
+    const context = page.context();
+    google(t, {
+      interrupt: 0,
+      beforeInterrupt: async () => {
+        await context.setOffline(true);
+        await page.close();
+      },
+    });
+    const drive = `${env.ORIGIN}/?tab=drive`;
+    await page.goto(drive);
+    const closed = page.waitForEvent("close");
+    const file = { name: "先发.txt", mimeType: "text/plain", buffer: Buffer.from("first") };
+    const other = { ...file, name: "排队.txt", buffer: Buffer.from("second") };
+    await page.getByLabel("上传文件", { exact: true }).setInputFiles([file, other]);
+    await closed;
+    await context.setOffline(false);
+    const resumed = await context.newPage();
+    resumed.setDefaultTimeout(7000);
+    await resumed.goto(drive);
+    await resumed.getByLabel("重新选择先发.txt").waitFor();
     await resumed.getByLabel("重新选择排队.txt").setInputFiles(other);
-  } catch (err) {
-    await observe("at-failure");
-    console.log("failed probe", i, await resumed.locator("body").innerText());
-    throw err;
-  }
-  await resumed.getByRole("button", { name: "继续上传" }).click();
-  await resumed.getByRole("button", { name: "预览排队.txt" }).waitFor();
-  await resumed.getByLabel("重新选择先发.txt").waitFor();
-});
+    await resumed.getByRole("button", { name: "继续上传" }).click();
+    await resumed.getByRole("button", { name: "预览排队.txt" }).waitFor();
+    await resumed.getByLabel("重新选择先发.txt").waitFor();
+  });
 
 // #107 Drive grid and the reported 375 px example. Folders must not crowd out photos.
 test("a phone shows the first pair of photos below three folders without scrolling", async (t) => {
