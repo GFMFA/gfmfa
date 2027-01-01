@@ -279,7 +279,8 @@ describe("pr validation", () => {
     }
   });
 
-  it("ignores unticked checkboxes from untrusted comments while enforcing maintainer comments", () => {
+  it("ignores unticked checkboxes from untrusted comments while enforcing maintainer comments", (t) => {
+    const diagnostic = t.mock.method(process.stderr, "write", () => true);
     const dir = mkdtempSync(join(tmpdir(), "gfmfa-pr-comments-"));
     const prevEventPath = process.env.GITHUB_EVENT_PATH;
     try {
@@ -316,6 +317,7 @@ describe("pr validation", () => {
 
       assert.equal(runPr([], { ghJsonFn: makeGh("NONE") }), 0);
       assert.equal(runPr([], { ghJsonFn: makeGh("MEMBER") }), 1);
+      assert.match(String(diagnostic.mock.calls[0].arguments[0]), /#12: 1 task item is not ticked/);
     } finally {
       if (prevEventPath === undefined) {
         delete process.env.GITHUB_EVENT_PATH;
@@ -326,7 +328,8 @@ describe("pr validation", () => {
     }
   });
 
-  it("blocks non-draft PRs with unticked tasks on a closing issue and skips draft PRs", () => {
+  it("blocks non-draft PRs with unticked tasks on a closing issue and skips draft PRs", (t) => {
+    const diagnostic = t.mock.method(process.stderr, "write", () => true);
     const dir = mkdtempSync(join(tmpdir(), "gfmfa-pr-event-"));
     const prevEventPath = process.env.GITHUB_EVENT_PATH;
     try {
@@ -363,6 +366,7 @@ describe("pr validation", () => {
       assert.equal(runPr([], { ghJsonFn: mockGh }), 0);
       issueBody += '\n<input type="checkbox" class="task-list-item-checkbox" disabled>';
       assert.equal(runPr([], { ghJsonFn: mockGh }), 1);
+      assert.match(String(diagnostic.mock.calls[0].arguments[0]), /#12: 1 task item is not ticked/);
 
       writeFileSync(
         eventPath,
