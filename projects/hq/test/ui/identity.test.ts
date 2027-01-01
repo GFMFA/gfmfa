@@ -288,7 +288,7 @@ test("an invitee can check the link again if joining is refused", async (t) => {
 
 // #107: match each code to the address that actually received it.
 test("a pending address change names both recipients beside their codes", async (t) => {
-  const { page, env } = await open(t);
+  const { page, env, messages } = await open(t);
   const address = "production.coordination.picture.editor@example.org";
   const release = Promise.withResolvers<void>();
   await page.route("**/api/startChange", async (route) => {
@@ -297,6 +297,7 @@ test("a pending address change names both recipients beside their codes", async 
   });
   await page.goto(`${env.ORIGIN}/me`);
   await page.getByRole("button", { name: "更换邮箱" }).click();
+  await page.getByText(/联系组织管理员.*原邮箱|原邮箱.*联系组织管理员/).waitFor();
   const email = page.getByLabel("新邮箱", { exact: true });
   await email.fill(address);
   await email.press("Enter");
@@ -307,13 +308,20 @@ test("a pending address change names both recipients beside their codes", async 
   } finally {
     release.resolve();
   }
-  await page.getByLabel("原邮箱验证码").waitFor();
-  const main = await page.getByRole("main").innerText();
-  assert.ok(main.includes(env.OWNER));
-  assert.ok(main.includes(address));
+  const oldCode = page.getByLabel("原邮箱验证码");
+  const newCode = page.getByLabel("新邮箱验证码");
+  const recipientText = (el: Element) => el.ariaDescribedByElements?.map((e) => e.textContent);
+  assert.deepEqual(await oldCode.evaluate(recipientText), [env.OWNER]);
+  assert.deepEqual(await newCode.evaluate(recipientText), [address]);
   await page.setViewportSize({ width: 320, height: 640 });
   const recipient = page.getByText(address, { exact: true });
   assert.ok(await recipient.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await oldCode.fill(codeFor(messages, env.OWNER));
+  await newCode.fill(codeFor(messages, address));
+  await page.getByRole("button", { name: "确认更换" }).click();
+  await page.getByRole("button", { name: "更换邮箱", exact: true }).waitFor();
+  await page.reload();
+  await page.getByText(address, { exact: true }).waitFor();
 });
 
 // #107: recover from switched codes without starting an email change over again.

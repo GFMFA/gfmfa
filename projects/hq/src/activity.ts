@@ -12,7 +12,7 @@ import {
   toMember,
 } from "./database.ts";
 import type { Entry, Notice, Space } from "./records.ts";
-import { access, canRead, memberTx, readAccess, spaceListStmts } from "./scope.ts";
+import { access, canRead, memberTx, readVisibility, visibilityStmts } from "./scope.ts";
 import { attribution, labelReferences, staticSummary } from "./view-index.ts";
 
 function mentions(entry: Entry) {
@@ -275,9 +275,8 @@ function summarizeSignal({
 
 export async function activity(env: Env, token: string) {
   return readConsistent(env, async (r) => {
-    const wave1 = await r.batch([
-      r.actor(token),
-      ...spaceListStmts(r, token),
+    const [actor, scope, noticeRows, inbox] = await r.batch([
+      ...visibilityStmts(r, token),
       r.sql(
         `SELECT n.id, n.recipient_id, n.kind, n.space_id, n.target_id, n.reason, n.mark, n.created_at
          FROM sessions s
@@ -290,18 +289,14 @@ export async function activity(env: Env, token: string) {
       ),
       inboxDetailsStmt(r.db, token, r.now),
     ]);
-    const {
-      me: member,
-      visible,
-      visibleSpaces,
-    } = readAccess(r, wave1[0], [wave1[1], wave1[2], wave1[3], wave1[4]]);
-    const notices = (wave1[5].results as NoticeRow[]).map(toNotice);
+    const { me: member, visible, visibleSpaces } = readVisibility(r, actor, scope);
+    const notices = (noticeRows.results as NoticeRow[]).map(toNotice);
     const current = notices.filter((row) => {
       if (!row.space) return true;
       const space = visible.find((s) => s.id === row.space);
       return space && (!space.private || row.revision >= space.joined[member.id]);
     });
-    const results = wave1[6].results as Item[];
+    const results = inbox.results as Item[];
     const extraMark = Math.max(
       0,
       ...current.map((n) => n.revision),
@@ -367,15 +362,14 @@ export async function acknowledge(
 
 export async function unreadWithRevision(env: Env, token: string) {
   return readConsistent(env, async (r) => {
-    const res = await r.batch([
-      r.actor(token),
-      ...spaceListStmts(r, token),
+    const [actor, scope, count] = await r.batch([
+      ...visibilityStmts(r, token),
       unreadCountSql(r.db, token, r.now),
     ]);
-    readAccess(r, res[0], [res[1], res[2], res[3], res[4]]);
+    readVisibility(r, actor, scope);
     return tagRead(
       {
-        count: (res[5].results[0] as { n: number } | undefined)?.n ?? 0,
+        count: (count.results[0] as { n: number } | undefined)?.n ?? 0,
         revision: r.revision,
       },
       r.revision,

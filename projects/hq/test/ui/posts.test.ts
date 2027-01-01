@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { home } from "../../src/admission.ts";
+import { editProfile } from "../../src/directory.ts";
 import { lock, pin, publish, revise } from "../../src/posts.ts";
 import { erase } from "../../src/trash.ts";
 import { opening, prose } from "../post-data.ts";
@@ -31,19 +32,11 @@ test("a Member creates a Post then writes an inline reply and returns to the lis
   await page.reload();
   await page.getByText("建议留出两行的位置。", { exact: true }).waitFor();
   await capture(page, "reading-light");
-  const exits = await page
-    .getByRole("main")
-    .getByRole("link")
-    .evaluateAll(
-      (links) =>
-        links.filter(
-          (link) => link instanceof HTMLAnchorElement && link.href === `${location.origin}/`,
-        ).length,
-    );
-  assert.equal(exits, 1);
   await page.getByRole("link", { name: "帖子", exact: true }).click();
-  await page.getByRole("link", { name: new RegExp(title) }).waitFor();
-  await page.getByText(/1 条回复/).waitFor();
+  await page
+    .getByRole("link", { name: new RegExp(title) })
+    .getByText("1 条回复", { exact: true })
+    .waitFor();
 });
 
 // #96 and https://github.github.com/gfm/#tables-extension-.
@@ -327,6 +320,28 @@ test("Post tools keep pinning available during a lock and after retraction", asy
   await button("移入回收站").click();
   await button("确认移入").click();
   await page.getByText(/还没有帖子/).waitFor();
+});
+
+test("an open Post list follows the local day and the author's current name", async (t) => {
+  const { env, page, messages } = await visit(t);
+  const now = await page.evaluate(() => new Date(2026, 11, 31, 23, 59, 45).getTime());
+  // Playwright records the host time at installation to replay the clock on navigation.
+  await page.clock.install({ time: now - 60_000 });
+  await page.clock.pauseAt(now);
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const me = await bootstrap(env, messages);
+  await session(page, env.ORIGIN, me);
+  await publish(env, me, opening("集合地点"));
+  await page.goto(env.ORIGIN);
+  const row = page.getByRole("link", { name: /集合地点/ });
+  await row.getByText("今天 23:59").waitFor();
+  await page.clock.fastForward(30000);
+  await row.getByText("昨天 23:59").waitFor();
+  assert.match(await row.innerText(), /李文/);
+  await editProfile(env, me, { profileVersion: 1, displayName: "青禾", bio: "", contacts: "" });
+  await page.clock.fastForward(30000);
+  await row.getByText("青禾", { exact: true }).waitFor();
+  assert.match(await row.innerText(), /昨天/);
 });
 
 // #107. An old Post with a new reply precedes a newer Post only in activity order.

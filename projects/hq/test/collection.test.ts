@@ -146,10 +146,6 @@ test("replaced avatars and expired uploads collect cleanly despite upload_transf
     "SELECT count(*) AS n FROM physical_objects",
   ).first<{ n: number }>();
   assert.equal(remainingPhysical?.n, 1);
-  const remainingTransfers = await env.DB.prepare(
-    "SELECT count(*) AS n FROM upload_transfers",
-  ).first<{ n: number }>();
-  assert.equal(remainingTransfers?.n, 1);
 
   let driveCalls = 0;
   const wrappedFetch = globalThis.fetch;

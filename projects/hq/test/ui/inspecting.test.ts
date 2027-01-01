@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import type { Request } from "playwright";
-import { folder } from "../../src/drive.ts";
+import { folder, organize } from "../../src/drive.ts";
 import { publish } from "../../src/posts.ts";
 import { eraseItem, restore, trashItem } from "../../src/trash.ts";
 import { opening, prose, referenceBlock } from "../post-data.ts";
 import { google, png, stored } from "../provider.ts";
 import { bootstrap } from "../site.ts";
-import { capture, open, session, visit } from "./browser.ts";
+import { capture, localReply, open, session, visit } from "./browser.ts";
 
 // #104 and #107. Inspecting a File should leave the original keyboard target intact.
 test("clicking outside a photo returns to the original File", async (t) => {
@@ -25,6 +25,35 @@ test("clicking outside a photo returns to the original File", async (t) => {
   await page.mouse.click(6, 6);
   await photo.waitFor({ state: "hidden" });
   assert.ok(await file.evaluate((element) => document.activeElement === element));
+});
+
+test("the live Drive sequence follows the selected File through a rename and closes on removal", async (t) => {
+  const { env, page, me: owner } = await open(t);
+  google(t);
+  await stored(env, owner, "01.png", png);
+  const second = await stored(env, owner, "02.png", png);
+  await stored(env, owner, "03.png", png);
+  await page.clock.install();
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  await page.getByRole("button", { name: "预览01.png" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("img", { name: "01.png" }).waitFor();
+  await page.keyboard.press("ArrowRight");
+  await dialog.getByRole("img", { name: "02.png" }).waitFor();
+
+  const renamed = await organize(env, owner, { id: second.file, version: 1, name: "04.png" });
+  await page.clock.fastForward(30000);
+  await dialog.getByRole("img", { name: "04.png" }).waitFor();
+  await dialog.getByText("3 / 3").waitFor();
+  assert.ok(await dialog.getByRole("button", { name: "下一张" }).isDisabled());
+
+  const receipt = await trashItem(env, owner, { id: second.file, version: renamed.version });
+  await page.clock.fastForward(30000);
+  await dialog.waitFor({ state: "detached" });
+  await restore(env, owner, { ...receipt, id: second.file });
+  await page.clock.fastForward(30000);
+  await page.getByRole("button", { name: "预览04.png" }).waitFor();
+  assert.equal(await dialog.count(), 0);
 });
 
 async function filePost(t: TestContext, name: string, intro = "") {
@@ -312,37 +341,56 @@ test("withdrawal from an already open Drive listing leaves no stale download pre
 test("readers can step past a photo while its current Drive access is still loading", async (t) => {
   const { env, page, me: owner } = await open(t);
   google(t);
-  for (const name of ["01.png", "02.png", "03.png"]) await stored(env, owner, name, png);
+  await stored(env, owner, "01.png", png);
+  const second = await stored(env, owner, "02.png", png);
+  await stored(env, owner, "03.png", png);
+  await page.clock.install();
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   await page.getByRole("button", { name: "预览01.png" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("img", { name: "01.png" }).waitFor();
-  const held = Promise.withResolvers<Request>();
-  const release = Promise.withResolvers<void>();
-  await page.route(
-    "**/api/links",
-    async (route) => {
-      const response = await route.fetch();
-      held.resolve(route.request());
-      await release.promise;
-      await route.fulfill({ response });
-    },
-    { times: 1 },
-  );
-  try {
-    await page.keyboard.press("ArrowRight");
-    await held.promise;
+  const checkingSecond = (request: Request) => {
+    if (!request.url().endsWith("/api/links")) return false;
+    const { ids } = request.postDataJSON();
+    return ids.length === 1 && ids[0] === second.file;
+  };
+  async function expectPending() {
+    await dialog.getByText("2 / 3").waitFor();
     assert.doesNotMatch(await dialog.innerText(), /02\.png/);
     assert.equal(await dialog.getByRole("link", { name: "下载原件" }).count(), 0);
+  }
+  const held: Request[] = [];
+  const release = Promise.withResolvers<void>();
+  await page.route("**/api/links", async (route) => {
+    if (!checkingSecond(route.request())) return route.continue();
+    held.push(route.request());
+    const reply = await localReply(env, route.request());
+    await release.promise;
+    await route.fulfill(reply);
+  });
+  try {
+    await Promise.all([page.waitForRequest(checkingSecond), page.keyboard.press("ArrowRight")]);
+    await expectPending();
+    // A foreground refresh rechecks the selected File while its first request is pending.
+    await Promise.all([page.waitForRequest(checkingSecond), page.clock.fastForward(20000)]);
+    await expectPending();
     await page.keyboard.press("ArrowRight");
     await dialog.getByRole("img", { name: "03.png" }).waitFor({ timeout: 3000 });
+    assert.ok(held.length >= 2);
   } finally {
     release.resolve();
   }
-  const request = await held.promise;
-  await (await request.response())?.finished();
+  for (const request of held) {
+    const response = await request.response();
+    assert.ok(response);
+    assert.equal(response.status(), 200);
+    assert.equal(await response.finished(), null);
+  }
   await dialog.getByRole("img", { name: "03.png" }).evaluate((el: HTMLImageElement) => el.decode());
   assert.doesNotMatch(await dialog.innerText(), /02\.png/);
+  const saved = page.waitForEvent("download");
+  await dialog.getByRole("link", { name: "下载原件" }).click();
+  assert.equal((await saved).suggestedFilename(), "03.png");
 });
 
 test("restoration before the next Post read brings back an unavailable reference without reopening it", async (t) => {

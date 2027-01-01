@@ -11,7 +11,7 @@ import {
   transact,
 } from "./database.ts";
 import type { Challenge, Invitation } from "./records.ts";
-import { insertSpace, loadMember, newSpace, readAccess, spaceListStmts, summary } from "./scope.ts";
+import { insertSpace, loadMember, newSpace, readSummaries, summaryStmts } from "./scope.ts";
 import { checksum, digest, opaque, same } from "./secrets.ts";
 
 const minute = 60_000;
@@ -480,13 +480,12 @@ export async function home(
   { descriptions }: { descriptions?: boolean } = {},
 ) {
   return readConsistent(env, async (r) => {
-    const res = await r.batch([
-      r.actor(token),
-      ...spaceListStmts(r, token),
+    const [actor, scope, count] = await r.batch([
+      ...summaryStmts(r, token, descriptions),
       unreadCountSql(r.db, token, r.now),
     ]);
-    const { me, visible } = readAccess(r, res[0], [res[1], res[2], res[3], res[4]]);
-    const unread = (res[5].results[0] as { n: number } | undefined)?.n ?? 0;
+    const { me, visible } = readSummaries(r, actor, scope);
+    const unread = (count.results[0] as { n: number } | undefined)?.n ?? 0;
     const spaces = visible.sort(
       (a, b) => Number(b.commons) - Number(a.commons) || a.created - b.created,
     );
@@ -496,7 +495,7 @@ export async function home(
         unread,
         revision: r.revision,
         spaces: spaces.map((space) => ({
-          ...summary(space, me),
+          ...space.summary,
           ...(descriptions && { description: space.description }),
         })),
       },

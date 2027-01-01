@@ -1,32 +1,141 @@
-name: Verify
+name: CI
+run-name: >-
+  ${{ (github.event.action == 'edited' && !github.event.changes.base || github.event.action == 'converted_to_draft') && 'PR edit' || 'Verify' }}
+  ${{ github.event.pull_request.number || github.ref }} @ ${{ github.sha }} ${{ github.event.pull_request.draft && 'draft' || 'ready' }}
 
 on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, reopened, synchronize]
+    types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft]
 
+# Queue an edit behind the code run it needs. A new revision supersedes both.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: verify-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base.ref.from != null) && github.event.action != 'converted_to_draft' }}
 
 permissions:
   contents: read
 
 jobs:
-  verify:
+  # A later edit replaces the visible check suite in the merge box.
+  # Reuse only the code verdict for this PR's exact test merge.
+  previous:
+    name: Check prior result
+    if: (github.event.action == 'edited' && !github.event.changes.base || github.event.action == 'converted_to_draft')
+    permissions:
+      actions: read
+    runs-on: ubuntu-slim
+    outputs:
+      verdict: ${{ steps.lookup.outputs.result }}
+    steps:
+      - id: lookup
+        uses: actions/github-script@v8
+        with:
+          result-encoding: string
+          script: |
+            const pr = context.payload.pull_request;
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              ...context.repo, workflow_id: 'verify.yml', event: 'pull_request', head_sha: pr.head.sha, per_page: 100
+            });
+            const title = `Verify ${pr.number} @ ${context.sha} ${pr.draft ? 'draft' : 'ready'}`;
+            const run = data.workflow_runs.find(r => r.display_title === title);
+            if (!run || run.status !== 'completed') return 'missing';
+            core.info(`Checking ${run.html_url} for ${context.sha}`);
+            const { data: { jobs } } = await github.rest.actions.listJobsForWorkflowRun({
+              ...context.repo, run_id: run.id
+            });
+            const gate = jobs.find(job => job.name === 'Affected projects');
+            return ['success', 'failure'].includes(gate?.conclusion) ? gate.conclusion : 'missing';
+
+  repository:
+    name: Repository checks
+    needs: previous
+    if: ${{ !cancelled() && (needs.previous.result == 'skipped' || needs.previous.outputs.verdict == 'missing') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
-          cache: "pnpm"
+      - run: corepack enable pnpm
       - run: pnpm install --frozen-lockfile
       - if: github.event_name == 'pull_request'
         run: node tools/repo.ts verify --base "${{ github.event.pull_request.base.sha }}"
-      - if: github.event_name != 'pull_request'
-        run: pnpm run verify:all
+      - if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if git merge-base --is-ancestor "$BEFORE" HEAD; then
+            node tools/repo.ts verify --base "$BEFORE"
+          else
+            pnpm run verify:all
+          fi
+
+  scope:
+    name: Select browser tests
+    needs: previous
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      (needs.previous.result == 'skipped' || needs.previous.outputs.verdict == 'missing')
+    runs-on: ubuntu-slim
+    outputs:
+      hq: ${{ steps.scope.outputs.hq }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Compare the actual merge with its base, including both sides of a rename.
+          if git diff --quiet --no-renames "$BASE" HEAD -- \
+            projects/hq ':!projects/hq/docs' ':!projects/hq/README.md' ':!projects/hq/GLOSSARY.md' \
+            ':!projects/hq/tools' ':!projects/hq/verify.json' ':(exclude,glob)projects/hq/test/*.test.ts' \
+            package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json \
+            .github/workflows/hq.yml .github/workflows/verify.yml; then
+            echo "hq=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "hq=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  hq:
+    name: HQ
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.hq == 'true' }}
+    uses: ./.github/workflows/hq.yml
+
+  verify:
+    name: Affected projects
+    if: always()
+    needs: [previous, repository, scope, hq]
+    runs-on: ubuntu-slim
+    steps:
+      - name: Require every selected check
+        env:
+          LOOKUP: ${{ needs.previous.result }}
+          PREVIOUS: ${{ needs.previous.outputs.verdict }}
+          REPOSITORY: ${{ needs.repository.result }}
+          SCOPE: ${{ needs.scope.result }}
+          HQ: ${{ needs.hq.result }}
+          REQUIRED: ${{ needs.scope.outputs.hq }}
+        run: |
+          if [ "$LOOKUP" != skipped ]; then
+            test "$LOOKUP" = success
+            if [ "$PREVIOUS" != missing ]; then
+              echo "Previous verify for $GITHUB_SHA: $PREVIOUS"
+              test "$PREVIOUS" = success
+              exit
+            fi
+          fi
+          test "$REPOSITORY" = success
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "${{ github.event.pull_request.draft }}" != true ]; then
+            test "$SCOPE" = success
+            case "$REQUIRED:$HQ" in
+              true:success|false:skipped) ;;
+              *) echo "::error::HQ browser checks required=$REQUIRED result=$HQ"; exit 1 ;;
+            esac
+          fi

@@ -1,0 +1,7 @@
+{
+  "command": ["pnpm", "test"],
+  "whenOnly": {
+    "paths": ["src/client/*.ts", "src/client/*.tsx", "src/client/*.css", "test/ui/*.test.ts"],
+    "command": ["pnpm", "run", "build"]
+  }
+}

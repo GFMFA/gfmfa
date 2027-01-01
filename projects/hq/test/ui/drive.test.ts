@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { folder, organize } from "../../src/drive.ts";
 import { publish } from "../../src/posts.ts";
@@ -109,8 +110,28 @@ test("real browser exchanges a separate cookie for grid thumbnails, full images 
   );
 });
 
-// #160: PDFs serve as isolated downloads without inline iframe preview or allow-scripts CSP.
-test("PDF files download as isolated attachments without inline iframe preview", async (t) => {
+test("a document-only Drive grid opens without requesting media", async (t) => {
+  const { page, env, me } = await open(t);
+  google(t);
+  await stored(env, me, "说明书.pdf", Buffer.from("%PDF-1.7\n%%EOF"));
+  await stored(env, me, "清单.png", Buffer.from("plain text"));
+  const media: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.origin === env.MEDIA_ORIGIN || url.pathname === "/api/mediaCode")
+      media.push(url.pathname);
+  });
+  await page.goto(`${env.ORIGIN}/?tab=drive&layout=grid`);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("预览说明书.pdf").waitFor();
+  await button("预览清单.png").waitFor();
+  await page.waitForLoadState("networkidle");
+  assert.equal(await button("网格").getAttribute("aria-pressed"), "true");
+  assert.deepEqual(media, []);
+});
+
+// ADR 0020. Worker checks cover the headers. Exercise the download a Member receives.
+test("PDF files download intact with their original name", async (t) => {
   const { page, env, me: orgAdmin } = await open(t);
   const file = new TextEncoder().encode("%PDF-1.7\n%HQ test\n%%EOF");
   google(t);
@@ -119,16 +140,11 @@ test("PDF files download as isolated attachments without inline iframe preview",
   await page.getByRole("button", { name: "预览说明书.pdf" }).click();
   const dialog = page.getByRole("dialog", { name: "说明书.pdf" });
   await dialog.getByText("此格式暂不支持预览，请下载原件查看。").waitFor();
-  assert.equal(await dialog.locator("iframe").count(), 0);
-  const download = dialog.getByRole("link", { name: "下载原件" });
-  const href = await download.getAttribute("href");
-  assert.ok(href);
-  const response = await page.request.get(href);
-  assert.equal(response.status(), 200);
-  assert.equal(response.headers()["content-type"], "application/octet-stream");
-  assert.match(response.headers()["content-disposition"] ?? "", /^attachment/);
-  assert.equal(response.headers()["content-security-policy"], "sandbox; default-src 'none'");
-  assert.deepEqual(new Uint8Array(await response.body()), file);
+  const saved = page.waitForEvent("download");
+  await dialog.getByRole("link", { name: "下载原件" }).click();
+  const download = await saved;
+  assert.equal(download.suggestedFilename(), "说明书.pdf");
+  assert.deepEqual(await readFile(await download.path()), Buffer.from(file));
 });
 
 // #104 copy modal. #107 names the exact warning and excludes archived destinations.
@@ -283,40 +299,34 @@ test("closing one upload batch names its files and leaves the next batch intact"
   assert.doesNotMatch(await page.locator("body").innerText(), /清单.txt|展签.png/);
 });
 
-// #107: closing a tab during the first transfer must not lose a waiting File.
-// https://playwright.dev/docs/api/class-route
+// #107. Closing a tab alone can still let the next upload finish during teardown.
 test("leaving during the first transfer retains the whole waiting batch", async (t) => {
   const { page, env } = await open(t);
-  google(t);
+  let unavailable = true;
+  google(t, {
+    rejectChunk: async () => {
+      if (!unavailable) return false;
+      if (!page.isClosed()) await page.close();
+      return true;
+    },
+  });
   const drive = `${env.ORIGIN}/?tab=drive`;
   await page.goto(drive);
-  const held = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  await page.route(
-    "**/upload/*",
-    async (route) => {
-      held.resolve();
-      await release.promise;
-      await route.abort("aborted");
-    },
-    { times: 1 },
-  );
+  const closed = page.waitForEvent("close");
   const file = { name: "先发.txt", mimeType: "text/plain", buffer: Buffer.from("first") };
   const other = { ...file, name: "排队.txt", buffer: Buffer.from("second") };
   await page.getByLabel("上传文件", { exact: true }).setInputFiles([file, other]);
-  await held.promise;
-  try {
-    await page.goto("about:blank");
-  } finally {
-    release.resolve();
-  }
-  await page.goto(drive);
-  await page.getByLabel("重新选择先发.txt").waitFor();
-  assert.equal(await page.getByLabel("重新选择排队.txt").count(), 1);
-  await page.getByLabel("重新选择排队.txt").setInputFiles(other);
-  await page.getByRole("button", { name: "继续上传" }).click();
-  await page.getByRole("button", { name: "预览排队.txt" }).waitFor();
-  await page.getByLabel("重新选择先发.txt").waitFor();
+  await closed;
+  const resumed = await page.context().newPage();
+  resumed.setDefaultTimeout(7000);
+  await resumed.goto(drive);
+  await resumed.getByLabel("重新选择先发.txt").waitFor();
+  await resumed.getByLabel("重新选择排队.txt").waitFor();
+  unavailable = false;
+  await resumed.getByLabel("重新选择排队.txt").setInputFiles(other);
+  await resumed.getByRole("button", { name: "继续上传" }).click();
+  await resumed.getByRole("button", { name: "预览排队.txt" }).waitFor();
+  await resumed.getByLabel("重新选择先发.txt").waitFor();
 });
 
 // #107 Drive grid and the reported 375 px example. Folders must not crowd out photos.
@@ -411,6 +421,27 @@ test("Back from a nested Folder keeps the Member's place in Drive", async (t) =>
   assert.ok(before && after && Math.abs(before.y - after.y) < 2, `${before?.y} to ${after?.y}`);
 });
 
+test("a failed Folder lookup waits for retry before showing destinations", async (t) => {
+  const { env, page, me } = await open(t, true);
+  google(t);
+  await folder(env, me, { space: "commons", name: "原件" });
+  await folder(env, me, { space: "commons", name: "目标" });
+  await stored(env, me, "南岸.png", png);
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  await page.getByRole("button", { name: "原件的操作" }).tap();
+  await page.route(
+    "**/api/drive",
+    (route) => route.fulfill({ status: 400, json: { error: "请检查填写的内容后重试。" } }),
+    { times: 1 },
+  );
+  await page.getByRole("button", { name: "移动", exact: true }).tap();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "重试" }).tap();
+  await dialog.getByRole("button", { name: "目标" }).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "原件" }).count(), 0);
+  assert.equal(await dialog.getByRole("button", { name: "南岸.png" }).count(), 0);
+});
+
 // #107 stories 36 and 39. Closing the picker keeps the chosen destination.
 test("collapsing the folder picker keeps the path without offering hidden destinations", async (t) => {
   const { env, page, me } = await open(t, true);
@@ -424,7 +455,13 @@ test("collapsing the folder picker keeps the path without offering hidden destin
   await page.getByRole("button", { name: "复制到网盘" }).tap();
   const modal = page.getByRole("dialog", { name: "复制到网盘" });
   const pick = (name: string) => modal.getByRole("button", { name, exact: true });
+  const listing = page.waitForResponse("**/api/drive");
   await pick("选择文件夹").tap();
+  const { items }: { items: { id: string }[] } = await (await listing).json();
+  assert.deepEqual(
+    items.map((item) => item.id),
+    [chosen.id],
+  );
   await pick("初选").tap();
   await pick("二轮").waitFor();
   await pick("收起目录").tap();

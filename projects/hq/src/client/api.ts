@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import type { Calls } from "../http.ts";
+import { canRevalidateList, listDigest } from "../recognition.ts";
 
 export class NetworkError extends Error {}
 
@@ -61,13 +62,38 @@ export function setScopeDigest(digest: string) {
 const NAV_READS = new Set(["posts", "readPost", "drive", "directory", "activity", "myPosts"]);
 const ATTENTION_WRITES = new Set(["acknowledge", "follow", "trash", "erase", "archive", "leave"]);
 
+function revalidatedList<T>(
+  name: keyof Calls,
+  previous: T | undefined,
+  digest: string | undefined,
+  response: Response,
+): T | undefined {
+  if (
+    previous === undefined ||
+    !digest ||
+    response.status !== 204 ||
+    response.headers.get("X-HQ-Scope") !== "match" ||
+    response.headers.get("X-HQ-List") !== "match"
+  )
+    return undefined;
+  // A private Space review observes a completed directory recheck by array identity.
+  if (name === "directory" && Array.isArray(previous)) return previous.slice() as T;
+  return previous;
+}
+
 export async function call<K extends keyof Calls>(
   name: K,
   input: Calls[K]["input"],
+  previous?: Calls[K]["output"],
 ): Promise<Calls[K]["output"]> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  const scopeSent = !!currentScope && NAV_READS.has(name);
+  const readsDirectory = name === "draftLabels" && "members" in input && input.members.length > 0;
+  const scopeSent = !!currentScope && (NAV_READS.has(name) || readsDirectory);
   if (scopeSent) headers["X-HQ-Scope"] = currentScope;
+  if (scopeSent && previous !== undefined) {
+    const digest = await listDigest(JSON.stringify(previous));
+    if (digest) headers["X-HQ-List"] = digest;
+  }
   let response: Response;
   try {
     response = await fetch(`/api/${name}`, {
@@ -90,6 +116,8 @@ export async function call<K extends keyof Calls>(
   }
   if (response.status === 401) window.dispatchEvent(new Event("hq-session-ended"));
   if (!response.ok) throw await HttpError.from(response);
+  const list = revalidatedList(name, previous, headers["X-HQ-List"], response);
+  if (list !== undefined) return list;
   if (!response.headers.get("content-type")?.includes("application/json"))
     throw new Error("服务暂时不可用，请稍后再试。");
   if (ATTENTION_WRITES.has(name) && unreadHeader === null)
@@ -119,17 +147,27 @@ export function useLoad<K extends keyof Calls>(
   name: K,
   input: Calls[K]["input"],
   accept?: (value: Calls[K]["output"]) => boolean,
+  paused?: K extends "readPost" ? boolean : never,
 ) {
   const encoded = JSON.stringify(input);
   const [loaded, setData] = useState<
-    { key: string; request: Calls[K]["input"]; data: Calls[K]["output"] } | undefined
+    | { name: K; scope: string; key: string; request: Calls[K]["input"]; data: Calls[K]["output"] }
+    | undefined
   >(() => {
     const pre = takeInitial(name, encoded);
     return pre !== undefined
-      ? { key: encoded, request: JSON.parse(encoded), data: pre }
+      ? { name, scope: currentScope, key: encoded, request: JSON.parse(encoded), data: pre }
       : undefined;
   });
   const hydratedKey = useRef(loaded?.key);
+  const currentList = useEffectEvent(() =>
+    canRevalidateList(name) &&
+    loaded?.name === name &&
+    loaded.key === encoded &&
+    loaded.scope === currentScope
+      ? loaded.data
+      : undefined,
+  );
   // Sort and filter changes keep the authorized reading in place. A different
   // destination must never offer actions from the previous folder.
   const data =
@@ -154,12 +192,15 @@ export function useLoad<K extends keyof Calls>(
     }
     let current = true;
     setError("");
+    if (paused) return;
     const request: Calls[K]["input"] = JSON.parse(encoded);
-    call(name, request).then(
+    const scope = currentScope;
+    const previous = currentList();
+    call(name, request, previous).then(
       (result) => {
         if (!current) return;
         if (accept && !accept(result)) return reload();
-        setData({ key: encoded, request, data: result });
+        if (previous !== result) setData({ name, scope, key: encoded, request, data: result });
       },
       (e) => {
         if (!current) return;
@@ -170,6 +211,6 @@ export function useLoad<K extends keyof Calls>(
     return () => {
       current = false;
     };
-  }, [name, encoded, refresh, accept, reload]);
+  }, [name, encoded, refresh, accept, reload, paused]);
   return { data, applied: loaded?.request, ready: loaded?.key === encoded, error, reload };
 }

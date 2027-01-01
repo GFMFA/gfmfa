@@ -30,7 +30,7 @@ async function main(argv: readonly string[]): Promise<number> {
     }
     case "pre-push": {
       const { runPrePush } = await import("./lib/pre-push.ts");
-      return await runPrePush(findRepoRoot());
+      return await runPrePush(findRepoRoot(), undefined, undefined, rest[0]);
     }
     case "pr": {
       const { runPr } = await import("./lib/pr.ts");
@@ -54,7 +54,7 @@ main(process.argv.slice(2))
   })
   .catch((err: unknown) => {
     if (err instanceof RepoError) {
-      process.stderr.write(`error: ${err.message}\n`);
+      if (!err.reported) process.stderr.write(`error: ${err.message}\n`);
       process.exitCode = err.exitCode;
       return;
     }

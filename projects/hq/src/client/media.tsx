@@ -189,7 +189,7 @@ export function Folders({
   omit?: string;
   collapsed?: boolean;
 }) {
-  const list = useLoad("drive", { space, parent });
+  const list = useLoad("drive", { space, parent, foldersOnly: true });
   const glide = glideHandlers("button:enabled");
   if (collapsed) {
     if (list.error) return <ErrorText message={list.error} retry={list.reload} />;

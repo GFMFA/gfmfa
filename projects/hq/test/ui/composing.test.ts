@@ -3,14 +3,13 @@ import { test } from "node:test";
 import { home } from "../../src/admission.ts";
 import { editProfile } from "../../src/directory.ts";
 import { folder, organize } from "../../src/drive.ts";
-import worker from "../../src/index.ts";
 import { lock, publish } from "../../src/posts.ts";
 import { createSpace, membership } from "../../src/spaces.ts";
 import { trash, trashItem } from "../../src/trash.ts";
 import { opening } from "../post-data.ts";
 import { google, png, stored } from "../provider.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { capture, open, session, visit } from "./browser.ts";
+import { capture, localReply, open, session, visit } from "./browser.ts";
 
 // #107 stories 31 and 35. An author's only writing may be the caption and the source.
 test("copying a frozen photo draft keeps the name, caption and full source", async (t) => {
@@ -501,22 +500,10 @@ test("a delayed refresh cannot bring back a removed Drive name after copying", a
   await page.route(
     "**/api/links",
     async (route) => {
-      const req = route.request();
-      const response = await worker.fetch(
-        new Request(req.url(), {
-          method: req.method(),
-          headers: await req.allHeaders(),
-          body: req.postData(),
-        }),
-        env,
-      );
+      const response = await localReply(env, route.request());
       held.resolve();
       await deliver.promise;
-      await route.fulfill({
-        status: response.status,
-        headers: Object.fromEntries(response.headers),
-        body: await response.text(),
-      });
+      await route.fulfill(response);
     },
     { times: 1 },
   );
@@ -570,7 +557,9 @@ test("private mention search distinguishes two namesakes by who can receive a si
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(`${env.ORIGIN}/s/${room.id}`);
   await page.getByRole("button", { name: "发新帖" }).tap();
+  const roster = page.waitForResponse("**/api/overview");
   await page.getByRole("button", { name: "@ 提及成员" }).tap();
+  assert.equal((await (await roster).json()).bytes, undefined);
   const picker = page.getByRole("dialog", { name: "提及成员" });
   await picker.getByRole("searchbox").fill("林晨");
   await picker.getByRole("button", { name: /现场布展/ }).waitFor();
@@ -612,6 +601,14 @@ test("private mention search withdraws stale membership on failure and can retry
   await picker.getByRole("alert").waitFor();
   assert.equal(await picker.getByRole("group").count(), 0);
   await capture(page, "mention-retry");
+  await page.route(
+    "**/api/overview",
+    (route) => route.fulfill({ status: 400, json: { error: "请检查填写的内容后重试。" } }),
+    { times: 1 },
+  );
+  await picker.getByRole("button", { name: "重试" }).click();
+  await picker.getByText("请检查填写的内容后重试。").waitFor();
+  assert.equal(await picker.getByRole("group").count(), 0);
   await picker.getByRole("button", { name: "重试" }).click();
   const outside = picker.getByRole("group", { name: "未加入空间，收不到提醒" });
   await outside.getByRole("button", { name: /李澄/ }).waitFor();

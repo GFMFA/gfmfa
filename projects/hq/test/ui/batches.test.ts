@@ -2,8 +2,47 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { folder } from "../../src/drive.ts";
-import { google, stored } from "../provider.ts";
+import { checksum, google, stored } from "../provider.ts";
 import { open } from "./browser.ts";
+
+test("Drive retries a failed File read but reuses a successful read across a reset and rename", async (t) => {
+  const { env, page, me } = await open(t, true);
+  google(t);
+  const file = { name: "会场.txt", mimeType: "text/plain", buffer: Buffer.from("入口") };
+  await folder(env, me, { space: "commons", name: file.name });
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  const picker = page.getByLabel("上传文件", { exact: true });
+  const reads = await picker.evaluateHandle((input: HTMLInputElement) => {
+    const count = { attempts: 0 };
+    input.addEventListener("change", () => {
+      const selected = input.files?.[0];
+      if (!selected) return;
+      const read = selected.arrayBuffer.bind(selected);
+      selected.arrayBuffer = async () => {
+        if (++count.attempts === 1) throw new Error("读取失败");
+        return read();
+      };
+    });
+    return count;
+  });
+  const requests: { name: string; sha256: string }[] = [];
+  await page.route("**/api/begin", (route) => {
+    requests.push(route.request().postDataJSON());
+    return requests.length === 1 ? route.abort("connectionreset") : route.continue();
+  });
+  await picker.setInputFiles(file);
+  await page.getByText("读取失败").waitFor();
+  const retry = page.getByRole("button", { name: "重试上传" });
+  await retry.click();
+  await page.getByText(/网络连接中断/).waitFor();
+  await retry.click();
+  await page.getByRole("button", { name: "改名上传" }).click();
+  await page.getByRole("button", { name: "预览会场（2）.txt" }).waitFor();
+  const [first] = requests;
+  assert.equal(first.sha256, checksum(file.buffer));
+  assert.deepEqual(requests, [first, first, { ...first, name: "会场（2）.txt" }]);
+  assert.equal((await reads.jsonValue()).attempts, 2);
+});
 
 // #107: a name conflict must preserve the original and the rest of the batch.
 test("a Member can rename just the conflicting File without reselecting it", async (t) => {
@@ -154,4 +193,38 @@ test("a completed rename returns keyboard focus to the upload control", async (t
   await page.getByRole("button", { name: "预览收音（2）.txt" }).waitFor();
   const upload = page.getByRole("button", { name: "上传文件", exact: true });
   assert.ok(await upload.evaluate((control) => document.activeElement === control));
+});
+
+// A replayed registration can already have bytes while the batch still waits to send.
+test("the Drive shows a registered offset while the next File waits", async (t) => {
+  const { env, page } = await open(t);
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  const hold = Promise.withResolvers<void>();
+  const first = { name: "片头.txt", mimeType: "text/plain", buffer: Buffer.from("12345") };
+  await page.route("**/api/begin", async (route) => {
+    const input = route.request().postDataJSON();
+    if (input.name === first.name)
+      return route.fulfill({ json: { ...input, offset: 2, complete: false } });
+    await hold.promise;
+    await route.abort("connectionreset");
+  });
+  let range: string | undefined;
+  await page.route("**/upload/*", (route) => {
+    range = route.request().headers()["content-range"];
+    return route.abort("connectionreset");
+  });
+  try {
+    await page
+      .getByLabel("上传文件", { exact: true })
+      .setInputFiles([first, { ...first, name: "片尾.txt" }]);
+    await page
+      .getByRole("progressbar", { name: first.name })
+      .and(page.locator('[value="2"]'))
+      .waitFor();
+    assert.equal(await page.getByText("等待上传", { exact: true }).count(), 2);
+  } finally {
+    hold.resolve();
+  }
+  await page.getByRole("button", { name: "重试上传" }).nth(1).waitFor();
+  assert.equal(range, "bytes 2-4/5");
 });

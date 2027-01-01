@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import worker from "../../src/index.ts";
 import { publish } from "../../src/posts.ts";
 import { createSpace, leave } from "../../src/spaces.ts";
 import { opening } from "../post-data.ts";
 import { google, png, stored } from "../provider.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { capture, open, session, visit } from "./browser.ts";
+import { capture, localReply, open, session, visit } from "./browser.ts";
 
 // #104. The Space picker stays in the top bar. The next page is full-width.
 test("a phone can create a private Space and switch between it and Commons", async (t) => {
@@ -53,22 +52,10 @@ test("offline follow rolls back and retries into the visible rail", async (t) =>
   await page.route(
     "**/api/home",
     async (route) => {
-      const req = route.request();
-      const stale = await worker.fetch(
-        new Request(req.url(), {
-          method: req.method(),
-          headers: await req.allHeaders(),
-          body: req.postData(),
-        }),
-        env,
-      );
+      const stale = await localReply(env, route.request());
       held.resolve();
       await deliver.promise;
-      await route.fulfill({
-        status: stale.status,
-        headers: Object.fromEntries(stale.headers),
-        body: await stale.text(),
-      });
+      await route.fulfill(stale);
     },
     { times: 1 },
   );
@@ -209,16 +196,8 @@ test("a lost follow response reconciles the rail with the authoritative result",
   await page.route(
     "**/api/follow",
     async (route) => {
-      const message = route.request();
-      const committed = await worker.fetch(
-        new Request(message.url(), {
-          method: message.method(),
-          headers: await message.allHeaders(),
-          body: message.postData(),
-        }),
-        env,
-      );
-      assert.ok(committed.ok);
+      const committed = await localReply(env, route.request());
+      assert.equal(committed.status, 200);
       await route.abort("connectionreset");
       finished.resolve();
     },

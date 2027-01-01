@@ -19,7 +19,7 @@ import {
 import { archive, createSpace, membership } from "../src/spaces.ts";
 import { begin, chunk } from "../src/transfer.ts";
 import { erase } from "../src/trash.ts";
-import { attachmentBlock, opening, prose, referenceBlock } from "./post-data.ts";
+import { attachmentBlock, opening, para, prose, referenceBlock, web } from "./post-data.ts";
 import { google, png, sendUpload, stored, upload } from "./provider.ts";
 import { bootstrap, colleague, org, pair, site } from "./site.ts";
 
@@ -115,6 +115,23 @@ test("the encoded Entry size cap applies to publishing and editing", async () =>
   assert.deepEqual(
     list.map((item) => item.summary),
     ["小雨"],
+  );
+
+  // Long links can exceed the encoded limit even when their visible labels are short.
+  const urlBatch = (n: number, ch: string) =>
+    Array.from({ length: n }, (_, i) => web(`https://example.org/${ch.repeat(3800)}/${i}`, ch));
+  const linkPost = await publish(env, member, {
+    ...opening(""),
+    blocks: [para(...urlBatch(120, "u"))],
+  });
+  await revise(env, member, {
+    id: linkPost.entry,
+    version: 1,
+    blocks: [prose("a".repeat(950_000))],
+  });
+  await assert.rejects(
+    publish(env, member, { ...opening(""), blocks: [para(...urlBatch(140, "v"))] }),
+    /1 MB/,
   );
 });
 
@@ -295,6 +312,71 @@ test("an attachment-only Post claims the completed upload without creating a Dri
   );
 });
 
+test("mixed old and new photos keep the author's order and first filename", async (t) => {
+  const { env, admin: author } = await org();
+  google(t);
+  const photo = async (name: string) =>
+    attachmentBlock((await sendUpload(env, author, name, png, { kind: "attachment" })).handle);
+  const a = await photo("晨光.png");
+  const b = await photo("晚霞.png");
+  const { entry, post } = await publish(env, author, { ...opening(""), blocks: [b, a] });
+  const read = () => readPost(env, author, { id: post });
+  assert.equal((await read()).opening.summary, "晚霞.png");
+
+  const c = await photo("正午.png");
+  const blocks = [a, c, b];
+  const edit = { id: entry, version: 1, blocks };
+  await assert.rejects(
+    revise(env, author, { ...edit, blocks: [...blocks, attachmentBlock(crypto.randomUUID())] }),
+    { status: 404 },
+  );
+  await revise(env, author, edit);
+  const page = await read();
+  assert.equal(page.opening.summary, "晨光.png");
+  assert.deepEqual(page.opening.blocks, blocks);
+  assert.equal(page.assets[c.data.handle].name, "正午.png");
+});
+
+test("losing one draft to another Entry before commit leaves the whole revision untouched", async (t) => {
+  const { env, admin: author } = await org();
+  google(t);
+  const photo = async (name: string) =>
+    attachmentBlock((await sendUpload(env, author, name, png, { kind: "attachment" })).handle);
+  const shared = await photo("合影.png");
+  const spare = await photo("左.png");
+  const winner = await publish(env, author, opening("甲"));
+  const loser = await publish(env, author, opening("乙"));
+  const winningBlocks = [await photo("右.png"), shared];
+  let batches = 0;
+  const delayed = {
+    ...env,
+    DB: new Proxy(env.DB, {
+      get(db, key, receiver) {
+        if (key !== "batch") return Reflect.get(db, key, receiver);
+        return async (statements: D1PreparedStatement[]) => {
+          // The first batch loads the Space. Interleave the other edit just before commit.
+          if (++batches === 2) {
+            await revise(env, author, { id: winner.entry, version: 1, blocks: winningBlocks });
+          }
+          return db.batch(statements);
+        };
+      },
+    }),
+  };
+  await assert.rejects(
+    revise(delayed, author, { id: loser.entry, version: 1, blocks: [spare, shared] }),
+    { status: 404 },
+  );
+  assert.equal((await history(env, author, { id: loser.entry })).versions.length, 1);
+  const page = await readPost(env, author, { id: winner.post });
+  assert.deepEqual(page.opening.blocks, winningBlocks);
+  assert.deepEqual(
+    winningBlocks.map((b) => page.assets[b.data.handle].name),
+    ["右.png", "合影.png"],
+  );
+  await publish(env, author, { ...opening(""), blocks: [spare] });
+});
+
 // #102. The first Entry never appears as a row or contributes to the Gallery count.
 test("Gallery counts and Table filters span all visible replies and re-evaluate live links", async (t) => {
   const { env, admin: orgAdmin, member: reader } = await pair();
@@ -429,8 +511,12 @@ test("untitled photos keep their own labels and only current previews", async (t
     );
   }
   await revise(env, me, { id: a.entry, version: 1, blocks: [prose("改用文字")] });
-  assert.doesNotMatch(JSON.stringify(await list()), /渡口\.png/);
-  assert.equal((await list()).find((p) => p.id === a.post)?.photo, undefined);
+  const currentList = await list();
+  const revised = currentList.find((p) => p.id === a.post);
+  assert.ok(revised, "The revised Post must remain in the list");
+  assert.equal(revised.summary, "改用文字");
+  assert.equal(revised.photo, undefined);
+  assert.doesNotMatch(JSON.stringify(currentList), /渡口\.png/);
 });
 
 // #107: placeholders aren't authored words. The same literal in prose remains searchable.

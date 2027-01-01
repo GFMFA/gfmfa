@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { folder } from "../../src/drive.ts";
-import { publish } from "../../src/posts.ts";
+import { publish, revise } from "../../src/posts.ts";
 import { createSpace } from "../../src/spaces.ts";
 import { trash } from "../../src/trash.ts";
 import { attachmentBlock, block, opening, prose, referenceBlock } from "../post-data.ts";
@@ -98,6 +98,36 @@ test("a discussion opens a packed image and can copy a document to the current D
   await dialog.getByRole("button", { name: "确认复制" }).click();
   await page.getByRole("link", { name: "查看副本" }).click();
   await page.getByRole("button", { name: "预览清单.txt" }).waitFor();
+});
+
+test("paging follows the selected attachment through edits and stays closed after removal", async (t) => {
+  const { page, env, me } = await open(t);
+  google(t);
+  const photo = async (name: string) =>
+    attachmentBlock((await sendUpload(env, me, name, png, { kind: "attachment" })).handle);
+  const first = await photo("北岸.png");
+  const next = await photo("南岸.png");
+  const { post, entry } = await publish(env, me, { ...opening(""), blocks: [first, next] });
+  await page.clock.install();
+  await page.goto(`${env.ORIGIN}/?post=${post}`);
+  await page.getByRole("button", { name: "预览北岸.png" }).click();
+  const preview = page.getByRole("dialog");
+  await preview.getByRole("img", { name: "北岸.png" }).waitFor();
+  await page.keyboard.press("ArrowRight");
+  await preview.getByRole("img", { name: "南岸.png" }).waitFor();
+
+  const updated = { ...next, data: { ...next.data, caption: "渡口" } };
+  await revise(env, me, { id: entry, version: 1, blocks: [updated, first] });
+  await page.clock.fastForward(30000);
+  await preview.getByText("1 / 2").waitFor();
+  assert.match(await preview.innerText(), /渡口/);
+  await revise(env, me, { id: entry, version: 2, blocks: [first] });
+  await page.clock.fastForward(30000);
+  await preview.waitFor({ state: "detached" });
+  await revise(env, me, { id: entry, version: 3, blocks: [first, next] });
+  await page.clock.fastForward(30000);
+  await page.locator('button[aria-label="预览南岸.png"]').waitFor();
+  assert.equal(await preview.count(), 0);
 });
 
 // #107. Sharing inserts a Reference. It never grants permission to a second Space.

@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activity } from "../src/activity.ts";
+import type { Env } from "../cloudflare.config.ts";
+import { acknowledge, activity } from "../src/activity.ts";
 import { home, requestCode, verifyCode } from "../src/admission.ts";
 import { directory, editProfile, roster } from "../src/directory.ts";
 import { changeEmail, finishRecovery, startChange, startRecovery } from "../src/email.ts";
 import { invitations, invite } from "../src/invitations.ts";
 import { correctName, deactivate, reactivate, setOrgAdmin } from "../src/members.ts";
-import { codeFor, colleague, login, org, pair } from "./site.ts";
+import { pin, publish, readPost, revise } from "../src/posts.ts";
+import { opening, prose } from "./post-data.ts";
+import { app } from "./provider.ts";
+import { codeFor, colleague, login, org, pair, site, snapshot } from "./site.ts";
 
 // #91 and #107. Known readings of 林雨 and 小满 are independent of the pinyin library.
 test("the directory finds colleagues by names or pinyin without exposing email or Spaces", async () => {
@@ -14,10 +18,11 @@ test("the directory finds colleagues by names or pinyin without exposing email o
   const { env, admin: orgAdmin } = setup;
   const member = await colleague(setup, orgAdmin, "lin@example.org", "林雨");
   const { id, profileVersion } = (await home(env, member)).me;
+  const bio = "平面设计 '丝印'\n第二行\r\n第三行 — 样例";
   await editProfile(env, member, {
     profileVersion,
     displayName: "小满",
-    bio: "平面设计",
+    bio,
     contacts: "内线 101",
   });
   for (const query of ["林雨", "小满", "LinYu", "xyZ", "xm", "LY", "xiaoman"]) {
@@ -31,10 +36,14 @@ test("the directory finds colleagues by names or pinyin without exposing email o
       [id],
     );
     const [person] = results;
-    assert.equal(person.bio, "平面设计");
+    assert.equal(person.bio, bio);
     assert.equal(person.displayName, "小满");
   }
-  const selected = await directory(env, orgAdmin, { member: id });
+  // Replay the same way as the browser fixtures. Reading the profile must preserve its text.
+  const replay = await site();
+  await replay.env.DB.exec(await snapshot(env.DB));
+  const selected = await directory(replay.env, orgAdmin, { member: id });
+  assert.equal(selected[0].bio, bio);
   assert.deepEqual(
     selected.map((person) => person.realName),
     ["林雨"],
@@ -44,6 +53,155 @@ test("the directory finds colleagues by names or pinyin without exposing email o
   const peers = await directory(env, member);
   assert.equal(peers.find((m) => m.realName === "李文")?.orgAdmin, true);
   assert.doesNotMatch(JSON.stringify(peers), /example.org|email|spaces|commons/i);
+
+  // #107, story 6. These surname readings must remain searchable after a correction.
+  for (const [realName, ...queries] of [
+    ["单于", "chanyu", "cy"],
+    ["曾红", "zenghong"],
+    ["尉迟明", "yuchiming"],
+    ["万俟明", "moqiming"],
+  ]) {
+    await correctName(env, orgAdmin, { id, realName });
+    for (const query of queries) {
+      const matches = await directory(env, orgAdmin, { query });
+      assert.deepEqual(
+        matches.map((person) => person.realName),
+        [realName],
+        query,
+      );
+    }
+  }
+});
+
+function pollPost(env: Env, reader: string, page: Awaited<ReturnType<typeof readPost>>) {
+  return async (profiles?: string) => {
+    const response = await app(env, reader).post("changes", {
+      id: page.post.id,
+      after: page.post.last,
+      through: page.through,
+      versions: page.linkVersions,
+      profiles,
+    });
+    assert.equal(response.status, 200);
+    return response.json<{ reading?: typeof page; profiles?: string }>();
+  };
+}
+
+// An updated byline is independent of read progress. Two Members can change in the same tick.
+test("a reader receives each profile correction once without skipping later edits", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 1) });
+  const setup = await pair();
+  const { env, admin, member } = setup;
+  const reader = await colleague(setup, admin, "reader@example.org", "林安");
+  const { post } = await publish(env, admin, opening("日程"));
+  const reply = await publish(env, member, { ...opening("周三"), post });
+  const page = await readPost(env, reader, { id: post });
+  const refresh = pollPost(env, reader, page);
+  const rename = (token: string, displayName: string) =>
+    editProfile(env, token, { profileVersion: 1, bio: "", contacts: "", displayName });
+
+  t.mock.timers.tick(1000);
+  await rename(admin, "新署名");
+  const first = await refresh();
+  assert.equal(first.reading?.bylines[page.opening.author].name, "新署名");
+  assert.equal(first.reading?.through, page.through);
+  assert.equal((await refresh(first.profiles)).reading, undefined);
+
+  await rename(member, "回复人");
+  const second = await refresh(first.profiles);
+  assert.equal(second.reading?.bylines[page.replies[0].author].name, "回复人");
+  assert.equal((await refresh(second.profiles)).reading, undefined);
+  assert.ok((await refresh()).reading);
+
+  await pin(env, admin, { id: post, pinned: true });
+  assert.ok((await refresh(second.profiles)).reading?.post.pinned);
+  await revise(env, member, { id: reply.entry, version: 1, blocks: [prose("周四")] });
+  assert.equal((await refresh(second.profiles)).reading?.replies[0].summary, "周四");
+});
+
+// A write can reserve its timestamp before a different Member acknowledges the Post.
+test("a profile edit committed after a refresh can predate the displayed reading", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 1) });
+  const setup = await pair();
+  const { env, admin, member } = setup;
+  const reader = await colleague(setup, admin, "reader@example.org", "林安");
+  const { post } = await publish(env, admin, opening("彩排"));
+  await publish(env, member, { ...opening("确定时间"), post });
+  const seen = await readPost(env, reader, { id: post });
+  const staged = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  const delayed = new Proxy(env.DB, {
+    get(db, key) {
+      if (key === "batch")
+        return async (statements: D1PreparedStatement[]) => {
+          staged.resolve();
+          await release.promise;
+          return db.batch(statements);
+        };
+      const value = Reflect.get(db, key);
+      return typeof value === "function" ? value.bind(db) : value;
+    },
+  });
+  const fields = { profileVersion: 1, bio: "", contacts: "" };
+  t.mock.timers.tick(1000);
+  const pending = editProfile({ ...env, DB: delayed }, member, {
+    ...fields,
+    displayName: "迟到的改名",
+  });
+  await staged.promise;
+  t.mock.timers.tick(1000);
+  await acknowledge(env, reader, { post, through: seen.through });
+  const page = await readPost(env, reader, { id: post });
+  const refresh = pollPost(env, reader, page);
+  t.mock.timers.tick(1000);
+  await editProfile(env, admin, { ...fields, displayName: "先显示的改名" });
+  const first = await refresh();
+  assert.equal(first.reading?.bylines[page.opening.author].name, "先显示的改名");
+  assert.equal(first.reading?.through, page.through);
+  assert.equal((await refresh(first.profiles)).reading, undefined);
+
+  release.resolve();
+  await pending;
+  const second = await refresh(first.profiles);
+  assert.equal(second.reading?.bylines[page.replies[0].author].name, "迟到的改名");
+  assert.equal((await refresh(second.profiles)).reading, undefined);
+});
+
+test("a profile changed back during a refresh cannot leave an intermediate name on screen", async () => {
+  const { env, admin, member } = await pair();
+  const { post } = await publish(env, member, opening("校对"));
+  const page = await readPost(env, admin, { id: post });
+  const rename = (displayName: string, profileVersion: number) =>
+    editProfile(env, member, { profileVersion, displayName, bio: "", contacts: "" });
+
+  // The first batch checks for updates. The page loads its bylines later.
+  await rename("原署名", 1);
+  let changed = false;
+  const racing = new Proxy(env.DB, {
+    get(db, key) {
+      if (key === "batch")
+        return async (statements: D1PreparedStatement[]) => {
+          const result = await db.batch(statements);
+          if (!changed) {
+            changed = true;
+            await rename("临时署名", 2);
+          }
+          return result;
+        };
+      const value = Reflect.get(db, key);
+      return typeof value === "function" ? value.bind(db) : value;
+    },
+  });
+  const first = await pollPost({ ...env, DB: racing }, admin, page)();
+  assert.equal(first.reading?.bylines[page.opening.author].name, "临时署名");
+  assert.equal(first.profiles, undefined);
+
+  await rename("原署名", 3);
+  const refresh = pollPost(env, admin, page);
+  const corrected = await refresh(first.profiles);
+  assert.equal(corrected.reading?.bylines[page.opening.author].name, "原署名");
+  assert.equal((await refresh(corrected.profiles)).reading, undefined);
 });
 
 // #101. A personal notice never caches either real name.

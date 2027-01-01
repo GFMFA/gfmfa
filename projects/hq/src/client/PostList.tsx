@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { Calls } from "../http.ts";
 import type { DriveItem } from "../records.ts";
 import { useLoad } from "./api.ts";
@@ -119,20 +119,41 @@ export function PostLink({
   );
 }
 
+type Rows = { posts: Calls["posts"]["output"]; active: boolean; day: string; zone: string };
+
+// Refreshes still check access. Compare the full JSON projection, including
+// author and photo changes, and invalidate relative dates on local clock changes.
+const PostRows = memo(
+  function PostRows({ posts, active }: Rows) {
+    return (
+      <div className="post-list glide-y" {...glideHandlers("a.post-link")}>
+        {posts.map((post) => (
+          <PostLink key={post.id} post={post} active={active} />
+        ))}
+      </div>
+    );
+  },
+  (a, b) =>
+    a.active === b.active &&
+    a.day === b.day &&
+    a.zone === b.zone &&
+    (a.posts === b.posts || JSON.stringify(a.posts) === JSON.stringify(b.posts)),
+);
+
 export function PostList({ space, order }: { space: Summary; order: "activity" | "created" }) {
   const list = useLoad("posts", { space: space.id, order });
-  const glide = glideHandlers("a.post-link");
   useReturnScroll(!!list.data);
   return (
     <>
       {!list.data && !list.error && <Loading />}
       <ErrorText message={list.error} retry={list.reload} />
       {list.data && list.data.length > 0 && (
-        <div className="post-list glide-y" {...glide}>
-          {list.data.map((post) => (
-            <PostLink key={post.id} post={post} active={list.applied?.order === "activity"} />
-          ))}
-        </div>
+        <PostRows
+          posts={list.data}
+          active={list.applied?.order === "activity"}
+          day={new Date().toDateString()}
+          zone={Intl.DateTimeFormat().resolvedOptions().timeZone}
+        />
       )}
       {list.data?.length === 0 && (
         <p className="empty">{space.archived ? "此空间没有帖子。" : "还没有帖子。"}</p>

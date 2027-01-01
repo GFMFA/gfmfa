@@ -1,8 +1,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { checkBoundaries } from "./boundaries.ts";
-import { checkDocs } from "./docs.ts";
+import { checkDocs, MARKDOWN_EXT_RE } from "./docs.ts";
 import {
   type CommandResult,
   gitText,
@@ -51,7 +51,11 @@ export function discoverTsConfigs(repoRoot: string): string[] {
   return configs;
 }
 
-function readVerifyManifestCommand(projectName: string, manifestPath: string): string[] {
+function readVerifyManifestCommand(
+  projectName: string,
+  manifestPath: string,
+  changes?: readonly string[],
+): string[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -59,21 +63,29 @@ function readVerifyManifestCommand(projectName: string, manifestPath: string): s
     const detail = err instanceof Error ? err.message : String(err);
     throw new RepoError(`projects/${projectName}/verify.json is invalid JSON: ${detail}`);
   }
-  if (!isRecord(parsed) || !Array.isArray(parsed.command) || parsed.command.length === 0) {
-    throw new RepoError(
-      `projects/${projectName}/verify.json must define a non-empty "command" string array`,
-    );
-  }
-  const command: string[] = [];
-  for (const item of parsed.command) {
-    if (typeof item !== "string" || !item.trim()) {
-      throw new RepoError(
-        `projects/${projectName}/verify.json "command" entries must be non-empty strings`,
-      );
+  const location = `projects/${projectName}/verify.json`;
+  function list(field: string, value: unknown): string[] {
+    if (
+      !Array.isArray(value) ||
+      value.length === 0 ||
+      !value.every((item) => typeof item === "string" && item.trim())
+    ) {
+      throw new RepoError(`${location} must define a non-empty "${field}" string array`);
     }
-    command.push(item);
+    return value;
   }
-  return command;
+
+  if (!isRecord(parsed)) throw new RepoError(`${location} must be an object`);
+  const full = list("command", parsed.command);
+  const rule = parsed.whenOnly;
+  if (rule === undefined) return full;
+  if (!isRecord(rule)) throw new RepoError(`${location} "whenOnly" must be an object`);
+  const patterns = list("whenOnly.paths", rule.paths);
+  const focused = list("whenOnly.command", rule.command);
+  if (!changes?.length || changes.includes("verify.json")) return full;
+  return changes.every((file) => patterns.some((pattern) => posix.matchesGlob(file, pattern)))
+    ? focused
+    : full;
 }
 
 function hasPackageTestScript(projectName: string, pkgPath: string): boolean {
@@ -105,12 +117,15 @@ function runProjectCommand(command: readonly string[], cwd: string): Promise<Com
   const env = stripGitEnv();
   const [bin, ...args] = command;
   if (bin === "pnpm") {
-    return runPnpmAsync(args, { cwd, env });
+    return runPnpmAsync(args, { cwd, env, live: true });
   }
-  return runTextAsync(bin, args, { cwd, env });
+  return runTextAsync(bin, args, { cwd, env, live: true });
 }
 
-export function discoverTestTasks(repoRoot: string): VerifyTask[] {
+export function discoverTestTasks(
+  repoRoot: string,
+  projects?: ImpactScope["projects"],
+): VerifyTask[] {
   const tasks: VerifyTask[] = [];
   const toolsTestDir = join(repoRoot, "tools", "test");
   if (existsSync(toolsTestDir)) {
@@ -125,6 +140,7 @@ export function discoverTestTasks(repoRoot: string): VerifyTask[] {
           runTextAsync(process.execPath, ["--test", ...testFiles], {
             cwd: repoRoot,
             env: stripGitEnv(),
+            live: true,
           }),
       });
     }
@@ -134,7 +150,7 @@ export function discoverTestTasks(repoRoot: string): VerifyTask[] {
     const projectDir = join(repoRoot, "projects", name);
     const verifyManifest = join(projectDir, "verify.json");
     if (existsSync(verifyManifest)) {
-      const command = readVerifyManifestCommand(name, verifyManifest);
+      const command = readVerifyManifestCommand(name, verifyManifest, projects?.get(name));
       tasks.push({
         project: name,
         label: `projects/${name}`,
@@ -144,14 +160,14 @@ export function discoverTestTasks(repoRoot: string): VerifyTask[] {
     }
 
     const pkgPath = join(projectDir, "package.json");
-    if (existsSync(pkgPath) && hasPackageTestScript(name, pkgPath)) {
-      tasks.push({
-        project: name,
-        label: `projects/${name}`,
-        run: () =>
-          runPnpmAsync(["--dir", projectDir, "test"], { cwd: repoRoot, env: stripGitEnv() }),
-      });
+    if (!existsSync(pkgPath) || !hasPackageTestScript(name, pkgPath)) {
+      throw new RepoError(`projects/${name} must define scripts.test or verify.json`);
     }
+    tasks.push({
+      project: name,
+      label: `projects/${name}`,
+      run: () => runProjectCommand(["pnpm", "test"], projectDir),
+    });
   }
 
   return tasks;
@@ -165,32 +181,41 @@ export async function runTasksConcurrently(tasks: readonly VerifyTask[]): Promis
 
   async function worker(): Promise<void> {
     while (cursor < tasks.length) {
-      const task = tasks[cursor];
-      cursor += 1;
-      if (!task) break;
-      const res = await task.run();
-      if (res.returncode !== 0) {
-        failures.push(formatFailure(task.label, res));
+      const index = cursor++;
+      const task = tasks[index];
+      const start = performance.now();
+      console.log(`START: ${task.label}`);
+      try {
+        const result = await task.run();
+        if (result.returncode !== 0) failures[index] = formatFailure(task.label, result);
+      } catch (error) {
+        failures[index] = `${task.label} failed: ${String(error)}`;
       }
+      const stamp = `${task.label} (${((performance.now() - start) / 1000).toFixed(2)}s)`;
+      if (failures[index]) console.error(`FAIL: ${stamp}\n${failures[index]}`);
+      else console.log(`PASS: ${stamp}`);
     }
   }
 
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
-  return failures;
+  const failed = tasks.filter((_, i) => failures[i]);
+  if (failed.length > 1)
+    console.error(`Failed checks: ${failed.map((task) => task.label).join(", ")}`);
+  return failures.filter(Boolean);
 }
 
 export async function runTests(repoRoot: string): Promise<void> {
   const tasks = discoverTestTasks(repoRoot);
   const failures = await runTasksConcurrently(tasks);
   if (failures.length > 0) {
-    throw new RepoError(failures.join("\n\n"));
+    throw new RepoError(failures.join("\n\n"), 1, true);
   }
 }
 
 export type Baseline = "all" | "local" | "structural" | { readonly mergeBase: string } | string[];
 
 interface ImpactScope {
-  readonly projects: ReadonlySet<string>;
+  readonly projects: ReadonlyMap<string, readonly string[]>;
   readonly includeTools: boolean;
   readonly docsOnly: boolean;
 }
@@ -239,18 +264,24 @@ function impacted(root: string, baseline: Baseline): ImpactScope | undefined {
   const files = listChangedFiles(root, baseline);
   if (!files || files.length === 0 || hasWorkspaceDependency(root)) return;
   const knownProjects = new Set(discoverProjectDirs(root));
-  const projects = new Set<string>();
+  const projects = new Map<string, string[]>();
   let includeTools = false;
   for (const file of files) {
     if (file.startsWith(".github/")) return;
-    if (/\.md$/i.test(file)) continue;
+    if (
+      MARKDOWN_EXT_RE.test(file) &&
+      /^(?:[^/]+$|docs\/|projects\/[^/]+\/(?:docs\/|(?:README|GLOSSARY|AGENTS)\.))/i.test(file)
+    )
+      continue;
     if (file.startsWith("tools/")) {
       includeTools = true;
       continue;
     }
     const parts = file.split("/");
     if (parts[0] !== "projects" || parts.length < 3 || !knownProjects.has(parts[1] ?? "")) return;
-    projects.add(parts[1]);
+    const paths = projects.get(parts[1]) ?? [];
+    paths.push(parts.slice(2).join("/"));
+    projects.set(parts[1], paths);
   }
   if (includeTools && projects.size > 0) return;
   return { projects, includeTools, docsOnly: !includeTools && projects.size === 0 };
@@ -262,6 +293,8 @@ export async function runVerify(repoRoot: string, baseline: Baseline = "local"):
   checkTextBudgets(repoRoot, entries);
   checkBoundaries(repoRoot, entries);
   checkDocs(repoRoot, entries);
+  const tasks = discoverTestTasks(repoRoot, scope?.projects);
+  if (scope?.docsOnly) return;
 
   const biomeBin = join(repoRoot, "node_modules", "@biomejs", "biome", "bin", "biome");
   const tscBin = join(repoRoot, "node_modules", "typescript", "bin", "tsc");
@@ -276,7 +309,7 @@ export async function runVerify(repoRoot: string, baseline: Baseline = "local"):
     },
     ...discoverTsConfigs(repoRoot)
       .filter((configPath) => {
-        if (!scope || scope.docsOnly) return true;
+        if (!scope) return true;
         if (configPath === "tsconfig.json") return scope.includeTools;
         return scope.projects.has(configPath.split("/")[1] ?? "");
       })
@@ -291,15 +324,15 @@ export async function runVerify(repoRoot: string, baseline: Baseline = "local"):
   ];
 
   const behavioralTasks =
-    baseline === "structural" || scope?.docsOnly
+    baseline === "structural"
       ? []
-      : discoverTestTasks(repoRoot).filter((task) => {
+      : tasks.filter((task) => {
           if (!scope) return true;
           return task.project ? scope.projects.has(task.project) : scope.includeTools;
         });
 
   const allFailures = await runTasksConcurrently([...staticTasks, ...behavioralTasks]);
   if (allFailures.length > 0) {
-    throw new RepoError(allFailures.join("\n\n"));
+    throw new RepoError(allFailures.join("\n\n"), 1, true);
   }
 }
