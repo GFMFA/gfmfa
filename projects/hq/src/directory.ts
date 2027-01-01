@@ -11,6 +11,20 @@ import {
 import { matches } from "./recognition.ts";
 import type { Member } from "./records.ts";
 import { memberTx } from "./scope.ts";
+import { digest } from "./secrets.ts";
+import { attribution } from "./view-index.ts";
+
+const maxProfileEdits = 100;
+
+export const PROFILE_EDITS_SQL = `SELECT m.id, m.updated_at, ${attribution}
+  FROM members m WHERE m.updated_at > ? ORDER BY m.updated_at LIMIT ${maxProfileEdits + 1}`;
+
+// Profile edits do not advance reading progress. A timestamp alone can miss
+// another Member's edit committed in the same tick or out of order.
+export function profileDigest(env: Env, post: string, scope: string, edits: D1Result) {
+  if (!edits.results.length || edits.results.length > maxProfileEdits) return undefined;
+  return digest(env.KEY, "post-profiles", post, scope, JSON.stringify(edits.results));
+}
 
 export async function people(members: Member[]) {
   const needsPinyin = members.some((m) => !m.keys?.length);

@@ -11,6 +11,7 @@ import {
   toDriveItem,
   toMember,
 } from "./database.ts";
+import { PROFILE_EDITS_SQL, profileDigest } from "./directory.ts";
 import { type Asset, HANDLE_COLS, type HandleRow, toHandle } from "./handles.ts";
 import {
   ENTRY_COLS,
@@ -24,7 +25,6 @@ import {
 import { attachment as isAttachment, reference as isReference } from "./projections.ts";
 import type { DriveItem, Entry, Handle, Post } from "./records.ts";
 import { readAccess, spaceListStmts } from "./scope.ts";
-import { digest } from "./secrets.ts";
 import {
   attribution,
   bylinesOf,
@@ -332,8 +332,6 @@ export async function history(env: Env, token: string, { id }: { id: string }) {
   });
 }
 
-const maxProfileEdits = 100;
-
 export async function changes(
   env: Env,
   token: string,
@@ -367,12 +365,7 @@ export async function changes(
         through,
         after,
       ),
-      r.sql(
-        `SELECT m.id, m.updated_at, ${attribution}
-         FROM members m WHERE m.updated_at > ? ORDER BY m.updated_at LIMIT ?`,
-        through,
-        maxProfileEdits + 1,
-      ),
+      r.sql(PROFILE_EDITS_SQL, through),
     ];
     if (versionIds.length) {
       stmts.push(
@@ -403,19 +396,13 @@ export async function changes(
     const stale = versionIds.some(
       (key) => query.versions[key] !== (linkMap.get(key)?.version ?? 0),
     );
-    // Profile edits do not advance the reader's progress. A timestamp alone can
-    // miss a second Member's edit committed in the same tick or out of order.
-    const edits = wave1[8].results;
     // Only reuse complete results against the same access, content and Drive versions.
-    const profiles =
-      edits.length && edits.length <= maxProfileEdits
-        ? await digest(env.KEY, "post-profiles", id, r.token, JSON.stringify(edits))
-        : undefined;
+    const profiles = await profileDigest(env, id, r.token, wave1[8]);
     const reading =
       wave1[7].results.length > 0 ||
       stale ||
       (post.reactionsThrough ?? 0) > through ||
-      (edits.length > 0 && (!profiles || profiles !== query.profiles))
+      (wave1[8].results.length > 0 && (!profiles || profiles !== query.profiles))
         ? await readPage(
             r,
             me,

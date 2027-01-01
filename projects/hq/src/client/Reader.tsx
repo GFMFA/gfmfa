@@ -103,16 +103,6 @@ function usePostPath(scope: string) {
   return { path, go, search };
 }
 
-async function pollChanges(query: Calls["changes"]["input"], profiles?: string) {
-  try {
-    return await call("changes", { ...query, profiles });
-  } catch (error) {
-    // An older Worker after rollback rejects the extra field on its strict input.
-    if (!profiles || !(error instanceof HttpError) || error.status !== 400) throw error;
-    return call("changes", query);
-  }
-}
-
 function useReading(id: string, path: PostPath) {
   const { view, target, cursor, filter } = path;
   const order = view === "discussion" ? path.order : path[view];
@@ -200,6 +190,16 @@ function useReading(id: string, path: PostPath) {
     error: page.error,
     reload: page.reload,
   };
+}
+
+async function pollChanges(query: Calls["changes"]["input"], profiles?: string) {
+  try {
+    return await call("changes", { ...query, profiles });
+  } catch (error) {
+    // An older Worker after rollback rejects the extra field on its strict input.
+    if (!profiles || !(error instanceof HttpError) || error.status !== 400) throw error;
+    return call("changes", query);
+  }
 }
 
 function Contribution({
