@@ -7,7 +7,7 @@ import { publish } from "../../src/posts.ts";
 import { createSpace, follow } from "../../src/spaces.ts";
 import { opening } from "../post-data.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { capture, session, visit } from "./browser.ts";
+import { capture, localReply, session, visit } from "./browser.ts";
 
 // #107 story 57 and ADR 0019. Interrupt only the read after saving.
 // https://playwright.dev/docs/api/class-route#route-abort
@@ -170,10 +170,10 @@ test("a late conversion review cannot bring back an inactive Member", async (t) 
   await page.route(
     "**/api/directory",
     async (route) => {
-      const response = await route.fetch();
+      const response = await localReply(env, route.request());
       held.resolve();
       await release.promise;
-      await route.fulfill({ response });
+      await route.fulfill(response);
     },
     { times: 1 },
   );

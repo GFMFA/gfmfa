@@ -58,6 +58,7 @@ export function google(
   t: TestContext,
   options: {
     interrupt?: number;
+    beforeInterrupt?: () => Promise<void>;
     lost?: boolean;
     proof?: string;
     full?: boolean;
@@ -122,6 +123,7 @@ export function google(
     if (!interrupted && options.interrupt !== undefined) {
       interrupted = true;
       session.data = body.slice(0, options.interrupt);
+      await options.beforeInterrupt?.();
       return new Response(null, { status: 503 });
     }
     const accepted = new Uint8Array(body.length + session.data.length);

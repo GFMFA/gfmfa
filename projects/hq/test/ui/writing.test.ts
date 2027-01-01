@@ -5,7 +5,7 @@ import { publish } from "../../src/posts.ts";
 import { opening } from "../post-data.ts";
 import { google, png } from "../provider.ts";
 import { bootstrap } from "../site.ts";
-import { capture, session, visit } from "./browser.ts";
+import { capture, localReply, session, visit } from "./browser.ts";
 
 async function weightOf(target: Locator, phrase: string) {
   return target.evaluate((container, text) => {
@@ -393,16 +393,16 @@ test("mentions and citations moved intact to the other side of an inserted image
 });
 
 test("a reply awaiting confirmation cannot accept edits that would disappear on success", async (t) => {
-  const { page, body, button } = await writing(t);
+  const { page, env, body, button } = await writing(t);
   const pending = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   await page.route(
     "**/api/publish",
     async (route) => {
-      const response = await route.fetch();
+      const response = await localReply(env, route.request());
       pending.resolve();
       await release.promise;
-      await route.fulfill({ response });
+      await route.fulfill(response);
     },
     { times: 1 },
   );
