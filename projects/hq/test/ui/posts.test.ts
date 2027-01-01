@@ -331,16 +331,21 @@ test("Post tools keep pinning available during a lock and after retraction", asy
 });
 
 test("an open Post list follows the local day and the author's current name", async (t) => {
-  const now = new Date(2026, 11, 31, 12).getTime();
+  const { env, page, messages } = await visit(t);
+  const now = await page.evaluate(() => new Date(2026, 11, 31, 23, 59, 45).getTime());
+  // Playwright records the host time at installation to replay the clock on navigation.
+  await page.clock.install({ time: now - 60_000 });
+  await page.clock.pauseAt(now);
   t.mock.timers.enable({ apis: ["Date"], now });
-  const { env, page, me } = await open(t);
+  const me = await bootstrap(env, messages);
+  await session(page, env.ORIGIN, me);
   await publish(env, me, opening("集合地点"));
-  await page.clock.install({ time: now });
   await page.goto(env.ORIGIN);
   const row = page.getByRole("link", { name: /集合地点/ });
-  await row.getByText(/今天/).waitFor();
-  await page.clock.fastForward(86400000);
-  await row.getByText(/昨天/).waitFor();
+  await row.getByText("今天 23:59").waitFor();
+  await page.clock.fastForward(30000);
+  await row.getByText("昨天 23:59").waitFor();
+  assert.match(await row.innerText(), /李文/);
   await editProfile(env, me, { profileVersion: 1, displayName: "青禾", bio: "", contacts: "" });
   await page.clock.fastForward(30000);
   await row.getByText("青禾", { exact: true }).waitFor();
