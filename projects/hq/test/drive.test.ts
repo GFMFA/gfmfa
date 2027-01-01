@@ -98,6 +98,30 @@ test("recursive Folder Trash checks every creator and preserves earlier removals
   );
 });
 
+test("releasing a handle clears its File reference without scanning unrelated Drive items", async (t) => {
+  const { env, admin } = await org();
+  google(t);
+  const file = await stored(env, admin, "草图.png", png);
+  const kept = await stored(env, admin, "成品.png", png);
+  await env.DB.prepare(
+    `WITH RECURSIVE siblings(i) AS (
+       SELECT 1 UNION ALL SELECT i + 1 FROM siblings WHERE i < 256
+     )
+     INSERT INTO drive_items(id, space_id, kind, name, creator_id, created_at)
+     SELECT 'folder-' || i, space_id, 'folder', '资料-' || i, creator_id, created_at
+     FROM siblings CROSS JOIN drive_items WHERE drive_items.id = ?`,
+  )
+    .bind(file.file)
+    .run();
+
+  const { meta } = await env.DB.prepare("DELETE FROM handles WHERE id = ?").bind(file.handle).run();
+  const handle = (id: string) =>
+    env.DB.prepare("SELECT handle_id FROM drive_items WHERE id = ?").bind(id).first();
+  assert.deepEqual(await handle(file.file), { handle_id: null });
+  assert.deepEqual(await handle(kept.file), { handle_id: kept.handle });
+  assert.ok(meta.rows_read < 256, `Handle release read ${meta.rows_read} rows`);
+});
+
 // ADR 0018. A parent's creator cannot undermine steward priority over a child.
 test("permanent Folder removal respects steward priority and scrubs the complete subtree", async () => {
   const { env, admin: lead, member: writer } = await pair();
