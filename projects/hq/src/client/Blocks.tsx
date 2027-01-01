@@ -1,4 +1,4 @@
-import { createContext, createElement, type ReactNode, useContext, useState } from "react";
+import { createContext, createElement, type ReactNode, useContext, useRef } from "react";
 import type { Block, Inline, Prose, ProseLine } from "../content.ts";
 import type { Asset } from "../handles.ts";
 import type { Calls } from "../http.ts";
@@ -7,10 +7,9 @@ import type { DriveItem, Entry } from "../records.ts";
 import { hidePopover, Popover } from "./Controls.tsx";
 import { Copy } from "./Copy.tsx";
 import { Glyph } from "./media.tsx";
-import { Viewer } from "./Page.tsx";
 import { historicalName } from "./Profiles.tsx";
 import { fileSize, type Summary } from "./ui.tsx";
-import { Chip, Frame, Host } from "./Visuals.tsx";
+import { Chip, Frame, Host, PostViewer } from "./Visuals.tsx";
 
 export const DraftLabels = createContext<Map<string, string> | null>(null);
 
@@ -189,13 +188,13 @@ type Props = {
 
 export function Blocks({ blocks, space, assets, links, render, entry, draftPicture }: Props) {
   const reading = useContext(ReadContext);
-  const [selected, open] = useState("");
+  const open = useRef<(id: string) => void>(null);
   const files = pictures(blocks, assets, {}).map((file) => ({
     ...file,
+    key: file.id,
     seq: entry?.seq,
     jump: entry && reading ? () => reading.jump(entry.id) : undefined,
   }));
-  const current = assets[selected];
   const labels = sourceParagraphs(blocks, assets);
   function renderBlock(block: Block) {
     if (prose(block)) return render ? render(block) : <Text key={block.id} prose={block} />;
@@ -203,14 +202,14 @@ export function Blocks({ blocks, space, assets, links, render, entry, draftPictu
     if (!attachment(block)) return <p key={block.id}>此内容暂不支持</p>;
     const asset = assets[block.data.handle];
     if (!asset) return <p key={block.id}>此内容不可用</p>;
-    const photo = files.find((photo) => photo.key === block.id);
+    const photo = files.find((photo) => photo.id === asset.id);
     if (photo)
       return (
         <figure key={block.id} className="object-card photo-card">
           {draftPicture ? (
             <div className="picture">{draftPicture(block.id)}</div>
           ) : (
-            <Frame asset={photo} open={() => open(asset.id)} />
+            <Frame asset={photo} open={() => open.current?.(asset.id)} />
           )}
           <figcaption className="object-footer photo-note">
             {photo.caption ? (
@@ -234,7 +233,11 @@ export function Blocks({ blocks, space, assets, links, render, entry, draftPictu
             <span>{asset.name}</span>
           </span>
         ) : (
-          <button type="button" className="object-trigger row" onClick={() => open(asset.id)}>
+          <button
+            type="button"
+            className="object-trigger row"
+            onClick={() => open.current?.(asset.id)}
+          >
             <Glyph folder={false} />
             <span>{asset.name}</span>
           </button>
@@ -259,14 +262,7 @@ export function Blocks({ blocks, space, assets, links, render, entry, draftPictu
           </div>
         ),
       )}
-      {current && (
-        <Viewer
-          files={current.mime.startsWith("image/") ? files : [current]}
-          selected={files.find((file) => file.id === selected)?.key ?? selected}
-          move={(file) => open(file.id)}
-          close={() => open("")}
-        />
-      )}
+      {!draftPicture && <PostViewer ref={open} photos={files} assets={assets} />}
     </>
   );
 }
