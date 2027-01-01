@@ -300,11 +300,17 @@ test("closing one upload batch names its files and leaves the next batch intact"
 });
 
 // #107. Closing a tab can release a Playwright route, so interrupt at Drive before it accepts bytes.
-test("leaving during the first transfer retains the whole waiting batch", async (t) => {
+for (let i = 0; i < 14; i++) test(`drive probe ${i}`, async (t) => {
   const { page, env } = await open(t);
   google(t, { interrupt: 0, beforeInterrupt: () => page.close() });
   const drive = `${env.ORIGIN}/?tab=drive`;
   await page.goto(drive);
+  page.on("response", (r) => {
+    if (r.url().endsWith("/api/begin")) console.log("begin probe", i, r.status());
+  });
+  page.on("request", (r) => {
+    if (r.url().includes("/upload/")) console.log("upload probe", i, r.url());
+  });
   const closed = page.waitForEvent("close");
   const file = { name: "先发.txt", mimeType: "text/plain", buffer: Buffer.from("first") };
   const other = { ...file, name: "排队.txt", buffer: Buffer.from("second") };
@@ -312,9 +318,17 @@ test("leaving during the first transfer retains the whole waiting batch", async 
   await closed;
   const resumed = await page.context().newPage();
   resumed.setDefaultTimeout(7000);
+  resumed.on("response", async (r) => {
+    if (r.url().endsWith("/api/pending")) console.log("pending probe", i, await r.text());
+  });
   await resumed.goto(drive);
   await resumed.getByLabel("重新选择先发.txt").waitFor();
-  await resumed.getByLabel("重新选择排队.txt").setInputFiles(other);
+  try {
+    await resumed.getByLabel("重新选择排队.txt").setInputFiles(other);
+  } catch (err) {
+    console.log("failed probe", i, await resumed.locator("body").innerText());
+    throw err;
+  }
   await resumed.getByRole("button", { name: "继续上传" }).click();
   await resumed.getByRole("button", { name: "预览排队.txt" }).waitFor();
   await resumed.getByLabel("重新选择先发.txt").waitFor();
