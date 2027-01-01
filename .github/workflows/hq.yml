@@ -31,11 +31,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
-          cache: "pnpm"
+      - run: corepack enable pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --dir projects/hq run typecheck
       - run: pnpm --dir projects/hq run build
@@ -51,11 +50,10 @@ jobs:
         shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v6
-      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
-          cache: "pnpm"
+      - run: corepack enable pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --dir projects/hq exec playwright install --with-deps chromium --only-shell
       - run: pnpm --dir projects/hq run build
