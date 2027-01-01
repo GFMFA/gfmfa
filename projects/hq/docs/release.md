@@ -1,6 +1,6 @@
 # Release HQ
 
-Merges to `main` matching the push paths in [the HQ workflow](../../../.github/workflows/hq.yml) run typecheck, build, unit tests, Chromium browser tests, D1 migrations, and a Worker deploy that keeps existing Cloudflare Worker secrets intact. First-time provisioning, database cutover, and secret rotation run locally from `projects/hq`.
+Use [continuous deployment](#continuous-deployment) for routine releases, including new D1 indexes. Follow the [D1 cutover procedure](#replace-an-incompatible-d1-schema) before merging a breaking schema change. Run local commands in `projects/hq`.
 
 Keep a private inventory of the Cloudflare account, resource identifiers, domains, sender, Google OAuth grant, and operator custody outside this repository. Keep all credentials out of Git, build logs, and public issues.
 
@@ -47,24 +47,23 @@ Run these commands from `projects/hq` after verifying the target account and bin
 4. Verify a neutral invitation page on `/join/<uuid>`, `401` with `private, no-store` on unauthenticated media requests, and one scheduled Cron result after propagation.
 5. Have the configured `OWNER` complete first sign-in to establish the sole initial Org Admin and Commons. A sealed installation stays sealed even if `OWNER` changes.
 
-## Clean-sheet D1 cutover gate
-
-The Worker fails closed with HTTP `503` whenever the `installation` metadata table is missing or holds an incompatible `schema_version`. Before merging any breaking schema rewrite into `main`:
-
-1. Set the `hq` GitHub Environment variable `HQ_MAINTENANCE` to `closed` and dispatch [the HQ workflow](../../../.github/workflows/hq.yml) so both origins stop serving traffic before the cutover begins.
-2. Provision a fresh empty D1 database or reset an unbootstrapped D1 database, update `HQ_D1_ID` in the `hq` Environment when switching databases, and confirm the R2 bucket's 90-day lifecycle expiration rule covers `backups/`.
-3. Merge the schema change to `main` so [the HQ workflow](../../../.github/workflows/hq.yml) applies [migrations](../migrations/) and deploys the closed Worker against the new schema.
-4. Confirm `status` via [the operator guide](operations.md) reports the expected `schemaVersion`, set `HQ_MAINTENANCE` back to `open`, dispatch [the HQ workflow](../../../.github/workflows/hq.yml), and have `OWNER` complete verified-email bootstrap if starting from an empty database.
-
 ## Continuous deployment
 
-Only changes to HQ runtime, build or migration inputs trigger automatic deployment. Browser checks also run on ready pull requests that change their fixtures, shared dependency files or the workflow. Test-only and workflow-only merges do not deploy. When a root dependency or lockfile change alters the HQ build without touching an HQ push path, dispatch the HQ workflow on `main` after review. Update the push paths when adding a new build input.
+The [HQ workflow](../../../.github/workflows/hq.yml) deploys pushes to `main` that change HQ source, assets, migrations or build configuration. Add new build inputs to its push paths. Test or workflow edits alone do not deploy. If a change to shared dependencies or the root lockfile affects the HQ build without matching a push path, review the change and dispatch the workflow on `main`.
 
-[The HQ workflow](../../../.github/workflows/hq.yml) gates every `main` deploy on HQ typecheck, build, unit tests, Chromium browser tests, and a built-binding check. It deploys using the `hq` GitHub Environment, restricted to `main`, and runs `cf deploy --prebuilt --no-provision --force` without `--secrets-file` so Cloudflare preserves all Worker secrets.
+The workflow runs typechecks, a build, unit tests and Chromium tests. Once they pass, it builds with production settings and verifies the D1 and R2 bindings, maintenance mode and upload limit. It applies pending D1 migrations before running `cf deploy --prebuilt --no-provision --force`. Cloudflare preserves existing Worker secrets because the workflow omits `--secrets-file`.
 
-Store non-public deployment handles in the `hq` GitHub Environment as secrets so public repository logs never expose them: `CLOUDFLARE_API_TOKEN` (scoped to HQ Workers, D1, R2 read, Email Sending read, and the target zone's routes and DNS), `HQ_D1_ID`, `HQ_R2_BUCKET`, `ORIGIN`, `MEDIA_ORIGIN`, `MAX_BYTES`, and `ORG_SHORT_NAME`. Keep `CLOUDFLARE_ACCOUNT_ID` at the repository level for shared Cloudflare projects. Never store `KEY`, `OWNER`, `FROM`, `DRIVE_ROOT`, or Google OAuth secrets in GitHub.
+Restrict the `hq` GitHub Environment to `main`. Store `CLOUDFLARE_API_TOKEN`, `HQ_D1_ID`, `HQ_R2_BUCKET`, `ORIGIN`, `MEDIA_ORIGIN`, `MAX_BYTES` and `ORG_SHORT_NAME` as environment secrets. Scope the token to HQ Workers, D1, R2 read, Email Sending read and the target zone's routes and DNS. Share `CLOUDFLARE_ACCOUNT_ID` at the repository level. Keep [Worker secrets](#worker-secrets) out of GitHub.
 
-During an incident or storage replacement, set the `hq` Environment variable `HQ_MAINTENANCE` to `closed` and dispatch [the HQ workflow](../../../.github/workflows/hq.yml). Keeping `HQ_MAINTENANCE=closed` in the Environment ensures subsequent merges to `main` stay closed until you complete [the operator guide](operations.md) and return the variable to `open`.
+For an incident or storage replacement, set the `hq` environment variable `HQ_MAINTENANCE` to `closed` and dispatch the workflow on `main`. Verify that both origins refuse traffic. Subsequent deployments stay closed until you set the variable to `open` and dispatch the workflow again. Follow the [operator guide](operations.md) before reopening.
+
+## Replace an incompatible D1 schema
+
+The Worker returns HTTP `503` if the `installation` table is missing or its `schema_version` is incompatible. Before merging a breaking schema change, close both origins as described above.
+
+1. Provision a fresh D1 database or reset one that has never completed bootstrap. If you switch databases, update `HQ_D1_ID` in the `hq` environment. Confirm the R2 lifecycle rule expires `backups/` objects after 90 days.
+2. Merge the schema change to `main`. Wait for the workflow to apply [migrations](../migrations/) and deploy the closed Worker.
+3. Use the [operator guide](operations.md) to check that `status` reports the expected `schemaVersion`. Reopen both origins. For an empty database, have `OWNER` complete verified-email bootstrap.
 
 ## Secret rotation and manual deploy
 

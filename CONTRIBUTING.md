@@ -1,12 +1,14 @@
 # Contributing
 
-## Repository layout
+## Add a project
 
-- **Repository tooling**: `tools/` owns repository-wide verification, Git hooks, and GitHub workflow scripts, independent of every project under `projects/`.
-- **Projects**: each project lives self-contained under `projects/<name>/`.
-  - **TypeScript and JavaScript projects**: add `package.json` declaring every direct dependency explicitly, use `workspace:*` for sibling packages, add `tsconfig.json` for typecheck coverage and `scripts.test` or `verify.json` for tests, run `pnpm install` to update `pnpm-lock.yaml`, and verify with `pnpm run verify`.
-  - **Non-Node projects**: omit `package.json` and manage tooling inside the project. Define a `command` argument array in `verify.json` that runs from `projects/<name>/` on the standard CI runner. Put checks that need extra setup in the project workflow.
-  - **Project test selection**: A project can declare a full `command` in `verify.json` and an optional `whenOnly` with project-relative `paths` globs and its own `command`. The smaller command runs only when every changed project input matches. Keep the paths narrow and update them when dependencies change. Full verification and `pnpm test` always use the full command.
+Keep each project in `projects/<name>/`. Reserve `tools/` for repository checks, Git hooks and GitHub workflow scripts.
+
+For JavaScript or TypeScript, declare direct dependencies in `package.json`. Use `workspace:*` for sibling packages. Add a `tsconfig.json` and a `test` script, then run `pnpm install` at the root to update the lockfile.
+
+Any project can supply `verify.json` instead of a `test` script. For projects that do not use Node.js, omit `package.json`. Set `command` to an array of arguments that runs in the project directory on the standard CI runner. Put checks that need extra setup in the project's workflow.
+
+Use `whenOnly.command` for a smaller check when every changed project input matches `whenOnly.paths`. Write these globs relative to the project directory. Review them when imports change so changes to shared code run the full command. The root commands `pnpm test` and `pnpm run verify:all` always use the full project command.
 
 ## Issues
 
@@ -25,11 +27,21 @@
 
 ## Verification
 
-- **Commit**: the [pre-commit check](tools/pre-commit.sh) runs the installed Biome on staged files without rewriting them. Markdown-only commits skip Biome. When tracked edits remain unstaged or dependencies are missing, the check defers to normal verification.
-- **Local edits**: run `pnpm run verify` for structural checks plus fail-closed impacted typechecks and tests defined in [tools/lib/verify.ts](tools/lib/verify.ts). Run `pnpm run verify:all` for every suite, `node tools/repo.ts verify --structural` for structural checks alone, or `node tools/repo.ts verify --base <ref>` to scope against a commit or branch.
-- **Push**: the [pre-push hook](tools/lib/pre-push.ts) requires a clean working tree matching `HEAD`, skips delete-only pushes and checks the union of changes from previous remote tips. The hook chooses the baseline for new branches and runs all checks when it cannot establish a safe range.
-- **Continuous integration**: [`pull-request`](.github/workflows/pull-request.yml) validates pull request metadata and closing-issue acceptance items. [`verify`](.github/workflows/verify.yml) chooses the comparison range for pull requests and pushes to `main`. An unknown scope runs the full suite.
-- **Project workflows**: scope project checks and deployments to their runtime and test inputs, hold heavy browser suites until a pull request leaves draft, and gate deployment on checks in the same workflow. Document project checks and release procedures inside `projects/<name>/`.
+Run `pnpm run verify` at the root for staged, unstaged and untracked changes. [The verifier](tools/lib/verify.ts) checks file sizes, project boundaries and documentation. Edits confined to recognized documentation paths stop there. Code changes also run Biome and the affected typechecks and tests. A clean tree, an unknown scope or a workspace dependency triggers the full suite.
+
+| To check | Run |
+| --- | --- |
+| Committed changes since the common ancestor with a branch or commit | `node tools/repo.ts verify --base <ref>` |
+| Repository rules, Biome and types without tests | `node tools/repo.ts verify --structural` |
+| All projects and repository tools | `pnpm run verify:all` |
+
+[Pre-commit](tools/pre-commit.sh) runs Biome on staged files without rewriting them. It skips Markdown-only commits and defers to pre-push if Biome is missing or tracked files have unstaged edits.
+
+[Pre-push](tools/lib/pre-push.ts) requires a clean working tree and checks that each pushed commit matches `HEAD`. It compares against the previous remote tips. For a single new feature branch on `origin`, it uses the common ancestor with `origin/main`. It runs all checks if it cannot determine the range and skips pushes that only delete refs.
+
+[Verify](.github/workflows/verify.yml) compares pull requests with their base and pushes to `main` with the previous tip. [Pull request](.github/workflows/pull-request.yml) checks the title, body and acceptance items in linked closing issues.
+
+Use separate path filters for project tests and deployments. Run browser suites when a pull request leaves draft and require them to pass before deployment in the same workflow. Document the checks and release procedure in the project directory.
 
 ## Documentation and decisions
 
