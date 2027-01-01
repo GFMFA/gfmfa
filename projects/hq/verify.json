@@ -1,0 +1,13 @@
+{
+  "command": ["pnpm", "test"],
+  "whenOnly": {
+    "paths": ["src/client/*.ts", "src/client/*.tsx", "src/client/*.css", "test/ui/*.test.ts"],
+    "command": [
+      "node",
+      "--test",
+      "--test-timeout=60000",
+      "test/budget.test.ts",
+      "test/shard.test.ts"
+    ]
+  }
+}

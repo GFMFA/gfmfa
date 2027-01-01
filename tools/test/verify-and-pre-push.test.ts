@@ -226,6 +226,41 @@ describe("fail-closed impacted verification tiers and --base", () => {
     });
   }
 
+  it("uses a smaller check declared by the project only when every changed input matches", (t) => {
+    const dir = setupTierRepo();
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const project = join(dir, "projects", "alpha");
+    const manifest = join(project, "verify.json");
+    writeFileSync(
+      manifest,
+      `{
+  "command": ["node", "-e", "throw Error('full check')"],
+  "whenOnly": {
+    "paths": ["client/*.ts", "views/*.css"],
+    "command": ["node", "-e", "throw Error('client check')"]
+  }
+}
+`,
+    );
+    assert.equal(gitText(["add", "."], { cwd: dir }).returncode, 0);
+    assert.equal(gitText(["commit", "-m", "test: client contract"], { cwd: dir }).returncode, 0);
+    mkdirSync(join(project, "client"));
+    mkdirSync(join(project, "views"));
+    writeFileSync(join(project, "client", "page.ts"), "export {};\n");
+    writeFileSync(join(project, "views", "layout.css"), "body {\n  color: red;\n}\n");
+
+    const client = runCli(dir);
+    assert.equal(client.status, 1);
+    assert.match(client.stderr, /client check/);
+    assert.doesNotMatch(client.stderr, /full check|biome check|projects\/beta failed/);
+
+    writeFileSync(join(project, "worker.ts"), "export {};\n");
+    const mixed = runCli(dir);
+    assert.equal(mixed.status, 1);
+    assert.match(mixed.stderr, /full check/);
+    assert.doesNotMatch(mixed.stderr, /client check|biome check|projects\/beta failed/);
+  });
+
   it("skips behavioral suites on docs-only changes while still enforcing structural checks", () => {
     const dir = setupTierRepo();
     try {
