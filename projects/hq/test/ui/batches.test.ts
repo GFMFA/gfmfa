@@ -155,3 +155,37 @@ test("a completed rename returns keyboard focus to the upload control", async (t
   const upload = page.getByRole("button", { name: "上传文件", exact: true });
   assert.ok(await upload.evaluate((control) => document.activeElement === control));
 });
+
+// A replayed registration can already have bytes while the batch still waits to send.
+test("the Drive shows a registered offset while the next File waits", async (t) => {
+  const { env, page } = await open(t);
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  const hold = Promise.withResolvers<void>();
+  const first = { name: "片头.txt", mimeType: "text/plain", buffer: Buffer.from("12345") };
+  await page.route("**/api/begin", async (route) => {
+    const input = route.request().postDataJSON();
+    if (input.name === first.name)
+      return route.fulfill({ json: { ...input, offset: 2, complete: false } });
+    await hold.promise;
+    await route.abort("connectionreset");
+  });
+  let range: string | undefined;
+  await page.route("**/upload/*", (route) => {
+    range = route.request().headers()["content-range"];
+    return route.abort("connectionreset");
+  });
+  try {
+    await page
+      .getByLabel("上传文件", { exact: true })
+      .setInputFiles([first, { ...first, name: "片尾.txt" }]);
+    await page
+      .getByRole("progressbar", { name: first.name })
+      .and(page.locator('[value="2"]'))
+      .waitFor();
+    assert.equal(await page.getByText("等待上传", { exact: true }).count(), 2);
+  } finally {
+    hold.resolve();
+  }
+  await page.getByRole("button", { name: "重试上传" }).nth(1).waitFor();
+  assert.equal(range, "bytes 2-4/5");
+});

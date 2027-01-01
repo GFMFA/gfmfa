@@ -99,7 +99,11 @@ export function DriveUploads({ space, parent, reload }: Props) {
     mode: "begin" | "prepare" | "continue" | "register",
   ) {
     let current: Step = { ...step, error: "", suggestion: undefined, waiting: mode === "register" };
-    update(current);
+    function showProgress() {
+      // The whole batch is already visible as waiting before registration starts.
+      if (mode !== "register" || current.offset !== step.offset) update(current);
+    }
+    showProgress();
     if (mode === "prepare" && file.name.trim() !== step.name) {
       update({
         ...current,
@@ -123,7 +127,7 @@ export function DriveUploads({ space, parent, reload }: Props) {
           ? step.progress
           : await call(mode === "begin" || mode === "register" ? "begin" : "resume", request);
       current = { ...current, file, request, offset: progress.offset, progress };
-      update(current);
+      showProgress();
       if (mode === "register" && !progress.complete) return current;
       if (mode === "prepare" && !progress.complete) return;
       await relay(file, progress, (offset) => update({ ...current, offset }));
