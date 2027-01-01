@@ -300,14 +300,13 @@ test("closing one upload batch names its files and leaves the next batch intact"
 });
 
 // #107. Closing a tab can release a Playwright route, so interrupt at Drive before it accepts bytes.
-for (let i = 0; i < 14; i++) test(`drive probe ${i}`, async (t) => {
+for (let i = 0; i < 25; i++) test(`drive probe ${i}`, async (t) => {
   const { page, env } = await open(t);
   async function observe(where: string) {
     const rows = await env.DB.prepare("SELECT id, name, handle_id FROM upload_transfers").all();
     console.log(where, i, JSON.stringify(rows.results));
   }
   google(t, { interrupt: 0, beforeInterrupt: async () => {
-    await observe("at-interrupt");
     await page.close();
   } });
   const drive = `${env.ORIGIN}/?tab=drive`;
