@@ -23,6 +23,7 @@ concurrency:
 
 jobs:
   hq-verify:
+    name: Release checks
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
@@ -37,6 +38,7 @@ jobs:
       - run: pnpm --dir projects/hq test
 
   browser:
+    name: Chromium (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -56,6 +58,7 @@ jobs:
         run: node test/ui/shard.ts ${{ matrix.shard }} ${{ strategy.job-total }}
 
   deploy:
+    name: Deploy to production
     if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [hq-verify, browser]
     environment: hq

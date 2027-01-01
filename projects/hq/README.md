@@ -18,7 +18,7 @@ The browser tests use local HTTPS, synthetic identities and a test inbox. Set `H
 
 Run `pnpm run verify` at the root before delivery. For edits confined to the [listed client files and browser tests](verify.json), it typechecks and builds HQ. Other HQ code changes, including fixtures and migrations, run typechecks and `pnpm test`.
 
-For UI changes, run the affected Chromium cases against the latest build. Reuse the build from `verify` or run `pnpm run build` in `projects/hq`. On ready pull requests, [Verify](../../.github/workflows/verify.yml) selects HQ by changed path and requires all three [Chromium groups](../../.github/workflows/hq.yml) to pass when selected.
+For UI changes, run the affected Chromium cases against the latest build. Reuse the build from `verify` or run `pnpm run build` in `projects/hq`. On ready pull requests, [CI](../../.github/workflows/verify.yml) selects HQ by changed path and requires all three [Chromium groups](../../.github/workflows/hq.yml) to pass when selected.
 
 ## Find the relevant contract
 
