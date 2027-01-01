@@ -1,24 +1,21 @@
 name: Verify
 
 on:
+  workflow_call:
   push:
     branches: [main]
   pull_request:
-    types: [opened, edited, reopened, synchronize]
+    types: [opened, reopened, synchronize, ready_for_review]
 
 concurrency:
-  # A title or description edit must not cancel a running code check.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.action == 'edited' && !github.event.changes.base && github.run_id || github.event.pull_request.number || github.run_id }}
+  group: verify-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  verify:
-    # Skipped metadata jobs must not satisfy the required verify check.
-    name: ${{ github.event.action == 'edited' && !github.event.changes.base && 'metadata-only' || 'verify' }}
-    if: github.event.action != 'edited' || github.event.changes.base.ref.from != null
+  repository:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -39,4 +36,54 @@ jobs:
             node tools/repo.ts verify --base "$BEFORE"
           else
             pnpm run verify:all
+          fi
+
+  scope:
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    runs-on: ubuntu-slim
+    outputs:
+      hq: ${{ steps.scope.outputs.hq }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Compare the actual merge with its base, including both sides of a rename.
+          if git diff --quiet --no-renames "$BASE" HEAD -- \
+            projects/hq ':!projects/hq/docs' ':!projects/hq/README.md' ':!projects/hq/GLOSSARY.md' \
+            ':!projects/hq/tools' ':!projects/hq/verify.json' ':(exclude,glob)projects/hq/test/*.test.ts' \
+            package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json \
+            .github/workflows/hq.yml .github/workflows/verify.yml; then
+            echo "hq=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "hq=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  hq:
+    needs: scope
+    if: needs.scope.outputs.hq == 'true'
+    uses: ./.github/workflows/hq.yml
+
+  verify:
+    if: always()
+    needs: [repository, scope, hq]
+    runs-on: ubuntu-slim
+    steps:
+      - name: Require every selected check
+        env:
+          REPOSITORY: ${{ needs.repository.result }}
+          SCOPE: ${{ needs.scope.result }}
+          HQ: ${{ needs.hq.result }}
+          REQUIRED: ${{ needs.scope.outputs.hq }}
+        run: |
+          test "$REPOSITORY" = success
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "${{ github.event.pull_request.draft }}" != true ]; then
+            test "$SCOPE" = success
+            case "$REQUIRED:$HQ" in
+              true:success|false:skipped) ;;
+              *) echo "::error::HQ browser checks required=$REQUIRED result=$HQ"; exit 1 ;;
+            esac
           fi
