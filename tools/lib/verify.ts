@@ -144,14 +144,14 @@ export function discoverTestTasks(repoRoot: string): VerifyTask[] {
     }
 
     const pkgPath = join(projectDir, "package.json");
-    if (existsSync(pkgPath) && hasPackageTestScript(name, pkgPath)) {
-      tasks.push({
-        project: name,
-        label: `projects/${name}`,
-        run: () =>
-          runPnpmAsync(["--dir", projectDir, "test"], { cwd: repoRoot, env: stripGitEnv() }),
-      });
+    if (!existsSync(pkgPath) || !hasPackageTestScript(name, pkgPath)) {
+      throw new RepoError(`projects/${name} must define scripts.test or verify.json`);
     }
+    tasks.push({
+      project: name,
+      label: `projects/${name}`,
+      run: () => runPnpmAsync(["--dir", projectDir, "test"], { cwd: repoRoot, env: stripGitEnv() }),
+    });
   }
 
   return tasks;
@@ -262,6 +262,7 @@ export async function runVerify(repoRoot: string, baseline: Baseline = "local"):
   checkTextBudgets(repoRoot, entries);
   checkBoundaries(repoRoot, entries);
   checkDocs(repoRoot, entries);
+  const tasks = discoverTestTasks(repoRoot);
   if (scope?.docsOnly) return;
 
   const biomeBin = join(repoRoot, "node_modules", "@biomejs", "biome", "bin", "biome");
@@ -294,7 +295,7 @@ export async function runVerify(repoRoot: string, baseline: Baseline = "local"):
   const behavioralTasks =
     baseline === "structural"
       ? []
-      : discoverTestTasks(repoRoot).filter((task) => {
+      : tasks.filter((task) => {
           if (!scope) return true;
           return task.project ? scope.projects.has(task.project) : scope.includeTools;
         });

@@ -227,6 +227,22 @@ describe("fail-closed impacted verification tiers and --base", () => {
     });
   }
 
+  it("rejects a missing test entry until the project itself is removed", (t) => {
+    const dir = setupTierRepo();
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const project = join(dir, "projects", "alpha");
+    writeFileSync(join(project, "check.py"), "raise SystemExit(1)\n");
+    rmSync(join(project, "verify.json"));
+    const missing = runCli(dir);
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /projects\/alpha must define/);
+    writeFileSync(join(project, "package.json"), "{}\n");
+    assert.match(runCli(dir, "--structural").stderr, /projects\/alpha must define/);
+    rmSync(project, { recursive: true });
+    const removed = runCli(dir, "--structural");
+    assert.equal(removed.status, 0, removed.stderr);
+  });
+
   it("skips behavioral suites on docs-only changes while still enforcing structural checks", () => {
     const dir = setupTierRepo();
     try {
