@@ -302,12 +302,12 @@ test("closing one upload batch names its files and leaves the next batch intact"
 // #107. Closing a tab alone can still let the next upload finish during teardown.
 test("leaving during the first transfer retains the whole waiting batch", async (t) => {
   const { page, env } = await open(t);
-  const context = page.context();
+  let unavailable = true;
   google(t, {
-    interrupt: 0,
-    beforeInterrupt: async () => {
-      await context.setOffline(true);
-      await page.close();
+    rejectChunk: async () => {
+      if (!unavailable) return false;
+      if (!page.isClosed()) await page.close();
+      return true;
     },
   });
   const drive = `${env.ORIGIN}/?tab=drive`;
@@ -317,11 +317,12 @@ test("leaving during the first transfer retains the whole waiting batch", async 
   const other = { ...file, name: "排队.txt", buffer: Buffer.from("second") };
   await page.getByLabel("上传文件", { exact: true }).setInputFiles([file, other]);
   await closed;
-  await context.setOffline(false);
-  const resumed = await context.newPage();
+  const resumed = await page.context().newPage();
   resumed.setDefaultTimeout(7000);
   await resumed.goto(drive);
   await resumed.getByLabel("重新选择先发.txt").waitFor();
+  await resumed.getByLabel("重新选择排队.txt").waitFor();
+  unavailable = false;
   await resumed.getByLabel("重新选择排队.txt").setInputFiles(other);
   await resumed.getByRole("button", { name: "继续上传" }).click();
   await resumed.getByRole("button", { name: "预览排队.txt" }).waitFor();
