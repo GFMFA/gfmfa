@@ -276,7 +276,7 @@ export async function runVerify(repoRoot: string, baseline: Baseline = "local"):
     },
     ...discoverTsConfigs(repoRoot)
       .filter((configPath) => {
-        if (!scope || scope.docsOnly) return true;
+        if (!scope) return true;
         if (configPath === "tsconfig.json") return scope.includeTools;
         return scope.projects.has(configPath.split("/")[1] ?? "");
       })

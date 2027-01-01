@@ -28,5 +28,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - if: github.event_name == 'pull_request'
         run: node tools/repo.ts verify --base "${{ github.event.pull_request.base.sha }}"
-      - if: github.event_name != 'pull_request'
-        run: pnpm run verify:all
+      - if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if git merge-base --is-ancestor "$BEFORE" HEAD; then
+            node tools/repo.ts verify --base "$BEFORE"
+          else
+            pnpm run verify:all
+          fi

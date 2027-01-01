@@ -26,7 +26,7 @@
 
 - **Local edits**: run `pnpm run verify` for structural checks plus fail-closed impacted typechecks and tests defined in [tools/lib/verify.ts](tools/lib/verify.ts). Run `pnpm run verify:all` for every suite, `node tools/repo.ts verify --structural` for structural checks alone, or `node tools/repo.ts verify --base <ref>` to scope against a commit or branch.
 - **Push**: the [pre-push hook](tools/lib/pre-push.ts) requires a clean working tree matching `HEAD` and verifies the union of changes from previous remote tips to `HEAD`, falling back to full verification for new branches and skipping delete-only pushes.
-- **Continuous integration**: [`pull-request`](.github/workflows/pull-request.yml) validates pull request metadata and closing-issue acceptance items. [`verify`](.github/workflows/verify.yml) runs impacted verification on pull requests and `pnpm run verify:all` on pushes to `main`.
+- **Continuous integration**: [`pull-request`](.github/workflows/pull-request.yml) validates pull request metadata and closing-issue acceptance items. [`verify`](.github/workflows/verify.yml) scopes pull requests against their base and fast-forward `main` pushes against their previous tip. Missing or divergent push history runs `pnpm run verify:all`. Ordinary Markdown edits still check repository structure, links and formatting without starting project compilers or tests.
 - **Project workflows**: scope project checks and deployments to their runtime and test inputs, hold heavy browser suites until a pull request leaves draft, and gate deployment on checks in the same workflow. Document project checks and release procedures inside `projects/<name>/`.
 
 ## Documentation and decisions

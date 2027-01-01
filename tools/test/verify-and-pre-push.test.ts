@@ -229,6 +229,16 @@ describe("fail-closed impacted verification tiers and --base", () => {
   it("skips behavioral suites on docs-only changes while still enforcing structural checks", () => {
     const dir = setupTierRepo();
     try {
+      const config = join(dir, "projects", "alpha", "tsconfig.json");
+      writeFileSync(config, '{ "files": ["missing.ts"] }\n');
+      const structural = runCli(dir, "--structural");
+      assert.equal(structural.status, 1);
+      assert.match(structural.stderr, /missing\.ts/);
+      assert.equal(gitText(["add", "."], { cwd: dir }).returncode, 0);
+      assert.equal(
+        gitText(["commit", "-m", "test: unrelated project"], { cwd: dir }).returncode,
+        0,
+      );
       mkdirSync(join(dir, "projects", "alpha", "docs"), { recursive: true });
       writeFileSync(join(dir, "README.md"), "# updated\n", "utf8");
       writeFileSync(join(dir, "projects", "alpha", "docs", "note.md"), "# note\n", "utf8");
