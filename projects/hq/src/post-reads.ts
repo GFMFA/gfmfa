@@ -15,6 +15,7 @@ import { type Asset, HANDLE_COLS, type HandleRow, toHandle } from "./handles.ts"
 import {
   ENTRY_COLS,
   type EntryRow,
+  LIVE_TARGETS_SQL,
   parsePostBase,
   postBaseStmts,
   type Query,
@@ -275,8 +276,7 @@ export async function history(env: Env, token: string, { id }: { id: string }) {
         targets: targetIds.length
           ? r.sql(
               `SELECT e.id, e.author_id AS author, e.seq, ${staticSummary} AS summary
-               FROM entries e WHERE e.post_id = ? AND e.trashed = 0
-               AND e.id IN (SELECT value FROM json_each(?))`,
+               ${LIVE_TARGETS_SQL}`,
               entry.post,
               JSON.stringify([...new Set(targetIds)]),
             )

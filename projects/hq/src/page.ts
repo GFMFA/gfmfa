@@ -109,9 +109,12 @@ LEFT JOIN trash_posts t ON t.id = e.id
 WHERE e.post_id = ? AND e.author_id != ? AND (t.id IS NULL OR t.expires_at > ?)
 LIMIT 1`;
 
+// Drive the lookup from the distinct target IDs so SQLite does not scan the entire Post.
+export const LIVE_TARGETS_SQL = `FROM json_each(?2) CROSS JOIN entries e
+WHERE e.id = json_each.value AND e.post_id = ?1 AND e.trashed = 0`;
+
 const TARGET_SQL = `SELECT e.id, e.author_id AS author, e.seq, ${staticSummary} AS summary, e.lead, e.meta
-FROM entries e
-WHERE e.post_id = ? AND e.trashed = 0 AND e.id IN (SELECT value FROM json_each(?))`;
+${LIVE_TARGETS_SQL}`;
 
 const pageSize = 30;
 
@@ -481,7 +484,7 @@ class PageLoader {
         extra: extraCitations.size
           ? [
               this.r.sql(
-                "SELECT id, seq FROM entries WHERE post_id = ? AND trashed = 0 AND id IN (SELECT value FROM json_each(?))",
+                `SELECT e.id, e.seq ${LIVE_TARGETS_SQL}`,
                 this.post.id,
                 JSON.stringify([...extraCitations]),
               ),
