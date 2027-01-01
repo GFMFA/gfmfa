@@ -198,6 +198,9 @@ export async function runTasksConcurrently(tasks: readonly VerifyTask[]): Promis
   }
 
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  const failed = tasks.filter((_, i) => failures[i]);
+  if (failed.length > 1)
+    console.error(`Failed checks: ${failed.map((task) => task.label).join(", ")}`);
   return failures.filter(Boolean);
 }
 

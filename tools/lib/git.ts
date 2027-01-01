@@ -4,8 +4,8 @@ import { dirname, join, resolve } from "node:path";
 
 export class RepoError extends Error {
   readonly exitCode: number;
-
   readonly reported: boolean;
+
   constructor(message: string, exitCode = 1, reported = false) {
     super(message);
     this.name = "RepoError";

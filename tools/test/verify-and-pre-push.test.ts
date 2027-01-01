@@ -47,7 +47,9 @@ describe("verify project discovery and pre-push", () => {
     assert.equal(feedback.match(/broken input/g)?.length, 1);
   });
 
-  it("fails verification on Biome warnings", async () => {
+  it("fails verification on Biome warnings", async (t) => {
+    t.mock.method(console, "log", () => {});
+    t.mock.method(console, "error", () => {});
     const dir = initTempRepo("gfmfa-verify-biome-");
     try {
       copyFileSync("biome.json", join(dir, "biome.json"));
@@ -64,7 +66,9 @@ describe("verify project discovery and pre-push", () => {
     }
   });
 
-  it("dispatches polyglot verify.json commands and fails closed on invalid manifests", async () => {
+  it("dispatches polyglot verify.json commands and fails closed on invalid manifests", async (t) => {
+    t.mock.method(console, "log", () => {});
+    t.mock.method(console, "error", () => {});
     const dir = mkdtempSync(join(tmpdir(), "gfmfa-verify-proj-"));
     try {
       mkdirSync(join(dir, "projects", "ok-polyglot"), { recursive: true });
@@ -369,7 +373,9 @@ describe("fail-closed impacted verification tiers and --base", () => {
     }
   });
 
-  it("supports --base <ref> against diverged merge-base while pre-push checks full two-dot delta", async () => {
+  it("supports --base <ref> against diverged merge-base while pre-push checks full two-dot delta", async (t) => {
+    t.mock.method(console, "log", () => {});
+    t.mock.method(console, "error", () => {});
     const dir = setupTierRepo();
     try {
       assert.equal(gitText(["checkout", "-b", "feat/one"], { cwd: dir }).returncode, 0);
@@ -396,7 +402,7 @@ describe("fail-closed impacted verification tiers and --base", () => {
       // pre-push string[] baseline uses two-dot diff: both alpha and beta must run.
       await assert.rejects(
         () => runVerify(dir, [advancedMain]),
-        /projects\/alpha failed[\s\S]*projects\/beta failed|projects\/beta failed[\s\S]*projects\/alpha failed/,
+        /projects\/alpha failed[\s\S]*projects\/beta failed/,
       );
 
       const badBase = runCli(dir, "--base", "refs/heads/does-not-exist");

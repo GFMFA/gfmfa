@@ -60,6 +60,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (files.length === 0) {
     process.exitCode = 0;
   } else {
+    // The CLI sorts paths again. Keep the largest files first so they can overlap.
     const tests = run({ files, concurrency: 3, timeout: 90000 });
     tests.on("test:fail", () => {
       process.exitCode = 1;
