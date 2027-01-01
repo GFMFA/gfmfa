@@ -113,13 +113,20 @@ test("flat Post pages seek in either direction without reading every Entry and r
     ).bind(author, post),
   ]);
 
-  const measured = observeReads(env, (results) => {
-    for (const result of results) assert.ok(result.meta.rows_read < 500, "scanned the Post");
-  });
+  async function readMeasured(query: Parameters<typeof readPost>[2]) {
+    let rows = 0;
+    const measured = observeReads(env, (results) => {
+      for (const result of results) rows += result.meta.rows_read;
+    });
+    const page = await readPost(measured, member, query);
+    assert.ok(rows > 0, "did not observe any D1 reads");
+    assert.ok(rows < 500, `scanned the Post (${rows} rows read)`);
+    return page;
+  }
   for (const order of ["oldest", "newest"] as const) {
     for (const view of ["discussion", "table"] as const) {
       const query = { id: post, view, order, filter: " " };
-      const page = (cursor?: string) => readPost(measured, member, { ...query, cursor });
+      const page = (cursor?: string) => readMeasured({ ...query, cursor });
       const first = await page();
       assert.equal(first.opening.id, entry);
       assert.equal(first.replies[0].seq, order === "oldest" ? 2 : 1501);
@@ -139,17 +146,17 @@ test("flat Post pages seek in either direction without reading every Entry and r
   }
 
   const newest = { id: post, order: "newest" as const };
-  const first = await readPost(measured, member, newest);
+  const first = await readMeasured(newest);
   await erase(env, admin, {
     id: first.replies[29].id,
     kind: "entry",
     confirm: true,
     fromTrash: false,
   });
-  const next = await readPost(measured, member, { ...newest, cursor: first.next });
+  const next = await readMeasured({ ...newest, cursor: first.next });
   assert.equal(next.count, 1499);
   assert.equal(next.replies[0].seq, 1471);
-  const back = await readPost(measured, member, { ...newest, cursor: next.previous });
+  const back = await readMeasured({ ...newest, cursor: next.previous });
   assert.equal(back.replies.length, 29);
   assert.equal(back.previous, undefined);
   assert.ok(back.next);
