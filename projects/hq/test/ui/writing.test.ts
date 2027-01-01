@@ -4,8 +4,7 @@ import type { Locator } from "playwright";
 import { publish } from "../../src/posts.ts";
 import { opening } from "../post-data.ts";
 import { google, png } from "../provider.ts";
-import { bootstrap } from "../site.ts";
-import { capture, localReply, session, visit } from "./browser.ts";
+import { capture, localReply, open } from "./browser.ts";
 
 async function weightOf(target: Locator, phrase: string) {
   return target.evaluate((container, text) => {
@@ -21,17 +20,15 @@ async function weightOf(target: Locator, phrase: string) {
 const photo = { name: "清晨的渡口.png", mimeType: "image/png", buffer: Buffer.from(png) };
 
 async function writing(t: TestContext, phone = false) {
-  const setup = await visit(t, phone);
-  const { page, env, messages } = setup;
-  const me = await bootstrap(env, messages);
+  const setup = await open(t, phone);
+  const { page, env, me } = setup;
   const { post } = await publish(env, me, opening("周六的第一班船"));
-  await session(page, env.ORIGIN, me);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await page.goto(`${env.ORIGIN}/?post=${post}`);
   await button("写回复").click();
   const body = page.getByRole("textbox", { name: "正文", exact: true });
   await body.waitFor();
-  return { ...setup, button, body, me, post };
+  return { ...setup, button, body, post };
 }
 
 // #107, stories 31 and 35. Recognize the selected photo after a local draft is restored.

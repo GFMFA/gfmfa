@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { folder } from "../../src/drive.ts";
-import worker from "../../src/index.ts";
 import { lock, publish } from "../../src/posts.ts";
 import { erase, restore, trash, trashItem } from "../../src/trash.ts";
 import { opening } from "../post-data.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { session, visit } from "./browser.ts";
+import { localReply, session, visit } from "./browser.ts";
 
 // #107. A failed view change cannot bring back text removed on the last refresh.
 test("an offline reorder keeps the remaining discussion without a removed reply", async (t) => {
@@ -47,22 +46,10 @@ async function pendingRead(
   await page.route(
     `**/api/${name}`,
     async (route) => {
-      const req = route.request();
-      const response = await worker.fetch(
-        new Request(req.url(), {
-          method: req.method(),
-          headers: await req.allHeaders(),
-          body: req.postData(),
-        }),
-        env,
-      );
+      const response = await localReply(env, route.request());
       held.resolve();
       await deliver.promise;
-      await route.fulfill({
-        status: response.status,
-        headers: Object.fromEntries(response.headers),
-        body: await response.text(),
-      });
+      await route.fulfill(response);
     },
     { times: 1 },
   );
