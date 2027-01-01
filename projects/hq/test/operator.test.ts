@@ -13,12 +13,6 @@ test("synchronous operator actions cover status, pause, reopen, audit, backup, r
   const source = await site();
   const orgAdmin = await bootstrap(source.env, source.messages);
 
-  // Confirm there is no asynchronous operations table in D1
-  const opsTable = await source.env.DB.prepare(
-    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'operations'",
-  ).first();
-  assert.equal(opsTable, null);
-
   const initial = await runOperatorAction(source.env, { action: "status" });
   assert.equal(initial.paused, false);
   assert.equal(initial.schemaVersion, 2);

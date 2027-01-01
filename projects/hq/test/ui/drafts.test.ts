@@ -2,14 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { home } from "../../src/admission.ts";
 import { folder } from "../../src/drive.ts";
-import worker from "../../src/index.ts";
 import { lock, publish } from "../../src/posts.ts";
 import { createSpace, membership } from "../../src/spaces.ts";
 import { trash } from "../../src/trash.ts";
 import { opening } from "../post-data.ts";
 import { checksum, google, png } from "../provider.ts";
 import { bootstrap, colleague } from "../site.ts";
-import { capture, open, session, visit } from "./browser.ts";
+import { capture, localReply, open, session, visit } from "./browser.ts";
 
 test("attachment retries register the same bytes without rereading the selected file", async (t) => {
   const { page, env } = await open(t, true);
@@ -67,22 +66,10 @@ test("a late photo upload cannot overwrite writing in a reopened reply", async (
   await page.route(
     "**/upload/*",
     async (route) => {
-      const request = route.request();
-      const response = await worker.fetch(
-        new Request(request.url(), {
-          method: request.method(),
-          headers: await request.allHeaders(),
-          body: new Uint8Array(request.postDataBuffer() ?? []),
-        }),
-        env,
-      );
+      const response = await localReply(env, route.request());
       held.resolve();
       await deliver.promise;
-      await route.fulfill({
-        status: response.status,
-        headers: Object.fromEntries(response.headers),
-        body: await response.text(),
-      });
+      await route.fulfill(response);
     },
     { times: 1 },
   );

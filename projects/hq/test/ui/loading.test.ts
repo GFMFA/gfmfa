@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import type { Page } from "playwright";
-import worker from "../../src/index.ts";
 import { publish } from "../../src/posts.ts";
 import { createSpace } from "../../src/spaces.ts";
 import { attachmentBlock, opening } from "../post-data.ts";
 import { google, png, sendUpload } from "../provider.ts";
 import { colleague } from "../site.ts";
-import { capture, open, visit } from "./browser.ts";
+import { capture, localReply, open, visit } from "./browser.ts";
 
 // #107: a failed attempt to open a cold composer must not strand the Member.
 test("an offline cold composer keeps its escape path and the last saved draft", async (t) => {
@@ -38,22 +37,6 @@ test("an offline cold composer keeps its escape path and the last saved draft", 
   await create.tap();
   await editor.waitFor();
   assert.equal(await editor.innerText(), "还缺片尾署名。");
-});
-
-// Cold document navigation hydrates the initial Space/Post from HTML without a CSR POST waterfall.
-test("a cold document hydrates the initial Post without redundant API POSTs", async (t) => {
-  const { page, env, me: owner } = await open(t);
-  const heading = await publish(env, owner, { ...opening("先看这段"), title: "首屏直出" });
-  const apis: string[] = [];
-  page.on("request", (req) => {
-    if (req.url().includes("/api/")) apis.push(new URL(req.url()).pathname);
-  });
-  await page.goto(`${env.ORIGIN}/?post=${heading.post}`);
-  await page.getByRole("heading", { name: "首屏直出" }).waitFor();
-  assert.deepEqual(
-    apis.filter((p) => p === "/api/home" || p === "/api/unread" || p === "/api/readPost"),
-    [],
-  );
 });
 
 // #107. Only a cold list needs placeholder geometry.
@@ -348,6 +331,13 @@ test("the Drive placeholder stays visible until the first listing arrives", asyn
 test("a slow startup hands off to the pending Post without a second blank interval", async (t) => {
   const { page, env, me: author } = await open(t);
   const { post } = await publish(env, author, opening("渡口拍摄清单"));
+  // A deep link should remain readable even if the API disconnects after the document arrives.
+  const repeated: string[] = [];
+  await page.route("**/api/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (["/api/home", "/api/unread", "/api/readPost"].includes(path)) repeated.push(path);
+    return route.abort("internetdisconnected");
+  });
   const releaseReader = Promise.withResolvers<void>();
   const readerRequested = Promise.withResolvers<void>();
   await page.route("**/assets/Reader-*.js", async (route) => {
@@ -367,6 +357,7 @@ test("a slow startup hands off to the pending Post without a second blank interv
     releaseReader.resolve();
   }
   await page.getByRole("article").getByText("渡口拍摄清单").waitFor();
+  assert.deepEqual(repeated, [], "Repeated reads of data delivered with the document");
 });
 
 // #107. Two columns of photo tiles take more space than a phone's compact file rows.
@@ -446,55 +437,33 @@ test("a delayed response with an older X-HQ-Rev cannot regress the unread badge"
   await attention.waitFor();
   assert.match((await attention.getAttribute("aria-label")) ?? "", /1 条未读/);
 
-  // Capture a real /api/posts response BEFORE opening the Post (rev R, X-HQ-Unread: 1),
-  // hold delivery until after acknowledge clears unread (rev R+1), then deliver and confirm badge stays 0.
+  // Hold a real list response while the Member reads the last unseen Post.
   const captured = Promise.withResolvers<void>();
-  const holdPosts = Promise.withResolvers<void>();
-  const delivered = Promise.withResolvers<void>();
-  let held = false;
-  await page.route("**/api/posts", async (route) => {
-    if (held) return route.continue();
-    held = true;
-    const req = route.request();
-    const res = await worker.fetch(
-      new Request(req.url(), {
-        method: req.method(),
-        headers: {
-          ...req.headers(),
-          cookie: `__Host-hq=${owner}`,
-          origin: env.ORIGIN,
-        },
-        body: req.postData() ?? undefined,
-      }),
-      env,
-    );
-    const body = Buffer.from(await res.arrayBuffer());
-    const headers = Object.fromEntries(res.headers.entries());
-    assert.equal(headers["x-hq-unread"], "1");
-    assert.ok(Number(headers["x-hq-rev"]) > 0);
-    captured.resolve();
-    await holdPosts.promise;
-    await route.fulfill({ status: res.status, headers, body });
-    delivered.resolve();
-  });
-
-  // Trigger /api/posts via sort toggle and wait until the stale unread=1 response is captured.
-  await page.getByRole("button", { name: "帖子排列" }).click();
-  await page.getByRole("button", { name: "最新发布" }).click();
-  await captured.promise;
-
-  // Open the Post and wait for acknowledge to clear unread to 0.
-  await page.getByRole("link", { name: /徽章单调性/ }).click();
-  await page.getByRole("heading", { name: "徽章单调性" }).waitFor();
-  await page.waitForFunction(
-    () => document.querySelector("a.attention")?.getAttribute("aria-label") === "动态",
+  const release = Promise.withResolvers<void>();
+  await page.route(
+    "**/api/posts",
+    async (route) => {
+      const reply = await localReply(env, route.request());
+      assert.equal(reply.headers["x-hq-unread"], "1");
+      captured.resolve();
+      await release.promise;
+      await route.fulfill(reply);
+    },
+    { times: 1 },
   );
 
-  // Release the stale unread=1 response and wait for browser delivery + microtask flush.
-  const finished = page.waitForResponse((res) => res.url().endsWith("/api/posts"));
-  holdPosts.resolve();
-  await delivered.promise;
-  await finished;
+  const finished = page.waitForResponse((response) => response.url().endsWith("/api/posts"));
+  try {
+    await page.getByRole("button", { name: "帖子排列" }).click();
+    await page.getByRole("button", { name: "最新发布" }).click();
+    await captured.promise;
+    await page.getByRole("link", { name: /徽章单调性/ }).click();
+    await page.getByRole("heading", { name: "徽章单调性" }).waitFor();
+    await page.getByRole("link", { name: "动态", exact: true }).waitFor();
+  } finally {
+    release.resolve();
+  }
+  await (await finished).finished();
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(undefined))));
   assert.equal(await attention.getAttribute("aria-label"), "动态");
 });

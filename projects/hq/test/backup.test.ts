@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { gunzipSync } from "node:zlib";
 import { home, requestCode, verifyCode } from "../src/admission.ts";
 import { drive } from "../src/drive.ts";
 import worker from "../src/index.ts";
@@ -7,8 +8,6 @@ import { invite } from "../src/invitations.ts";
 import { mediaCode } from "../src/media.ts";
 import {
   backup,
-  backupKey,
-  gunzipText,
   gzipBytes,
   restoreSnapshot,
   sanitize,
@@ -49,7 +48,7 @@ test("daily R2 backup writes one consistent gzipped JSON snapshot excluding ephe
   await requestCode(env, { email: env.OWNER });
 
   await worker.scheduled({ scheduledTime: Date.now() }, env);
-  const { key } = backupKey(Date.now());
+  const key = "backups/2027-01-15.json.gz";
   const obj = await env.VAULT.get(key);
   assert.ok(obj, `Expected daily backup at ${key}`);
   const rawBytes = new Uint8Array(await obj.arrayBuffer());
@@ -57,7 +56,7 @@ test("daily R2 backup writes one consistent gzipped JSON snapshot excluding ephe
   assert.equal(verified.version, 2);
   assert.equal(verified.date, "2027-01-15");
 
-  const text = await gunzipText(rawBytes);
+  const text = gunzipSync(rawBytes).toString("utf8");
   assert.match(text, /北门集合/);
   assert.match(text, /first@example.org/);
   assert.match(text, /样张\.png/);
@@ -248,7 +247,10 @@ test("sanitize after D1 Time Travel clears live credentials, outbox jobs, draft 
   const dueChallenge = await env.DB.prepare("SELECT due_at FROM challenges WHERE id = ?")
     .bind(env.OWNER)
     .first<{ due_at: number | null }>();
-  assert.ok(dueChallenge?.due_at !== null, "Expected pending outbox challenge before sanitize");
+  assert.ok(
+    dueChallenge && dueChallenge.due_at !== null,
+    "Expected pending outbox challenge before sanitize",
+  );
 
   await assert.rejects(sanitize(env, Date.now()), /HQ_MAINTENANCE=closed/);
   const closedEnv = { ...env, MAINTENANCE: "closed" };

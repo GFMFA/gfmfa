@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { findRepoRoot } from "../lib/git.ts";
-import { checkPrBody, countUntickedTasks, runPr } from "../lib/pr.ts";
+import { checkPrBody, runPr } from "../lib/pr.ts";
 
 const VALID_BODY = `Closes #12
 
@@ -326,26 +326,22 @@ describe("pr validation", () => {
     }
   });
 
-  it("counts unticked GitHub task checkboxes accurately", () => {
-    const html = [
-      '<input type="checkbox" class="task-list-item-checkbox" disabled checked>',
-      '<input type="checkbox" class="task-list-item-checkbox" disabled>',
-      '<input type="checkbox" class="other">',
-    ].join("\n");
-    assert.equal(countUntickedTasks([html]), 1);
-  });
-
   it("blocks non-draft PRs with unticked tasks on a closing issue and skips draft PRs", () => {
     const dir = mkdtempSync(join(tmpdir(), "gfmfa-pr-event-"));
     const prevEventPath = process.env.GITHUB_EVENT_PATH;
     try {
       const eventPath = join(dir, "event.json");
+      const checkedAndOther = [
+        '<input type="checkbox" class="task-list-item-checkbox" disabled checked>',
+        '<input type="checkbox" class="other">',
+      ].join("\n");
+      let issueBody = checkedAndOther;
       const mockGh = (args: readonly string[]): unknown => {
         if (args[0] === "pr") {
           return { closingIssuesReferences: [{ number: 12 }] };
         }
         if (args[1] === "repos/GFMFA/gfmfa/issues/12") {
-          return { body_html: '<input type="checkbox" class="task-list-item-checkbox" disabled>' };
+          return { body_html: issueBody };
         }
         return [];
       };
@@ -364,6 +360,8 @@ describe("pr validation", () => {
         }),
       );
       process.env.GITHUB_EVENT_PATH = eventPath;
+      assert.equal(runPr([], { ghJsonFn: mockGh }), 0);
+      issueBody += '\n<input type="checkbox" class="task-list-item-checkbox" disabled>';
       assert.equal(runPr([], { ghJsonFn: mockGh }), 1);
 
       writeFileSync(

@@ -82,27 +82,6 @@ describe("verify project discovery and pre-push", () => {
     }
   });
 
-  it("allows any valid pushed branch name such as prototype/* without blocking verification", async () => {
-    const dir = initTempRepo("gfmfa-target-");
-    try {
-      const head = gitText(["rev-parse", "HEAD"], { cwd: dir }).stdout.trim();
-      const zero = "0".repeat(40);
-      const updates = [
-        `refs/heads/local ${head} refs/heads/prototype/new-layout ${zero}`,
-        `HEAD ${head} refs/tags/v1 ${zero}`,
-        `(delete) ${zero} refs/heads/legacy ${head}`,
-      ].join("\n");
-      let verified = 0;
-      const verify = async () => {
-        verified += 1;
-      };
-      await runPrePush(dir, updates, verify);
-      assert.equal(verified, 1);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
   it("rejects dirty trees and non-HEAD pushes, skips delete-only pushes, and verifies clean HEAD pushes", async () => {
     const dir = initTempRepo("gfmfa-pre-push-");
     try {
@@ -137,6 +116,16 @@ describe("verify project discovery and pre-push", () => {
 
       await runPrePush(dir, `refs/heads/main ${headSha} refs/heads/main ${zeroSha}\n`, fakeVerify);
       assert.equal(verified, 1);
+      await runPrePush(
+        dir,
+        [
+          `refs/heads/local ${headSha} refs/heads/prototype/new-layout ${zeroSha}`,
+          `HEAD ${headSha} refs/tags/v1 ${zeroSha}`,
+          `(delete) ${zeroSha} refs/heads/legacy ${headSha}`,
+        ].join("\n"),
+        fakeVerify,
+      );
+      assert.equal(verified, 2);
       const baselines: unknown[] = [];
       const capture: Parameters<typeof runPrePush>[2] = async (_root, baseline) => {
         baselines.push(baseline);
@@ -153,18 +142,23 @@ describe("verify project discovery and pre-push", () => {
 
   it("does not interpret shell metacharacters in runPnpmAsync arguments", async () => {
     const res = await runPnpmAsync(["--version", "&", "echo", "injected-command"]);
+    assert.equal(res.returncode, 0, res.stderr);
+    assert.match(res.stdout, /^\d+\.\d+\.\d+/);
     assert.equal(res.stdout.includes("injected-command"), false);
   });
 });
 it("scopes local verification to staged and untracked projects but checks all on shared edits", () => {
   const dir = initTempRepo("guard-");
   try {
+    copyFileSync("biome.json", join(dir, "biome.json"));
+    writeFileSync(join(dir, ".gitignore"), "node_modules/\n");
+    symlinkSync(resolve("node_modules"), join(dir, "node_modules"), "junction");
     for (const name of ["one", "two", "three"]) {
       const path = join(dir, "projects", name);
       mkdirSync(path, { recursive: true });
       writeFileSync(
         join(path, "verify.json"),
-        JSON.stringify({ command: [process.execPath, "-e", "process.exit(1)"] }),
+        `{ "command": [${[process.execPath, "-e", "process.exit(1)"].map((value) => JSON.stringify(value)).join(", ")}] }\n`,
       );
     }
     gitText(["add", "."], { cwd: dir });
@@ -176,15 +170,22 @@ it("scopes local verification to staged and untracked projects but checks all on
       spawnSync(process.execPath, [resolve("tools/repo.ts"), "verify", ...args], {
         cwd: dir,
         encoding: "utf8",
-      }).stderr;
+      });
     const output = verify();
-    assert.match(output, /projects\/one failed/);
-    assert.match(output, /projects\/two failed/);
-    assert.doesNotMatch(output, /projects\/three failed/);
-    assert.match(verify("--all"), /projects\/three failed/);
-    assert.doesNotMatch(verify("--structural"), /projects\/(one|two|three) failed/);
+    assert.notEqual(output.status, 0);
+    assert.match(output.stderr, /projects\/one failed/);
+    assert.match(output.stderr, /projects\/two failed/);
+    assert.doesNotMatch(output.stderr, /projects\/three failed/);
+    const all = verify("--all");
+    assert.notEqual(all.status, 0);
+    assert.match(all.stderr, /projects\/three failed/);
+    const structural = verify("--structural");
+    assert.equal(structural.status, 0, structural.stderr);
+    assert.doesNotMatch(structural.stderr, /projects\/(one|two|three) failed/);
     writeFileSync(join(dir, "shared"), "x");
-    assert.match(verify(), /projects\/three failed/);
+    const shared = verify();
+    assert.notEqual(shared.status, 0);
+    assert.match(shared.stderr, /projects\/three failed/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

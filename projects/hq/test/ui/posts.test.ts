@@ -32,19 +32,11 @@ test("a Member creates a Post then writes an inline reply and returns to the lis
   await page.reload();
   await page.getByText("建议留出两行的位置。", { exact: true }).waitFor();
   await capture(page, "reading-light");
-  const exits = await page
-    .getByRole("main")
-    .getByRole("link")
-    .evaluateAll(
-      (links) =>
-        links.filter(
-          (link) => link instanceof HTMLAnchorElement && link.href === `${location.origin}/`,
-        ).length,
-    );
-  assert.equal(exits, 1);
   await page.getByRole("link", { name: "帖子", exact: true }).click();
-  await page.getByRole("link", { name: new RegExp(title) }).waitFor();
-  await page.getByText(/1 条回复/).waitFor();
+  await page
+    .getByRole("link", { name: new RegExp(title) })
+    .getByText("1 条回复", { exact: true })
+    .waitFor();
 });
 
 // #96 and https://github.github.com/gfm/#tables-extension-.

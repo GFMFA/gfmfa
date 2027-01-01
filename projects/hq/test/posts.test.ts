@@ -19,7 +19,7 @@ import {
 import { archive, createSpace, membership } from "../src/spaces.ts";
 import { begin, chunk } from "../src/transfer.ts";
 import { erase, trash } from "../src/trash.ts";
-import { attachmentBlock, opening, prose, referenceBlock } from "./post-data.ts";
+import { attachmentBlock, opening, para, prose, referenceBlock, web } from "./post-data.ts";
 import { google, png, sendUpload, stored, upload } from "./provider.ts";
 import { bootstrap, colleague, org, pair, site } from "./site.ts";
 
@@ -156,6 +156,23 @@ test("the encoded Entry size cap applies to publishing and editing", async () =>
   assert.deepEqual(
     list.map((item) => item.summary),
     ["小雨"],
+  );
+
+  // Long links can exceed the encoded limit even when their visible labels are short.
+  const urlBatch = (n: number, ch: string) =>
+    Array.from({ length: n }, (_, i) => web(`https://example.org/${ch.repeat(3800)}/${i}`, ch));
+  const linkPost = await publish(env, member, {
+    ...opening(""),
+    blocks: [para(...urlBatch(120, "u"))],
+  });
+  await revise(env, member, {
+    id: linkPost.entry,
+    version: 1,
+    blocks: [prose("a".repeat(950_000))],
+  });
+  await assert.rejects(
+    publish(env, member, { ...opening(""), blocks: [para(...urlBatch(140, "v"))] }),
+    /1 MB/,
   );
 });
 
@@ -535,8 +552,12 @@ test("untitled photos keep their own labels and only current previews", async (t
     );
   }
   await revise(env, me, { id: a.entry, version: 1, blocks: [prose("改用文字")] });
-  assert.doesNotMatch(JSON.stringify(await list()), /渡口\.png/);
-  assert.equal((await list()).find((p) => p.id === a.post)?.photo, undefined);
+  const currentList = await list();
+  const revised = currentList.find((p) => p.id === a.post);
+  assert.ok(revised, "The revised Post must remain in the list");
+  assert.equal(revised.summary, "改用文字");
+  assert.equal(revised.photo, undefined);
+  assert.doesNotMatch(JSON.stringify(currentList), /渡口\.png/);
 });
 
 // #107: placeholders aren't authored words. The same literal in prose remains searchable.

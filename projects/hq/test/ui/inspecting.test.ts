@@ -7,7 +7,7 @@ import { eraseItem, restore, trashItem } from "../../src/trash.ts";
 import { opening, prose, referenceBlock } from "../post-data.ts";
 import { google, png, stored } from "../provider.ts";
 import { bootstrap } from "../site.ts";
-import { capture, open, session, visit } from "./browser.ts";
+import { capture, localReply, open, session, visit } from "./browser.ts";
 
 // #104 and #107. Inspecting a File should leave the original keyboard target intact.
 test("clicking outside a photo returns to the original File", async (t) => {
@@ -343,7 +343,7 @@ test("readers can step past a photo while its current Drive access is still load
   google(t);
   await stored(env, owner, "01.png", png);
   const second = await stored(env, owner, "02.png", png);
-  const third = await stored(env, owner, "03.png", png);
+  await stored(env, owner, "03.png", png);
   await page.clock.install();
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   await page.getByRole("button", { name: "预览01.png" }).click();
@@ -364,9 +364,9 @@ test("readers can step past a photo while its current Drive access is still load
   await page.route("**/api/links", async (route) => {
     if (!checkingSecond(route.request())) return route.continue();
     held.push(route.request());
-    const response = await route.fetch();
+    const reply = await localReply(env, route.request());
     await release.promise;
-    await route.fulfill({ response });
+    await route.fulfill(reply);
   });
   try {
     await Promise.all([page.waitForRequest(checkingSecond), page.keyboard.press("ArrowRight")]);
@@ -388,10 +388,9 @@ test("readers can step past a photo while its current Drive access is still load
   }
   await dialog.getByRole("img", { name: "03.png" }).evaluate((el: HTMLImageElement) => el.decode());
   assert.doesNotMatch(await dialog.innerText(), /02\.png/);
-  assert.equal(
-    await dialog.getByRole("link", { name: "下载原件" }).getAttribute("href"),
-    `${env.MEDIA_ORIGIN}/m/${third.handle}?download=1`,
-  );
+  const saved = page.waitForEvent("download");
+  await dialog.getByRole("link", { name: "下载原件" }).click();
+  assert.equal((await saved).suggestedFilename(), "03.png");
 });
 
 test("restoration before the next Post read brings back an unavailable reference without reopening it", async (t) => {

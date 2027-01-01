@@ -10,7 +10,7 @@ import { correctName, deactivate, reactivate, setOrgAdmin } from "../src/members
 import { pin, publish, readPost, revise } from "../src/posts.ts";
 import { opening, prose } from "./post-data.ts";
 import { app } from "./provider.ts";
-import { codeFor, colleague, login, org, pair } from "./site.ts";
+import { codeFor, colleague, login, org, pair, site, snapshot } from "./site.ts";
 
 // #91 and #107. Known readings of 林雨 and 小满 are independent of the pinyin library.
 test("the directory finds colleagues by names or pinyin without exposing email or Spaces", async () => {
@@ -18,10 +18,11 @@ test("the directory finds colleagues by names or pinyin without exposing email o
   const { env, admin: orgAdmin } = setup;
   const member = await colleague(setup, orgAdmin, "lin@example.org", "林雨");
   const { id, profileVersion } = (await home(env, member)).me;
+  const bio = "平面设计 '丝印'\n第二行\r\n第三行 — 样例";
   await editProfile(env, member, {
     profileVersion,
     displayName: "小满",
-    bio: "平面设计",
+    bio,
     contacts: "内线 101",
   });
   for (const query of ["林雨", "小满", "LinYu", "xyZ", "xm", "LY", "xiaoman"]) {
@@ -35,10 +36,14 @@ test("the directory finds colleagues by names or pinyin without exposing email o
       [id],
     );
     const [person] = results;
-    assert.equal(person.bio, "平面设计");
+    assert.equal(person.bio, bio);
     assert.equal(person.displayName, "小满");
   }
-  const selected = await directory(env, orgAdmin, { member: id });
+  // Replay the same way as the browser fixtures. Reading the profile must preserve its text.
+  const replay = await site();
+  await replay.env.DB.exec(await snapshot(env.DB));
+  const selected = await directory(replay.env, orgAdmin, { member: id });
+  assert.equal(selected[0].bio, bio);
   assert.deepEqual(
     selected.map((person) => person.realName),
     ["林雨"],
@@ -48,6 +53,24 @@ test("the directory finds colleagues by names or pinyin without exposing email o
   const peers = await directory(env, member);
   assert.equal(peers.find((m) => m.realName === "李文")?.orgAdmin, true);
   assert.doesNotMatch(JSON.stringify(peers), /example.org|email|spaces|commons/i);
+
+  // #107, story 6. These surname readings must remain searchable after a correction.
+  for (const [realName, ...queries] of [
+    ["单于", "chanyu", "cy"],
+    ["曾红", "zenghong"],
+    ["尉迟明", "yuchiming"],
+    ["万俟明", "moqiming"],
+  ]) {
+    await correctName(env, orgAdmin, { id, realName });
+    for (const query of queries) {
+      const matches = await directory(env, orgAdmin, { query });
+      assert.deepEqual(
+        matches.map((person) => person.realName),
+        [realName],
+        query,
+      );
+    }
+  }
 });
 
 function pollPost(env: Env, reader: string, page: Awaited<ReturnType<typeof readPost>>) {

@@ -1,70 +1,62 @@
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
-import { describe, it } from "node:test";
-import { bootstrap, site, snapshot } from "./site.ts";
-import { discoverUiTestEntries, selectShardFiles } from "./ui/shard.ts";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { it, type TestContext } from "node:test";
 
-describe("UI test shard partitioning", () => {
-  it("partitions every file once with deterministic tie-breaking and balanced weights", () => {
-    const entries = [
-      { file: "a.test.ts", bytes: 300 },
-      { file: "b.test.ts", bytes: 300 },
-      { file: "c.test.ts", bytes: 200 },
-      { file: "d.test.ts", bytes: 150 },
-      { file: "e.test.ts", bytes: 100 },
-    ];
-    const reversed = [...entries].reverse();
-    const s1 = selectShardFiles(entries, 1, 2);
-    const s2 = selectShardFiles(entries, 2, 2);
-    assert.deepEqual(s1, selectShardFiles(reversed, 1, 2));
-    assert.deepEqual(s2, selectShardFiles(reversed, 2, 2));
-    assert.equal(s1[0], "a.test.ts");
-    assert.equal(s2[0], "b.test.ts");
-    const combined = [...s1, ...s2].sort();
-    assert.deepEqual(
-      combined,
-      entries.map((e) => e.file),
-    );
-    assert.equal(new Set(combined).size, entries.length);
+function fixture(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "hq-shards-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ui = join(dir, "test", "ui");
+  mkdirSync(ui, { recursive: true });
+  copyFileSync(new URL("./ui/shard.ts", import.meta.url), join(ui, "shard.ts"));
+  const log = join(dir, "executed.txt");
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const run = (index: number, count: number) =>
+    spawnSync(process.execPath, ["test/ui/shard.ts", String(index), String(count)], {
+      cwd: dir,
+      env,
+      encoding: "utf8",
+      timeout: 30000,
+    });
+  return { ui, log, run };
+}
 
-    const weight = (files: string[]) =>
-      files.reduce((sum, f) => sum + (entries.find((e) => e.file === f)?.bytes ?? 0), 0);
-    assert.ok(Math.abs(weight(s1) - weight(s2)) <= 100);
-  });
-
-  it("covers 100% of real test/ui/*.test.ts files across 2 shards without overlap", () => {
-    const uiDir = new URL("./ui", import.meta.url);
-    const actual = readdirSync(uiDir)
-      .filter((name) => name.endsWith(".test.ts"))
-      .map((name) => `test/ui/${name}`)
-      .sort();
-    const entries = discoverUiTestEntries(uiDir);
-    const union = [...selectShardFiles(entries, 1, 2), ...selectShardFiles(entries, 2, 2)].sort();
-    assert.deepEqual(union, actual);
-  });
-
-  it("rejects out-of-range shard arguments", () => {
-    const entries = [{ file: "a.test.ts", bytes: 10 }];
-    assert.throws(() => selectShardFiles(entries, 0, 2), RangeError);
-    assert.throws(() => selectShardFiles(entries, 3, 2), RangeError);
-    assert.throws(() => selectShardFiles(entries, 1, 0), RangeError);
-  });
+it("runs each UI test file once across balanced shards", (t) => {
+  const { ui, log, run } = fixture(t);
+  const sizes = [3000, 3000, 2000, 1500, 1000];
+  for (const [i, bytes] of sizes.entries()) {
+    const source = `import { appendFileSync } from "node:fs";
+appendFileSync("executed.txt", "${i}\\n");`;
+    writeFileSync(join(ui, `${i}.test.ts`), source.padEnd(bytes));
+  }
+  const groups: string[][] = [];
+  for (let index = 1; index <= 2; index++) {
+    writeFileSync(log, "");
+    const result = run(index, 2);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    groups.push(readFileSync(log, "utf8").trim().split("\n"));
+  }
+  assert.deepEqual(groups.flat().sort(), ["0", "1", "2", "3", "4"]);
+  const weight = (group: string[]) => group.reduce((total, id) => total + sizes[Number(id)], 0);
+  assert.ok(Math.abs(weight(groups[0]) - weight(groups[1])) <= Math.min(...sizes));
 });
 
-describe("D1 snapshot replay", () => {
-  it("preserves quotes, line breaks, and Unicode losslessly through exec()", async () => {
-    const src = await site();
-    await bootstrap(src.env, src.messages);
-    const tricky = "第一行 'quoted'\n第二行\r\n第三行 — 样例";
-    await src.env.DB.prepare("UPDATE members SET bio = ? WHERE email = ?")
-      .bind(tricky, src.env.OWNER)
-      .run();
-    const dump = await snapshot(src.env.DB);
-    const dst = await site();
-    await dst.env.DB.exec(dump);
-    const row = await dst.env.DB.prepare("SELECT bio FROM members WHERE email = ?")
-      .bind(src.env.OWNER)
-      .first<{ bio: string }>();
-    assert.equal(row?.bio, tricky);
-  });
+it("rejects invalid shards and propagates a failing UI test", (t) => {
+  const { ui, run } = fixture(t);
+  writeFileSync(join(ui, "failure.test.ts"), 'throw new Error("UI fixture failed");');
+  for (const [index, count] of [
+    [0, 2],
+    [3, 2],
+    [1, 0],
+  ]) {
+    const result = run(index, count);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Invalid shard specification|usage:/);
+  }
+  const failed = run(1, 1);
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stdout + failed.stderr, /UI fixture failed/);
 });

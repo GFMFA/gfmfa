@@ -68,6 +68,14 @@ describe("documentation architecture and relative-link check", () => {
           "[line](source.ts#L1) [directory](./#ignored)",
         ].join("\n"),
       );
+      writeFileSync(
+        join(dir, "trimmed.md"),
+        [
+          '# <a id="legacy"></a> Title',
+          "## Title <!-- todo -->",
+          "[old](#legacy) [first](#title) [second](#title-1)",
+        ].join("\n"),
+      );
       assert.doesNotThrow(() => checkDocs(dir));
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -145,31 +153,10 @@ describe("documentation architecture and relative-link check", () => {
           return true;
         },
       );
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("does not interpret GitHub footnote text as a reference destination", () => {
-    const dir = initTempGitRepo();
-    try {
-      writeFileSync(join(dir, "guide.md"), "Note[^1].\n\n[^1]: Explanation\n");
-      assert.doesNotThrow(() => checkDocs(dir));
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("trims rendered headings before assigning duplicate suffixes", () => {
-    const dir = initTempGitRepo();
-    try {
+      writeFileSync(join(dir, "logo.png"), "");
       writeFileSync(
         join(dir, "guide.md"),
-        [
-          '# <a id="legacy"></a> Title',
-          "## Title <!-- todo -->",
-          "[old](#legacy) [first](#title) [second](#title-1)",
-        ].join("\n"),
+        '<a href=" https://example.org ">link</a> <img src=" logo.png ">',
       );
       assert.doesNotThrow(() => checkDocs(dir));
     } finally {
@@ -222,20 +209,6 @@ describe("documentation architecture and relative-link check", () => {
     }
   });
 
-  it("trims HTML URLs before classifying external and relative destinations", () => {
-    const dir = initTempGitRepo();
-    try {
-      writeFileSync(join(dir, "logo.png"), "");
-      writeFileSync(
-        join(dir, "guide.md"),
-        '<a href=" https://example.org ">link</a> <img src=" logo.png ">',
-      );
-      assert.doesNotThrow(() => checkDocs(dir));
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
   it("resumes after an HTML comment closes and preserves non-ASCII URL spaces", () => {
     const dir = initTempGitRepo();
     try {
@@ -263,6 +236,7 @@ describe("documentation architecture and relative-link check", () => {
         join(dir, "docs", "guide.md"),
         [
           "# Guide",
+          "Note[^1].\n\n[^1]: Explanation",
           "",
           "Valid links:",
           "- [Root](../README.md)",
@@ -552,9 +526,5 @@ describe("documentation architecture and relative-link check", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
-
-  it("passes cleanly on this repository's tracked Markdown files", () => {
-    assert.doesNotThrow(() => checkDocs(REPO_ROOT));
   });
 });

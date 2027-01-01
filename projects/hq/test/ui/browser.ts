@@ -2,10 +2,16 @@ import { once } from "node:events";
 import { createServer } from "node:https";
 import { join, resolve } from "node:path";
 import { after, type TestContext } from "node:test";
-import { type Browser, type BrowserContext, chromium, type Page } from "playwright";
+import {
+  type Browser,
+  type BrowserContext,
+  type Request as BrowserRequest,
+  chromium,
+  type Page,
+} from "playwright";
 import { generate } from "selfsigned";
 import worker from "../../src/index.ts";
-import { bootstrap, site } from "../site.ts";
+import { bootstrap, type Site, site, snapshot } from "../site.ts";
 
 let sharedBrowser: Promise<Browser> | undefined;
 function getBrowser(): Promise<Browser> {
@@ -40,6 +46,24 @@ function localCert() {
     ],
   });
   return certPromise;
+}
+
+// Use the same Worker as the HTTPS server. Node may resolve *.localhost outside loopback.
+export async function localReply(env: Site["env"], request: BrowserRequest) {
+  const payload = request.postDataBuffer();
+  const response = await worker.fetch(
+    new Request(request.url(), {
+      method: request.method(),
+      headers: await request.allHeaders(),
+      body: payload && new Uint8Array(payload),
+    }),
+    env,
+  );
+  return {
+    status: response.status,
+    headers: Object.fromEntries(response.headers),
+    body: Buffer.from(await response.arrayBuffer()),
+  };
 }
 
 export async function capture(page: Page, name: string) {
@@ -154,9 +178,31 @@ export async function session(page: Page, origin: string, token: string) {
   ]);
 }
 
+// Only signed-in scenarios share the initial data. Admission and clock tests start with visit().
+let ownerSeed: { sql: string; me: string; key: string; messages: Site["messages"] } | undefined;
+
+async function signedInOwner({ env, messages }: Site) {
+  if (ownerSeed) {
+    const seed = ownerSeed;
+    env.KEY = seed.key;
+    await env.DB.exec(seed.sql);
+    messages.push(...structuredClone(seed.messages));
+    return seed.me;
+  }
+
+  const me = await bootstrap(env, messages);
+  ownerSeed ??= {
+    me,
+    sql: await snapshot(env.DB),
+    key: env.KEY,
+    messages: structuredClone(messages),
+  };
+  return me;
+}
+
 export async function open(t: TestContext, phone = false) {
   const setup = await visit(t, phone);
-  const me = await bootstrap(setup.env, setup.messages);
+  const me = await signedInOwner(setup);
   await session(setup.page, setup.env.ORIGIN, me);
   return { ...setup, me };
 }

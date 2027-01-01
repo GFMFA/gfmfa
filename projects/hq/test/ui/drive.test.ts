@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { folder, organize } from "../../src/drive.ts";
 import { publish } from "../../src/posts.ts";
@@ -129,8 +130,8 @@ test("a document-only Drive grid opens without requesting media", async (t) => {
   assert.deepEqual(media, []);
 });
 
-// #160: PDFs serve as isolated downloads without inline iframe preview or allow-scripts CSP.
-test("PDF files download as isolated attachments without inline iframe preview", async (t) => {
+// ADR 0020. Worker checks cover the headers. Exercise the download a Member receives.
+test("PDF files download intact with their original name", async (t) => {
   const { page, env, me: orgAdmin } = await open(t);
   const file = new TextEncoder().encode("%PDF-1.7\n%HQ test\n%%EOF");
   google(t);
@@ -139,16 +140,11 @@ test("PDF files download as isolated attachments without inline iframe preview",
   await page.getByRole("button", { name: "预览说明书.pdf" }).click();
   const dialog = page.getByRole("dialog", { name: "说明书.pdf" });
   await dialog.getByText("此格式暂不支持预览，请下载原件查看。").waitFor();
-  assert.equal(await dialog.locator("iframe").count(), 0);
-  const download = dialog.getByRole("link", { name: "下载原件" });
-  const href = await download.getAttribute("href");
-  assert.ok(href);
-  const response = await page.request.get(href);
-  assert.equal(response.status(), 200);
-  assert.equal(response.headers()["content-type"], "application/octet-stream");
-  assert.match(response.headers()["content-disposition"] ?? "", /^attachment/);
-  assert.equal(response.headers()["content-security-policy"], "sandbox; default-src 'none'");
-  assert.deepEqual(new Uint8Array(await response.body()), file);
+  const saved = page.waitForEvent("download");
+  await dialog.getByRole("link", { name: "下载原件" }).click();
+  const download = await saved;
+  assert.equal(download.suggestedFilename(), "说明书.pdf");
+  assert.deepEqual(await readFile(await download.path()), Buffer.from(file));
 });
 
 // #104 copy modal. #107 names the exact warning and excludes archived destinations.
@@ -303,40 +299,25 @@ test("closing one upload batch names its files and leaves the next batch intact"
   assert.doesNotMatch(await page.locator("body").innerText(), /清单.txt|展签.png/);
 });
 
-// #107: closing a tab during the first transfer must not lose a waiting File.
-// https://playwright.dev/docs/api/class-route
+// #107. Closing a tab can release a Playwright route, so interrupt at Drive before it accepts bytes.
 test("leaving during the first transfer retains the whole waiting batch", async (t) => {
   const { page, env } = await open(t);
-  google(t);
+  google(t, { interrupt: 0, beforeInterrupt: () => page.close() });
   const drive = `${env.ORIGIN}/?tab=drive`;
   await page.goto(drive);
-  const held = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  await page.route(
-    "**/upload/*",
-    async (route) => {
-      held.resolve();
-      await release.promise;
-      await route.abort("aborted");
-    },
-    { times: 1 },
-  );
+  const closed = page.waitForEvent("close");
   const file = { name: "先发.txt", mimeType: "text/plain", buffer: Buffer.from("first") };
   const other = { ...file, name: "排队.txt", buffer: Buffer.from("second") };
   await page.getByLabel("上传文件", { exact: true }).setInputFiles([file, other]);
-  await held.promise;
-  try {
-    await page.goto("about:blank");
-  } finally {
-    release.resolve();
-  }
-  await page.goto(drive);
-  await page.getByLabel("重新选择先发.txt").waitFor();
-  assert.equal(await page.getByLabel("重新选择排队.txt").count(), 1);
-  await page.getByLabel("重新选择排队.txt").setInputFiles(other);
-  await page.getByRole("button", { name: "继续上传" }).click();
-  await page.getByRole("button", { name: "预览排队.txt" }).waitFor();
-  await page.getByLabel("重新选择先发.txt").waitFor();
+  await closed;
+  const resumed = await page.context().newPage();
+  resumed.setDefaultTimeout(7000);
+  await resumed.goto(drive);
+  await resumed.getByLabel("重新选择先发.txt").waitFor();
+  await resumed.getByLabel("重新选择排队.txt").setInputFiles(other);
+  await resumed.getByRole("button", { name: "继续上传" }).click();
+  await resumed.getByRole("button", { name: "预览排队.txt" }).waitFor();
+  await resumed.getByLabel("重新选择先发.txt").waitFor();
 });
 
 // #107 Drive grid and the reported 375 px example. Folders must not crowd out photos.
