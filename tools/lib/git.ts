@@ -5,10 +5,12 @@ import { dirname, join, resolve } from "node:path";
 export class RepoError extends Error {
   readonly exitCode: number;
 
-  constructor(message: string, exitCode = 1) {
+  readonly reported: boolean;
+  constructor(message: string, exitCode = 1, reported = false) {
     super(message);
     this.name = "RepoError";
     this.exitCode = exitCode;
+    this.reported = reported;
   }
 }
 
@@ -105,19 +107,19 @@ export function runText(
 export function runTextAsync(
   command: string,
   args: readonly string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+  options: { cwd?: string; env?: NodeJS.ProcessEnv; live?: boolean } = {},
 ): Promise<CommandResult> {
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(command, [...args], {
       cwd: options.cwd,
       env: options.env ?? process.env,
       windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: options.live ? ["ignore", "inherit", "inherit"] : ["ignore", "pipe", "pipe"],
     });
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
-    child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
-    child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+    child.stdout?.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
     child.on("error", (err) => {
       rejectPromise(new RepoError(`failed to execute ${command}: ${err.message}`));
     });
@@ -154,16 +156,13 @@ function resolveWindowsPnpm(): { command: string; prefixArgs: string[] } {
 
 export function runPnpmAsync(
   args: readonly string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+  options: { cwd?: string; env?: NodeJS.ProcessEnv; live?: boolean } = {},
 ): Promise<CommandResult> {
   if (process.platform === "win32") {
     const resolved = resolveWindowsPnpm();
-    return runTextAsync(resolved.command, [...resolved.prefixArgs, ...args], {
-      cwd: options.cwd,
-      env: options.env,
-    });
+    return runTextAsync(resolved.command, [...resolved.prefixArgs, ...args], options);
   }
-  return runTextAsync("pnpm", args, { cwd: options.cwd, env: options.env });
+  return runTextAsync("pnpm", args, options);
 }
 
 export interface GitRunOptions {

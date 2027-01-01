@@ -4,13 +4,6 @@ import { run } from "node:test";
 import { spec } from "node:test/reporters";
 import { fileURLToPath } from "node:url";
 
-const seconds = new Map(Object.entries({
-  composing: 45, live: 42, posts: 34, drive: 33, writing: 33, inspecting: 31, loading: 26,
-  governance: 25, identity: 23, reading: 21, spaces: 20, refresh: 19, views: 19, activity: 18,
-  batches: 17, "draft-labels": 17, stewardship: 17, drafts: 16, members: 16, visible: 16,
-  organizing: 15, join: 9, "list-revalidation": 9, architecture: 7, captions: 4, session: 4,
-}));
-
 export interface TestFileEntry {
   readonly file: string;
   readonly bytes: number;
@@ -23,7 +16,7 @@ export function discoverUiTestEntries(uiDir: string | URL): TestFileEntry[] {
     .sort()
     .map((name) => ({
       file: `test/ui/${name}`,
-      bytes: (seconds.get(name.split(".")[0]) ?? 0) * 1024 || statSync(resolve(dirPath, name)).size,
+      bytes: statSync(resolve(dirPath, name)).size,
     }));
 }
 

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -20,6 +21,32 @@ function initTempRepo(prefix: string): string {
 }
 
 describe("verify project discovery and pre-push", () => {
+  it("forwards a running project's diagnostics before it exits", async (t) => {
+    const dir = initTempRepo("gfmfa-live-output-");
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const project = join(dir, "projects", "alpha");
+    mkdirSync(project, { recursive: true });
+    const script = `console.error("broken input");
+      setTimeout(() => process.exit(2), 5000);
+      setInterval(() => {
+        if (require("node:fs").existsSync("seen")) process.exit(1);
+      }, 20);`;
+    writeFileSync(
+      join(project, "verify.json"),
+      JSON.stringify({ command: [process.execPath, "-e", script] }),
+    );
+    const cli = spawn(process.execPath, [resolve("tools/repo.ts"), "test"], { cwd: dir });
+    let feedback = "";
+    cli.stderr.setEncoding("utf8").on("data", (chunk) => {
+      feedback += chunk;
+      if (feedback.includes("broken input")) writeFileSync(join(project, "seen"), "");
+    });
+    const [status] = await once(cli, "close");
+    assert.equal(status, 1);
+    assert.match(feedback, /projects\/alpha failed with exit code 1/);
+    assert.equal(feedback.match(/broken input/g)?.length, 1);
+  });
+
   it("fails verification on Biome warnings", async () => {
     const dir = initTempRepo("gfmfa-verify-biome-");
     try {

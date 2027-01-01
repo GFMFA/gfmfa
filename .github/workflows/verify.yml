@@ -7,13 +7,36 @@ on:
     types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft]
 
 concurrency:
-  group: verify-${{ github.event_name }}-${{ (github.event.action == 'edited' && !github.event.changes.base || github.event.action == 'converted_to_draft') && github.run_id || github.event.pull_request.number || github.run_id }}
+  group: >-
+    verify-${{ github.event_name }}-${{
+      (github.event.action == 'edited' && !github.event.changes.base || github.event.action == 'converted_to_draft')
+      && github.run_id || github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  pull-request:
+    if: github.event_name == 'pull_request'
+    concurrency:
+      group: pr-text-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - run: corepack pnpm --filter @gfmfa/tools... install --fail-if-no-match --frozen-lockfile --ignore-scripts
+      - run: node tools/repo.ts pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   repository:
     if: github.event.action != 'converted_to_draft' && (github.event.action != 'edited' || github.event.changes.base)
     runs-on: ubuntu-latest
@@ -67,51 +90,28 @@ jobs:
     if: needs.scope.outputs.hq == 'true'
     uses: ./.github/workflows/hq.yml
 
-  checks:
+  result:
+    # A skipped dynamic job exposes its expression as a check name.
+    # Validate the skip here without replacing the last code result.
     if: always()
     needs: [repository, scope, hq]
-    permissions:
-      contents: read
-      pull-requests: read
-      issues: read
-    strategy:
-      fail-fast: false
-      matrix:
-        check: ${{ fromJSON(github.event_name == 'push' && '["verify"]' || (github.event.action == 'edited' && !github.event.changes.base || github.event.action == 'converted_to_draft') && '["pull-request"]' || '["pull-request","verify"]') }}
-    name: ${{ matrix.check }}
-    runs-on: ${{ matrix.check == 'verify' && 'ubuntu-slim' || 'ubuntu-latest' }}
+    name: ${{ (github.event.action == 'edited' && !github.event.changes.base || github.event.action == 'converted_to_draft') && 'metadata-only' || 'verify' }}
+    runs-on: ubuntu-slim
     steps:
-      - name: Require every selected check
-        if: matrix.check == 'verify'
+      - name: Check the selected scope
         env:
           REPOSITORY: ${{ needs.repository.result }}
           SCOPE: ${{ needs.scope.result }}
           HQ: ${{ needs.hq.result }}
           REQUIRED: ${{ needs.scope.outputs.hq }}
         run: |
-          test "$REPOSITORY" = success
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "${{ github.event.pull_request.draft }}" != true ]; then
-            test "$SCOPE" = success
-            case "$REQUIRED:$HQ" in
-              true:success|false:skipped) ;;
+          if [ "${{ github.event.action == 'edited' && !github.event.changes.base || github.event.action == 'converted_to_draft' }}" = true ]; then
+            test "$REPOSITORY:$SCOPE:$HQ" = skipped:skipped:skipped
+          else
+            test "$REPOSITORY" = success
+            case "$SCOPE:$REQUIRED:$HQ" in
+              success:true:success|success:false:skipped) ;;
+              skipped::skipped) test "$GITHUB_EVENT_NAME" = push || test "${{ github.event.pull_request.draft }}" = true ;;
               *) echo "::error::HQ browser checks required=$REQUIRED result=$HQ"; exit 1 ;;
             esac
           fi
-      - if: matrix.check == 'pull-request'
-        uses: actions/checkout@v6
-      - if: matrix.check == 'pull-request'
-        uses: actions/setup-node@v6
-        with:
-          node-version: "24"
-      - if: matrix.check == 'pull-request'
-        run: corepack pnpm --filter @gfmfa/tools... install --fail-if-no-match --frozen-lockfile --ignore-scripts
-      - name: Check the current PR text, including edits made during tests
-        if: matrix.check == 'pull-request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ github.event.pull_request.number }}
-        shell: bash
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" \
-            | jq --arg repo "$GITHUB_REPOSITORY" '{repository: {full_name: $repo}, pull_request: .}' > "$RUNNER_TEMP/pr.json"
-          GITHUB_EVENT_PATH="$RUNNER_TEMP/pr.json" node tools/repo.ts pr

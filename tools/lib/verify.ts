@@ -117,9 +117,9 @@ function runProjectCommand(command: readonly string[], cwd: string): Promise<Com
   const env = stripGitEnv();
   const [bin, ...args] = command;
   if (bin === "pnpm") {
-    return runPnpmAsync(args, { cwd, env });
+    return runPnpmAsync(args, { cwd, env, live: true });
   }
-  return runTextAsync(bin, args, { cwd, env });
+  return runTextAsync(bin, args, { cwd, env, live: true });
 }
 
 export function discoverTestTasks(
@@ -140,6 +140,7 @@ export function discoverTestTasks(
           runTextAsync(process.execPath, ["--test", ...testFiles], {
             cwd: repoRoot,
             env: stripGitEnv(),
+            live: true,
           }),
       });
     }
@@ -165,7 +166,7 @@ export function discoverTestTasks(
     tasks.push({
       project: name,
       label: `projects/${name}`,
-      run: () => runPnpmAsync(["--dir", projectDir, "test"], { cwd: repoRoot, env: stripGitEnv() }),
+      run: () => runProjectCommand(["pnpm", "test"], projectDir),
     });
   }
 
@@ -180,25 +181,31 @@ export async function runTasksConcurrently(tasks: readonly VerifyTask[]): Promis
 
   async function worker(): Promise<void> {
     while (cursor < tasks.length) {
-      const task = tasks[cursor];
-      cursor += 1;
-      if (!task) break;
-      const res = await task.run();
-      if (res.returncode !== 0) {
-        failures.push(formatFailure(task.label, res));
+      const index = cursor++;
+      const task = tasks[index];
+      const start = performance.now();
+      console.log(`START: ${task.label}`);
+      try {
+        const result = await task.run();
+        if (result.returncode !== 0) failures[index] = formatFailure(task.label, result);
+      } catch (error) {
+        failures[index] = `${task.label} failed: ${String(error)}`;
       }
+      const stamp = `${task.label} (${((performance.now() - start) / 1000).toFixed(2)}s)`;
+      if (failures[index]) console.error(`FAIL: ${stamp}\n${failures[index]}`);
+      else console.log(`PASS: ${stamp}`);
     }
   }
 
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
-  return failures;
+  return failures.filter(Boolean);
 }
 
 export async function runTests(repoRoot: string): Promise<void> {
   const tasks = discoverTestTasks(repoRoot);
   const failures = await runTasksConcurrently(tasks);
   if (failures.length > 0) {
-    throw new RepoError(failures.join("\n\n"));
+    throw new RepoError(failures.join("\n\n"), 1, true);
   }
 }
 
@@ -323,6 +330,6 @@ export async function runVerify(repoRoot: string, baseline: Baseline = "local"):
 
   const allFailures = await runTasksConcurrently([...staticTasks, ...behavioralTasks]);
   if (allFailures.length > 0) {
-    throw new RepoError(allFailures.join("\n\n"));
+    throw new RepoError(allFailures.join("\n\n"), 1, true);
   }
 }
