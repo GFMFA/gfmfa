@@ -78,8 +78,7 @@ export async function call<K extends keyof Calls>(
   } catch {
     throw new NetworkError("网络连接中断，请检查网络后重试。");
   }
-  // A previous Worker rejects the optional field during a rollback. Retry the original read once.
-  if (response.status === 400 && name === "overview" && "usage" in input && input.usage === false)
+  if (shouldRetryOverview(name, input, response.status))
     return call(name, { ...input, usage: undefined });
   const scopeHeader = response.headers.get("x-hq-scope");
   const unreadHeader = response.headers.get("x-hq-unread");
@@ -98,6 +97,15 @@ export async function call<K extends keyof Calls>(
   if (ATTENTION_WRITES.has(name) && unreadHeader === null)
     window.dispatchEvent(new Event("hq-attention"));
   return response.json<Calls[K]["output"]>();
+}
+
+// A previous Worker rejects the optional field during a rollback. Retry the original read once.
+function shouldRetryOverview(
+  name: keyof Calls,
+  input: Calls[keyof Calls]["input"],
+  status: number,
+) {
+  return status === 400 && name === "overview" && "usage" in input && input.usage === false;
 }
 
 export function useTask() {
