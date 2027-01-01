@@ -65,7 +65,6 @@ export async function runPrePush(
   repoRoot: string,
   stdinRaw?: string,
   verifyFn: typeof runVerify = runVerify,
-  remote?: string,
 ): Promise<number> {
   const input = stdinRaw ?? readFileSync(0, "utf8");
   const updates = parsePrePushStdin(input);
@@ -78,18 +77,6 @@ export async function runPrePush(
     bases.push(remoteSha);
   }
   checkCleanWorkingTree(repoRoot);
-  const [only] = updates;
-  if (
-    remote === "origin" &&
-    updates.length === 1 &&
-    only?.remoteSha === ZERO_SHA &&
-    only.remoteRef.startsWith("refs/heads/") &&
-    only.remoteRef !== "refs/heads/main"
-  ) {
-    // A missing or unrelated tracking ref makes verify fall back to the full suite.
-    await verifyFn(repoRoot, { mergeBase: "refs/remotes/origin/main" });
-    return 0;
-  }
   await verifyFn(
     repoRoot,
     bases.every((base) => /^[0-9a-f]{40}$/.test(base) && base !== ZERO_SHA) ? bases : "all",

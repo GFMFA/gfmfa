@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { join, posix } from "node:path";
+import { join } from "node:path";
 import { checkBoundaries } from "./boundaries.ts";
 import { checkDocs, MARKDOWN_EXT_RE } from "./docs.ts";
 import {
@@ -51,11 +51,7 @@ export function discoverTsConfigs(repoRoot: string): string[] {
   return configs;
 }
 
-function readVerifyManifestCommand(
-  projectName: string,
-  manifestPath: string,
-  changes?: readonly string[],
-): string[] {
+function readVerifyManifestCommand(projectName: string, manifestPath: string): string[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -63,29 +59,21 @@ function readVerifyManifestCommand(
     const detail = err instanceof Error ? err.message : String(err);
     throw new RepoError(`projects/${projectName}/verify.json is invalid JSON: ${detail}`);
   }
-  const location = `projects/${projectName}/verify.json`;
-  function list(field: string, value: unknown): string[] {
-    if (
-      !Array.isArray(value) ||
-      value.length === 0 ||
-      !value.every((item) => typeof item === "string" && item.trim())
-    ) {
-      throw new RepoError(`${location} must define a non-empty "${field}" string array`);
-    }
-    return value;
+  if (!isRecord(parsed) || !Array.isArray(parsed.command) || parsed.command.length === 0) {
+    throw new RepoError(
+      `projects/${projectName}/verify.json must define a non-empty "command" string array`,
+    );
   }
-
-  if (!isRecord(parsed)) throw new RepoError(`${location} must be an object`);
-  const full = list("command", parsed.command);
-  const rule = parsed.whenOnly;
-  if (rule === undefined) return full;
-  if (!isRecord(rule)) throw new RepoError(`${location} "whenOnly" must be an object`);
-  const patterns = list("whenOnly.paths", rule.paths);
-  const focused = list("whenOnly.command", rule.command);
-  if (!changes?.length || changes.includes("verify.json")) return full;
-  return changes.every((file) => patterns.some((pattern) => posix.matchesGlob(file, pattern)))
-    ? focused
-    : full;
+  const command: string[] = [];
+  for (const item of parsed.command) {
+    if (typeof item !== "string" || !item.trim()) {
+      throw new RepoError(
+        `projects/${projectName}/verify.json "command" entries must be non-empty strings`,
+      );
+    }
+    command.push(item);
+  }
+  return command;
 }
 
 function hasPackageTestScript(projectName: string, pkgPath: string): boolean {
@@ -122,10 +110,7 @@ function runProjectCommand(command: readonly string[], cwd: string): Promise<Com
   return runTextAsync(bin, args, { cwd, env });
 }
 
-export function discoverTestTasks(
-  repoRoot: string,
-  projects?: ImpactScope["projects"],
-): VerifyTask[] {
+export function discoverTestTasks(repoRoot: string): VerifyTask[] {
   const tasks: VerifyTask[] = [];
   const toolsTestDir = join(repoRoot, "tools", "test");
   if (existsSync(toolsTestDir)) {
@@ -149,7 +134,7 @@ export function discoverTestTasks(
     const projectDir = join(repoRoot, "projects", name);
     const verifyManifest = join(projectDir, "verify.json");
     if (existsSync(verifyManifest)) {
-      const command = readVerifyManifestCommand(name, verifyManifest, projects?.get(name));
+      const command = readVerifyManifestCommand(name, verifyManifest);
       tasks.push({
         project: name,
         label: `projects/${name}`,
@@ -205,7 +190,7 @@ export async function runTests(repoRoot: string): Promise<void> {
 export type Baseline = "all" | "local" | "structural" | { readonly mergeBase: string } | string[];
 
 interface ImpactScope {
-  readonly projects: ReadonlyMap<string, readonly string[]>;
+  readonly projects: ReadonlySet<string>;
   readonly includeTools: boolean;
   readonly docsOnly: boolean;
 }
@@ -254,7 +239,7 @@ function impacted(root: string, baseline: Baseline): ImpactScope | undefined {
   const files = listChangedFiles(root, baseline);
   if (!files || files.length === 0 || hasWorkspaceDependency(root)) return;
   const knownProjects = new Set(discoverProjectDirs(root));
-  const projects = new Map<string, string[]>();
+  const projects = new Set<string>();
   let includeTools = false;
   for (const file of files) {
     if (file.startsWith(".github/")) return;
@@ -265,9 +250,7 @@ function impacted(root: string, baseline: Baseline): ImpactScope | undefined {
     }
     const parts = file.split("/");
     if (parts[0] !== "projects" || parts.length < 3 || !knownProjects.has(parts[1] ?? "")) return;
-    const paths = projects.get(parts[1]) ?? [];
-    paths.push(parts.slice(2).join("/"));
-    projects.set(parts[1], paths);
+    projects.add(parts[1]);
   }
   if (includeTools && projects.size > 0) return;
   return { projects, includeTools, docsOnly: !includeTools && projects.size === 0 };
@@ -311,7 +294,7 @@ export async function runVerify(repoRoot: string, baseline: Baseline = "local"):
   const behavioralTasks =
     baseline === "structural"
       ? []
-      : discoverTestTasks(repoRoot, scope?.projects).filter((task) => {
+      : discoverTestTasks(repoRoot).filter((task) => {
           if (!scope) return true;
           return task.project ? scope.projects.has(task.project) : scope.includeTools;
         });
