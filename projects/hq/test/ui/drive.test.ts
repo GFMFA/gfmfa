@@ -299,10 +299,17 @@ test("closing one upload batch names its files and leaves the next batch intact"
   assert.doesNotMatch(await page.locator("body").innerText(), /清单.txt|展签.png/);
 });
 
-// #107. Closing a tab can release a Playwright route, so interrupt at Drive before it accepts bytes.
+// #107. Closing a tab alone can still let the next upload finish during teardown.
 test("leaving during the first transfer retains the whole waiting batch", async (t) => {
   const { page, env } = await open(t);
-  google(t, { interrupt: 0, beforeInterrupt: () => page.close() });
+  const context = page.context();
+  google(t, {
+    interrupt: 0,
+    beforeInterrupt: async () => {
+      await context.setOffline(true);
+      await page.close();
+    },
+  });
   const drive = `${env.ORIGIN}/?tab=drive`;
   await page.goto(drive);
   const closed = page.waitForEvent("close");
@@ -310,7 +317,8 @@ test("leaving during the first transfer retains the whole waiting batch", async 
   const other = { ...file, name: "排队.txt", buffer: Buffer.from("second") };
   await page.getByLabel("上传文件", { exact: true }).setInputFiles([file, other]);
   await closed;
-  const resumed = await page.context().newPage();
+  await context.setOffline(false);
+  const resumed = await context.newPage();
   resumed.setDefaultTimeout(7000);
   await resumed.goto(drive);
   await resumed.getByLabel("重新选择先发.txt").waitFor();
