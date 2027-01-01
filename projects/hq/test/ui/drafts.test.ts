@@ -7,38 +7,49 @@ import { lock, publish } from "../../src/posts.ts";
 import { createSpace, membership } from "../../src/spaces.ts";
 import { trash } from "../../src/trash.ts";
 import { opening } from "../post-data.ts";
-import { google, png } from "../provider.ts";
+import { checksum, google, png } from "../provider.ts";
 import { bootstrap, colleague } from "../site.ts";
 import { capture, open, session, visit } from "./browser.ts";
 
-test("an attachment retry rereads the header but hashes the same File only once", async (t) => {
+test("attachment retries register the same bytes without rereading the selected file", async (t) => {
   const { page, env } = await open(t, true);
   google(t, { interrupt: 0 });
   await page.goto(env.ORIGIN);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("发新帖").click();
-  const reads = await page.evaluateHandle(() => {
-    const counts = { full: 0, header: 0 };
-    const read = Blob.prototype.arrayBuffer;
-    Blob.prototype.arrayBuffer = function () {
-      if (this instanceof File) counts.full++;
-      else if (this.size === 64) counts.header++;
-      return read.call(this);
-    };
-    return counts;
+  const picker = page.getByLabel("添加附件", { exact: true });
+  const reads = await picker.evaluateHandle((input: HTMLInputElement) => {
+    const count = { full: 0 };
+    input.addEventListener("change", () => {
+      const selected = input.files?.[0];
+      if (!selected) return;
+      const read = selected.arrayBuffer.bind(selected);
+      selected.arrayBuffer = () => {
+        count.full++;
+        return read();
+      };
+    });
+    return count;
   });
   await page.route("**/api/begin", (route) => route.abort("connectionreset"), { times: 1 });
   const file = { name: "说明.txt", mimeType: "text/plain", buffer: Buffer.alloc(128) };
-  await page.getByLabel("添加附件", { exact: true }).setInputFiles(file);
+  const first = page.waitForRequest("**/api/begin");
+  await picker.setInputFiles(file);
+  const request = (await first).postDataJSON();
+  assert.equal(request.sha256, checksum(file.buffer));
   const retry = button("重试上传");
+  const second = page.waitForRequest("**/api/begin");
   const interrupted = page.waitForResponse("**/upload/*");
   await retry.click();
+  assert.deepEqual((await second).postDataJSON(), request);
   assert.equal((await interrupted).status(), 503);
   const resumed = page.waitForResponse("**/api/resume");
   await retry.click();
-  assert.ok((await resumed).ok());
+  const response = await resumed;
+  assert.ok(response.ok());
+  assert.deepEqual(response.request().postDataJSON(), request);
   await page.getByRole("progressbar", { name: file.name }).waitFor({ state: "detached" });
-  assert.deepEqual(await reads.jsonValue(), { full: 1, header: 3 });
+  assert.equal((await reads.jsonValue()).full, 1);
 });
 
 // #107, local drafts and stories 31 and 42. Delay the actual final upload response.
@@ -96,7 +107,9 @@ test("a late photo upload cannot overwrite writing in a reopened reply", async (
     assert.equal(await body.innerText(), "改用乙图");
     assert.equal(await page.getByLabel("图片说明").inputValue(), "入口向北");
     const picker = page.getByLabel("重新选择布展.png");
-    await picker.setInputFiles({ ...photo, buffer: Buffer.alloc(photo.buffer.length) });
+    const changed = Buffer.from(photo.buffer);
+    changed[changed.length - 1] ^= 1;
+    await picker.setInputFiles({ ...photo, buffer: changed });
     await page.getByText(/文件不匹配/).waitFor();
     await picker.setInputFiles(photo);
     await button("发送回复").click();
