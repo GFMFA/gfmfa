@@ -302,11 +302,18 @@ test("closing one upload batch names its files and leaves the next batch intact"
 // #107. Closing a tab can release a Playwright route, so interrupt at Drive before it accepts bytes.
 for (let i = 0; i < 14; i++) test(`drive probe ${i}`, async (t) => {
   const { page, env } = await open(t);
-  google(t, { interrupt: 0, beforeInterrupt: () => page.close() });
+  async function observe(where: string) {
+    const rows = await env.DB.prepare("SELECT id, name, handle_id FROM upload_transfers").all();
+    console.log(where, i, JSON.stringify(rows.results));
+  }
+  google(t, { interrupt: 0, beforeInterrupt: async () => {
+    await observe("at-interrupt");
+    await page.close();
+  } });
   const drive = `${env.ORIGIN}/?tab=drive`;
   await page.goto(drive);
   page.on("response", (r) => {
-    if (r.url().endsWith("/api/begin")) console.log("begin probe", i, r.status());
+    if (r.url().endsWith("/api/begin")) console.log("begin probe", i, r.status(), r.request().postData());
   });
   page.on("request", (r) => {
     if (r.url().includes("/upload/")) console.log("upload probe", i, r.url());
@@ -326,6 +333,7 @@ for (let i = 0; i < 14; i++) test(`drive probe ${i}`, async (t) => {
   try {
     await resumed.getByLabel("重新选择排队.txt").setInputFiles(other);
   } catch (err) {
+    await observe("at-failure");
     console.log("failed probe", i, await resumed.locator("body").innerText());
     throw err;
   }
