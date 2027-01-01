@@ -1,4 +1,4 @@
-name: Pull Request
+name: Review
 
 on:
   pull_request:
@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   pull-request:
+    name: Description and evidence
     concurrency:
       group: pr-text-${{ github.event.pull_request.number }}
       cancel-in-progress: true

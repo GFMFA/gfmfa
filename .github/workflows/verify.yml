@@ -1,6 +1,6 @@
-name: Verify
+name: CI
 run-name: >-
-  ${{ (github.event.action == 'edited' && !github.event.changes.base || github.event.action == 'converted_to_draft') && 'Review' || 'Verify' }}
+  ${{ (github.event.action == 'edited' && !github.event.changes.base || github.event.action == 'converted_to_draft') && 'PR edit' || 'Verify' }}
   ${{ github.event.pull_request.number || github.ref }} @ ${{ github.sha }} ${{ github.event.pull_request.draft && 'draft' || 'ready' }}
 
 on:
@@ -21,6 +21,7 @@ jobs:
   # A later edit replaces the visible check suite in the merge box.
   # Reuse only the code verdict for this PR's exact test merge.
   previous:
+    name: Check prior result
     if: (github.event.action == 'edited' && !github.event.changes.base || github.event.action == 'converted_to_draft')
     permissions:
       actions: read
@@ -35,18 +36,20 @@ jobs:
           script: |
             const pr = context.payload.pull_request;
             const { data } = await github.rest.actions.listWorkflowRuns({
-              ...context.repo, workflow_id: 'verify.yml', event: 'pull_request', head_sha: pr.head.sha
+              ...context.repo, workflow_id: 'verify.yml', event: 'pull_request', head_sha: pr.head.sha, per_page: 100
             });
             const title = `Verify ${pr.number} @ ${context.sha} ${pr.draft ? 'draft' : 'ready'}`;
-            const run = data.workflow_runs.find(r => r.display_title === title && r.id < context.runId);
+            const run = data.workflow_runs.find(r => r.display_title === title);
             if (!run || run.status !== 'completed') return 'missing';
             core.info(`Checking ${run.html_url} for ${context.sha}`);
             const { data: { jobs } } = await github.rest.actions.listJobsForWorkflowRun({
               ...context.repo, run_id: run.id
             });
-            return jobs.find(j => j.name === 'verify')?.conclusion || 'missing';
+            const gate = jobs.find(job => job.name === 'Affected projects');
+            return ['success', 'failure'].includes(gate?.conclusion) ? gate.conclusion : 'missing';
 
   repository:
+    name: Repository checks
     needs: previous
     if: ${{ !cancelled() && (needs.previous.result == 'skipped' || needs.previous.outputs.verdict == 'missing') }}
     runs-on: ubuntu-latest
@@ -72,6 +75,7 @@ jobs:
           fi
 
   scope:
+    name: Select browser tests
     needs: previous
     if: >-
       !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft &&
@@ -99,11 +103,13 @@ jobs:
           fi
 
   hq:
+    name: HQ
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.hq == 'true' }}
     uses: ./.github/workflows/hq.yml
 
   verify:
+    name: Affected projects
     if: always()
     needs: [previous, repository, scope, hq]
     runs-on: ubuntu-slim
