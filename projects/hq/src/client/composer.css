@@ -128,7 +128,18 @@ dialog:has(.compose) {
   width: min(334px, calc(100vw - 32px));
   max-height: min(320px, 45dvh);
 }
-.target .popover > .citation-option {
+/* Use the same root line height for groups and buttons, including while offscreen. */
+.citation-page {
+  --citation-height: max(42px, 1rlh + 18px);
+  @media (max-width: 767px), (pointer: coarse) {
+    --citation-height: max(44px, 1rlh + 18px);
+  }
+  display: block;
+  overflow-clip-margin: 4px;
+  content-visibility: auto;
+}
+.target .popover .citation-option {
+  block-size: var(--citation-height);
   display: flex;
   gap: 10px;
   align-items: baseline;

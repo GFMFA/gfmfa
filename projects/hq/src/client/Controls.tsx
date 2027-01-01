@@ -369,7 +369,7 @@ export function Popover({
   const ref = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLSpanElement>(null);
   const menuGlide = glideHandlers(
-    ":scope > button:enabled, :scope > .extra-formats > button:enabled",
+    ":scope > button:enabled, :scope > :is(.extra-formats, .citation-page) > button:enabled",
   );
   useLayoutEffect(() => {
     if (open !== undefined) panel.current?.togglePopover(open);

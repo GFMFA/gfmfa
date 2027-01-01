@@ -211,6 +211,7 @@ button.irreversible:enabled {
   .row-hit,
   .picker button,
   .popover > button,
+  .citation-page > button:is(:hover, :active, [data-touch]),
   .popover nav a,
   .destinations > a,
   .switch button

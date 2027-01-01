@@ -91,6 +91,50 @@ test("a heading shortcut in a reply leaves no picker open, and citation dismissa
   assert.match(await body.innerText(), /出发\s*清晨六点/);
 });
 
+test("loading the rest of a long Post keeps the focused citation selectable", async (t) => {
+  const { page, body, button } = await writing(t);
+  const release = Promise.withResolvers<void>();
+  const loading = page.getByRole("status").filter({ hasText: "正在读取引用" });
+  await page.route(
+    "**/api/citations",
+    async (route) => {
+      const response = await route.fetch();
+      const rows = await response.json();
+      const replies = Array.from({ length: 256 }, (_, i) => ({
+        id: crypto.randomUUID(),
+        seq: i + 2,
+        summary: `渡口记录 ${i + 2}`,
+      }));
+      await release.promise;
+      await route.fulfill({ json: [...rows, ...replies] });
+    },
+    { times: 1 },
+  );
+  try {
+    await button("# 帖内引用").click();
+    await button("引用 #1").waitFor();
+    await loading.waitFor();
+    await page.keyboard.press("Tab");
+  } finally {
+    release.resolve();
+  }
+  await button("引用 #257").waitFor();
+  await button("引用 #2").waitFor();
+  await loading.waitFor({ state: "detached" });
+  assert.ok(
+    await button("引用 #1").evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return (
+        el === document.activeElement &&
+        el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+      );
+    }),
+  );
+  await page.keyboard.press("Enter");
+  assert.equal((await body.innerText()).trim(), "#1");
+  assert.ok(await body.evaluate((el) => el === document.activeElement));
+});
+
 test("adjacent citations have separate targets without changing the sentence or shifting the editor", async (t) => {
   const { page, button, body } = await writing(t, true);
   await body.fill("比较");

@@ -6,6 +6,7 @@ import { ErrorText, FormDialog, hidePopover, MoreIcon, Popover } from "./Control
 import { useReturnToWriting } from "./draft.ts";
 import { type EditorStyles, format, insert, plainTextOnly, relabel, tokens } from "./editor.ts";
 import { Picker } from "./Picker.tsx";
+import { PostCitations } from "./PostCitations.tsx";
 import { glideHandlers, Icon } from "./ui.tsx";
 
 type Trigger = "" | "@" | "#" | "link";
@@ -116,44 +117,6 @@ function Web({
 
 type References = Options & { entries: Entry[]; replyingTo?: string };
 
-function Citations({
-  post,
-  before,
-  entries,
-  replyingTo,
-  editor,
-  setPicker,
-}: References & { post: string }) {
-  const list = useLoad("citations", { id: post, before });
-  const available = (list.data ?? entries).toSorted((a, b) => b.seq - a.seq);
-  const addressed = available.findIndex((row) => row.id === replyingTo);
-  if (addressed > 0) available.unshift(...available.splice(addressed, 1));
-  return (
-    <>
-      <ErrorText message={list.error} retry={list.reload} />
-      {available.map((row) => (
-        <button
-          type="button"
-          key={row.id}
-          className="citation-option"
-          aria-label={`引用 #${row.seq}`}
-          onClick={() => {
-            setPicker("");
-            if (editor.current)
-              insert(editor.current, { kind: "citation", entry: row.id }, `#${row.seq}`, true);
-          }}
-        >
-          <span>#{row.seq}</span>
-          <span>{row.summary}</span>
-        </button>
-      ))}
-      {!available.length && !list.error && (
-        <span>{list.data ? "没有可引用的内容。" : "正在读取引用…"}</span>
-      )}
-    </>
-  );
-}
-
 const formats = [
   ["bold", "加粗", "M6 10h5.5a3.3 3.3 0 1 0 0-6.6H6v13.2h6a3.3 3.3 0 0 0 0-6.6h-1"],
   ["italic", "斜体", "M9 3.5h7M4 16.5h7M12 3.5l-4 13"],
@@ -262,7 +225,17 @@ export function Insert(
               }}
               onEscape={close}
             >
-              {picker === "#" && <Citations {...options} post={post} />}
+              {picker === "#" && (
+                <PostCitations
+                  {...options}
+                  post={post}
+                  select={(entry, seq) => {
+                    setPicker("");
+                    if (editor.current)
+                      insert(editor.current, { kind: "citation", entry }, `#${seq}`, true);
+                  }}
+                />
+              )}
             </Popover>
           </fieldset>
         )}
