@@ -345,7 +345,8 @@ test("readers can step past a photo while its current Drive access is still load
   assert.ok(held.length, "The second photo must still be awaiting access");
   for (const request of held) {
     const response = await request.response();
-    assert.ok(response && response.ok());
+    assert.ok(response);
+    assert.ok(response.ok());
     assert.equal(await response.finished(), null);
   }
   await dialog.getByRole("img", { name: "03.png" }).evaluate((el: HTMLImageElement) => el.decode());

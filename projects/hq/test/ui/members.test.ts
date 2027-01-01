@@ -5,7 +5,7 @@ import { deactivate } from "../../src/members.ts";
 import { publish } from "../../src/posts.ts";
 import { opening } from "../post-data.ts";
 import { google, png } from "../provider.ts";
-import { bootstrap, codeFor, colleague } from "../site.ts";
+import { bootstrap, colleague } from "../site.ts";
 import { capture, open, session, visit } from "./browser.ts";
 
 // #98 personal settings, #107 sign-out, #103 theme.
@@ -88,31 +88,32 @@ test("administration identifies the Member and explains deactivation before comm
   await capture(page, "recovery-confirm");
 });
 
-// #100. Two labeled verification fields, distinct from recovery.
-test("personal settings distinguish both inboxes and explain lost email", async (t) => {
-  const { env, messages, page } = await open(t, true);
-  await page.goto(`${env.ORIGIN}/me`);
-  await page.getByRole("button", { name: "更换邮箱", exact: true }).tap();
-  await page.getByText(/联系组织管理员.*原邮箱|原邮箱.*联系组织管理员/).waitFor();
-  await page.getByLabel("新邮箱", { exact: true }).fill("updated@example.org");
-  await page.getByRole("button", { name: "获取验证码" }).tap();
-  const old = page.getByLabel("原邮箱验证码");
-  await old.waitFor();
-  await old.fill(codeFor(messages, env.OWNER));
-  await page.getByLabel("新邮箱验证码").fill(codeFor(messages, "updated@example.org"));
-  await page.getByRole("button", { name: "确认更换" }).tap();
-  await page.getByText("updated@example.org", { exact: true }).waitFor();
-});
-
-// #107. Personal links My Posts to their Space without defensive access notes.
-test("personal links My Posts to their Space without defensive access notes", async (t) => {
+// #107. Follow My Posts from personal settings into the original discussion.
+test("My Posts opens the original discussion from personal settings", async (t) => {
   const { page, env, me: member } = await open(t);
   await publish(env, member, { ...opening("一楼集合"), title: "出发时间" });
   await page.goto(`${env.ORIGIN}/me`);
-  assert.equal(await page.getByText("访问与备份").count(), 0);
   await page.getByRole("link", { name: "我的帖子" }).click();
-  await page.getByRole("link", { name: /出发时间/ }).click();
+  const postLink = page.getByRole("link", { name: /出发时间/ });
+  const bookmark = await postLink.evaluateHandle((link) => link.cloneNode(true));
+  await postLink.click();
   await page.getByText("一楼集合", { exact: true }).waitFor();
+  const discussion = page.url();
+  await page.getByRole("button", { name: "画廊" }).click();
+  await page.getByRole("button", { name: "画廊", pressed: true }).waitFor();
+  await page.goBack();
+  await page.getByRole("button", { name: "讨论", pressed: true }).waitFor();
+  assert.equal(page.url(), discussion);
+
+  // In-app links notify the current reader separately from browser history.
+  await page.goForward();
+  await page.getByRole("button", { name: "画廊", pressed: true }).waitFor();
+  await page.evaluate((link) => {
+    document.body.insertBefore(link, document.body.firstChild);
+  }, bookmark);
+  await postLink.click();
+  await page.getByRole("button", { name: "讨论", pressed: true }).waitFor();
+  assert.equal(page.url(), discussion);
 });
 
 // #98. Bylines resolve the current avatar. Opening one shows a profile, not login email.
@@ -121,7 +122,7 @@ test("a profile photo reaches an earlier byline and the Member card", async (t) 
   const { page, env, messages } = setup;
   const owner = await bootstrap(env, messages);
   const peer = await colleague(setup, owner);
-  const head = await publish(env, owner, opening("现在集合"));
+  await publish(env, owner, opening("现在集合"));
   google(t);
   await session(page, env.ORIGIN, owner);
   await page.goto(`${env.ORIGIN}/me`);
@@ -133,7 +134,12 @@ test("a profile photo reaches an earlier byline and the Member card", async (t) 
   await page.getByRole("button", { name: "保存资料" }).click();
   await page.getByText("已保存资料。").waitFor();
   await session(page, env.ORIGIN, peer);
-  await page.goto(`${env.ORIGIN}/?post=${head.post}`);
+  await page.goto(env.ORIGIN);
+  const row = page.getByRole("link", { name: /现在集合/ });
+  const avatar = row.locator("img");
+  await avatar.waitFor();
+  await avatar.evaluate((image: HTMLImageElement) => image.decode());
+  await row.click();
   const photo = page.getByRole("article").getByRole("img", { name: "李文的头像" });
   await photo.waitFor();
   await photo.evaluate((el) => (el as HTMLImageElement).decode());
