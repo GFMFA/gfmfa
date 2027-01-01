@@ -6,6 +6,7 @@
 - **Projects**: each project lives self-contained under `projects/<name>/`.
   - **TypeScript and JavaScript projects**: add `package.json` declaring every direct dependency explicitly, use `workspace:*` for sibling packages, add `tsconfig.json` for typecheck coverage and `scripts.test` or `verify.json` for tests, run `pnpm install` to update `pnpm-lock.yaml`, and verify with `pnpm run verify`.
   - **Non-Node projects**: omit `package.json` and manage tooling inside the project. Define a `command` argument array in `verify.json` that runs from `projects/<name>/` on the standard CI runner. Put checks that need extra setup in the project workflow.
+  - **Project test selection**: A project can declare a full `command` in `verify.json` and an optional `whenOnly` with project-relative `paths` globs and its own `command`. The smaller command runs only when every changed project input matches. Keep the paths narrow and update them when dependencies change. Full verification and `pnpm test` always use the full command.
 
 ## Issues
 

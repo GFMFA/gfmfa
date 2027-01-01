@@ -15,7 +15,7 @@ Use Node.js 24 and the repository's pinned pnpm. Install dependencies with `pnpm
 
 The browser tests use local HTTPS, synthetic identities and a test inbox. Set `HQ_SCREENSHOTS` to an existing private directory to keep selected screenshots. [Provider examples](test/provider.ts) document the Drive exchanges. Use the [release verification record](https://github.com/GFMFA/gfmfa/issues/107#issuecomment-8162802426) for checks that require live services and a phone.
 
-Run `pnpm run verify` at the repository root before delivery.
+Run `pnpm run verify` at the repository root before delivery. For edits confined to the client and browser test cases, [the project check](verify.json) typechecks and builds HQ. Neither check exercises the interface. In `projects/hq`, run the matching Chromium cases against the fresh build, for example `node --test --test-name-pattern "an invited Member joins" test/ui/join.test.ts`. Ready pull requests run the complete browser suite. Changes to shared code, fixtures, migrations or configuration run the full HQ suite. Keep the narrower selection aligned with what the Worker and its tests import.
 
 ## Find the relevant contract
 

@@ -7,7 +7,9 @@ on:
     paths: &hq-paths
       - projects/hq/**
       - "!projects/hq/**/*.md"
+      - "!projects/hq/**/*.markdown"
       - "!projects/hq/tools/**"
+      - "!projects/hq/verify.json"
       - "!projects/hq/test/*.test.ts"
       - package.json
       - pnpm-lock.yaml
