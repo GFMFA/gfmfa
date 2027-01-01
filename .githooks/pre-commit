@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+# Biome selects staged paths but reads the working copy. Leave split edits to verification.
+biome=node_modules/@biomejs/biome/bin/biome
+if [ -f "$biome" ] && git diff --quiet --; then
+  exec node "$biome" check --staged --error-on-warnings --no-errors-on-unmatched
+fi
