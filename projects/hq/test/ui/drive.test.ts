@@ -109,6 +109,24 @@ test("real browser exchanges a separate cookie for grid thumbnails, full images 
   );
 });
 
+test("a document-only Drive grid shows file icons without requesting media", async (t) => {
+  const { page, env, me } = await open(t);
+  google(t);
+  await stored(env, me, "说明书.pdf", Buffer.from("%PDF-1.7\n%%EOF"));
+  await stored(env, me, "清单.png", Buffer.from("plain text"));
+  const media: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.origin === env.MEDIA_ORIGIN || url.pathname === "/api/mediaCode")
+      media.push(url.pathname);
+  });
+  await page.goto(`${env.ORIGIN}/?tab=drive&layout=grid`);
+  for (const name of ["预览说明书.pdf", "预览清单.png"]) {
+    await page.getByRole("button", { name }).locator("svg").waitFor();
+  }
+  assert.deepEqual(media, []);
+});
+
 // #160: PDFs serve as isolated downloads without inline iframe preview or allow-scripts CSP.
 test("PDF files download as isolated attachments without inline iframe preview", async (t) => {
   const { page, env, me: orgAdmin } = await open(t);

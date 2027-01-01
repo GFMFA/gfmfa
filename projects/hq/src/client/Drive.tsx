@@ -365,10 +365,11 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
                   >
                     {layout === "grid" && (
                       <span className="tile">
-                        <Thumb
-                          asset={file}
-                          fallback={<Glyph folder={false} image={file.mime.startsWith("image/")} />}
-                        />
+                        {file.mime.startsWith("image/") ? (
+                          <Thumb asset={file} fallback={<Glyph folder={false} image />} />
+                        ) : (
+                          <Glyph folder={false} />
+                        )}
                       </span>
                     )}
                     <span className="row">
