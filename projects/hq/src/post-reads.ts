@@ -11,7 +11,7 @@ import {
   toDriveItem,
   toMember,
 } from "./database.ts";
-import { PROFILE_EDITS_SQL, profileDigest } from "./directory.ts";
+import { PROFILE_CHECK_SQL, profileDigest } from "./directory.ts";
 import { type Asset, HANDLE_COLS, type HandleRow, toHandle } from "./handles.ts";
 import {
   ENTRY_COLS,
@@ -365,7 +365,7 @@ export async function changes(
         through,
         after,
       ),
-      r.sql(PROFILE_EDITS_SQL, through),
+      r.sql(PROFILE_CHECK_SQL, through),
     ];
     if (versionIds.length) {
       stmts.push(

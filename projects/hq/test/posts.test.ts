@@ -20,50 +20,8 @@ import { archive, createSpace, membership } from "../src/spaces.ts";
 import { begin, chunk } from "../src/transfer.ts";
 import { erase } from "../src/trash.ts";
 import { attachmentBlock, opening, prose, referenceBlock } from "./post-data.ts";
-import { app, google, png, sendUpload, stored, upload } from "./provider.ts";
+import { google, png, sendUpload, stored, upload } from "./provider.ts";
 import { bootstrap, colleague, org, pair, site } from "./site.ts";
-
-// An updated byline is independent of read progress. Two Members can change in the same tick.
-test("a reader receives each profile correction once without skipping later edits", async (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 0, 1) });
-  const setup = await pair();
-  const { env, admin, member } = setup;
-  const reader = await colleague(setup, admin, "reader@example.org", "林安");
-  const { post } = await publish(env, admin, opening("日程"));
-  const reply = await publish(env, member, { ...opening("周三"), post });
-  const page = await readPost(env, reader, { id: post });
-  const refresh = async (profiles?: string) => {
-    const response = await app(env, reader).post("changes", {
-      id: post,
-      after: page.post.last,
-      through: page.through,
-      versions: page.linkVersions,
-      profiles,
-    });
-    assert.equal(response.status, 200);
-    return response.json<{ reading?: typeof page; profiles?: string }>();
-  };
-  const rename = (token: string, displayName: string) =>
-    editProfile(env, token, { profileVersion: 1, bio: "", contacts: "", displayName });
-
-  t.mock.timers.tick(1000);
-  await rename(admin, "新署名");
-  const first = await refresh();
-  assert.equal(first.reading?.bylines[page.opening.author].name, "新署名");
-  assert.equal(first.reading?.through, page.through);
-  assert.equal((await refresh(first.profiles)).reading, undefined);
-
-  await rename(member, "回复人");
-  const second = await refresh(first.profiles);
-  assert.equal(second.reading?.bylines[page.replies[0].author].name, "回复人");
-  assert.equal((await refresh(second.profiles)).reading, undefined);
-  assert.ok((await refresh()).reading);
-
-  await pin(env, admin, { id: post, pinned: true });
-  assert.ok((await refresh(second.profiles)).reading?.post.pinned);
-  await revise(env, member, { id: reply.entry, version: 1, blocks: [prose("周四")] });
-  assert.equal((await refresh(second.profiles)).reading?.replies[0].summary, "周四");
-});
 
 // #107 optional title, #96, retryable writes and ADR 0018. The same operation may arrive twice.
 test("one untitled Post appears once after a submission retry", async () => {

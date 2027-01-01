@@ -14,16 +14,18 @@ import { memberTx } from "./scope.ts";
 import { digest } from "./secrets.ts";
 import { attribution } from "./view-index.ts";
 
-const maxProfileEdits = 100;
+const maxProfiles = 100;
 
-export const PROFILE_EDITS_SQL = `SELECT m.id, m.updated_at, ${attribution}
-  FROM members m WHERE m.updated_at > ? ORDER BY m.updated_at LIMIT ${maxProfileEdits + 1}`;
+// A delayed write can commit with a timestamp below the reader's progress.
+// Use the index only to decide whether a full byline comparison is needed.
+export const PROFILE_CHECK_SQL = `SELECT m.id, ${attribution}
+  FROM members m ORDER BY m.id
+  LIMIT CASE WHEN EXISTS (SELECT 1 FROM members WHERE updated_at > ?)
+    THEN ${maxProfiles + 1} ELSE 0 END`;
 
-// Profile edits do not advance reading progress. A timestamp alone can miss
-// another Member's edit committed in the same tick or out of order.
-export function profileDigest(env: Env, post: string, scope: string, edits: D1Result) {
-  if (!edits.results.length || edits.results.length > maxProfileEdits) return undefined;
-  return digest(env.KEY, "post-profiles", post, scope, JSON.stringify(edits.results));
+export function profileDigest(env: Env, post: string, scope: string, profiles: D1Result) {
+  if (!profiles.results.length || profiles.results.length > maxProfiles) return undefined;
+  return digest(env.KEY, "post-profiles", post, scope, JSON.stringify(profiles.results));
 }
 
 export async function people(members: Member[]) {
