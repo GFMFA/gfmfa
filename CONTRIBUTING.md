@@ -39,7 +39,7 @@ Run `pnpm run verify` at the root for staged, unstaged and untracked changes. [T
 
 [Pre-push](tools/lib/pre-push.ts) requires a clean working tree and checks that each pushed commit matches `HEAD`. It compares against the previous remote tips. For a single new feature branch on `origin`, it uses the common ancestor with `origin/main`. It runs all checks if it cannot determine the range and skips pushes that only delete refs.
 
-[Verify](.github/workflows/verify.yml) compares pull requests with their base and pushes to `main` with the previous tip. [Pull request](.github/workflows/pull-request.yml) checks the title, body and acceptance items in linked closing issues.
+[Verify](.github/workflows/verify.yml) reports two required checks. `pull-request` checks the current title, body and acceptance items in linked closing issues. `verify` checks the proposed merge against its base, including any selected browser suites. Editing only the title or body reruns `pull-request`. Changing the base reruns both. Pushes to `main` compare against the previous tip.
 
 Use separate path filters for project tests and deployments. Run browser suites when a pull request leaves draft and require them to pass before deployment in the same workflow. Document the checks and release procedure in the project directory.
 
