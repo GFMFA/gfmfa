@@ -16,6 +16,7 @@ import {
   ENTRY_COLS,
   type EntryRow,
   parsePostBase,
+  postBaseOptions,
   postBaseStmts,
   type Query,
   readPage,
@@ -163,16 +164,7 @@ export async function posts(
 
 export async function readPost(env: Env, token: string, query: Query) {
   return readConsistent(env, async (r) => {
-    const narrowView =
-      query.view === "gallery" || (query.view === "table" && !!(query.filter ?? "").trim())
-        ? query.view
-        : undefined;
-    const defaultOldest =
-      (!query.view || query.view === "discussion") &&
-      (!query.order || query.order === "oldest") &&
-      !query.cursor &&
-      !query.target;
-    const options = { narrowView, defaultOldest } as const;
+    const options = postBaseOptions(query);
     const wave1 = await r.batch([
       r.actor(token),
       r.sql(`SELECT ${POST_COLS} FROM posts WHERE id = ?`, query.id),

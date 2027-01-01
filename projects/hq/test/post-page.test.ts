@@ -96,6 +96,65 @@ test("the first discussion page keeps off-page replies, reactions and attachment
   await checkPage(30);
 });
 
+test("flat Post pages seek in either direction without reading every Entry and reaction", async () => {
+  const { env, admin, member } = await pair();
+  const author = (await home(env, admin)).me.id;
+  const { post, entry } = await publish(env, admin, opening("排期"));
+  await env.DB.batch([
+    env.DB.prepare(
+      `WITH RECURSIVE ids(i) AS (VALUES(2) UNION ALL SELECT i + 1 FROM ids WHERE i < 1501)
+       INSERT INTO entries(id, post_id, space_id, seq, author_id, blocks, created_at, published_at, updated_at)
+       SELECT printf('00000001-0000-4000-8000-%012d', i), ?, 'commons', i, ?, ?, 1, 1, 1 FROM ids`,
+    ).bind(post, author, JSON.stringify(opening("收到").blocks)),
+    env.DB.prepare("UPDATE posts SET last_seq = 1501 WHERE id = ?").bind(post),
+    env.DB.prepare(
+      `INSERT INTO reactions(entry_id, member_id, symbol, post_id, space_id)
+       SELECT id, ?, '👍', post_id, space_id FROM entries WHERE post_id = ?`,
+    ).bind(author, post),
+  ]);
+
+  const measured = observeReads(env, (results) => {
+    for (const result of results) assert.ok(result.meta.rows_read < 500, "scanned the Post");
+  });
+  for (const order of ["oldest", "newest"] as const) {
+    for (const view of ["discussion", "table"] as const) {
+      const query = { id: post, view, order, filter: " " };
+      const page = (cursor?: string) => readPost(measured, member, { ...query, cursor });
+      const first = await page();
+      assert.equal(first.opening.id, entry);
+      assert.equal(first.replies[0].seq, order === "oldest" ? 2 : 1501);
+      assert.equal(first.previous, undefined);
+      assert.ok(first.next);
+      const middle = await readPost(env, member, {
+        ...query,
+        target: "00000001-0000-4000-8000-000000000750",
+      });
+      assert.ok(middle.next);
+      const following = await page(middle.next);
+      assert.equal(following.reactions.length, 31);
+      assert.equal(following.replies[0].seq, order === "oldest" ? 765 : 735);
+      assert.ok(following.previous);
+      assert.deepEqual(await page(following.previous), middle);
+    }
+  }
+
+  const newest = { id: post, order: "newest" as const };
+  const first = await readPost(measured, member, newest);
+  await erase(env, admin, {
+    id: first.replies[29].id,
+    kind: "entry",
+    confirm: true,
+    fromTrash: false,
+  });
+  const next = await readPost(measured, member, { ...newest, cursor: first.next });
+  assert.equal(next.count, 1499);
+  assert.equal(next.replies[0].seq, 1471);
+  const back = await readPost(measured, member, { ...newest, cursor: next.previous });
+  assert.equal(back.replies.length, 29);
+  assert.equal(back.previous, undefined);
+  assert.ok(back.next);
+});
+
 test("an attachment-heavy page resolves its final handle within the D1 binding limit", async (t) => {
   const { env, admin, member } = await pair();
   google(t);
