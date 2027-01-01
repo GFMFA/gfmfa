@@ -7,16 +7,10 @@ type Home = NonNullable<Start["home"]>;
 
 const revoked = new Set<string>();
 
-function removeStale(storage: Storage, kind: string, home?: Home) {
-  for (const key of Object.keys(storage)) {
-    const [type, member, space, since] = key.split(":");
-    if (
-      type === kind &&
-      (member !== home?.me.id ||
-        !home?.spaces.some((s) => s.id === space && String(s.accessSince) === since))
-    )
-      storage.removeItem(key);
-  }
+function accessBySpace(home: Home) {
+  const access = new Map<string, number>();
+  for (const space of home.spaces) access.set(space.id, space.accessSince);
+  return access;
 }
 
 export function deviceStorage<T>(access: () => T) {
@@ -35,10 +29,21 @@ export function deviceStorage<T>(access: () => T) {
 }
 
 export function cleanDrafts(home?: Home) {
-  deviceStorage(() => removeStale(localStorage, "draft", home));
-  deviceStorage(() =>
-    home ? removeStale(sessionStorage, "filter", home) : sessionStorage.clear(),
-  );
+  let access: Map<string, number> | undefined;
+  function removeStale(storage: Storage, kind: string) {
+    for (const key of Object.keys(storage)) {
+      const [type, member, space, since] = key.split(":");
+      if (type !== kind) continue;
+      if (home && member === home.me.id) {
+        access ??= accessBySpace(home);
+        const start = access.get(space);
+        if (start !== undefined && String(start) === since) continue;
+      }
+      storage.removeItem(key);
+    }
+  }
+  deviceStorage(() => removeStale(localStorage, "draft"));
+  deviceStorage(() => (home ? removeStale(sessionStorage, "filter") : sessionStorage.clear()));
 }
 
 const removedPosts = new Set<string>();
@@ -61,13 +66,9 @@ export function canSave(space: string, post?: string) {
 }
 
 function markLost(previous: Home, current: Home) {
-  const changed = current.me.id !== previous.me.id;
+  const access = previous.me.id === current.me.id ? accessBySpace(current) : undefined;
   for (const old of previous.spaces) {
-    if (
-      changed ||
-      !current.spaces.some((s) => s.id === old.id && s.accessSince === old.accessSince)
-    )
-      revoked.add(old.id);
+    if (access?.get(old.id) !== old.accessSince) revoked.add(old.id);
   }
 }
 

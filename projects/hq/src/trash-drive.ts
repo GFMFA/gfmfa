@@ -107,6 +107,20 @@ async function descendants(tx: Change, root: DriveItem) {
   return rows;
 }
 
+function* itemGroups<T>(items: T[]) {
+  // Keep each UUID array below D1's 2 MB string limit without splitting the transaction.
+  const groupSize = 25_000;
+  for (let start = 0; start < items.length; start += groupSize) {
+    yield items.slice(start, start + groupSize);
+  }
+}
+
+function* itemIdGroups(items: DriveItem[]) {
+  for (const group of itemGroups(items)) {
+    yield JSON.stringify(group.map((item) => item.id));
+  }
+}
+
 async function treeAuthority(tx: Change, me: Member, root: DriveItem) {
   const space = await access(tx, me, root.space);
   writable(space);
@@ -115,19 +129,42 @@ async function treeAuthority(tx: Change, me: Member, root: DriveItem) {
   const tree = await descendants(tx, root);
   const moderation = tree.some((item) => item.creator !== me.id);
   if (!governs) {
-    const priority = await tx
-      .sql(
-        "SELECT 1 FROM trash_items WHERE id IN (SELECT value FROM json_each(?)) AND steward = 1 LIMIT 1",
-        JSON.stringify(tree.map((item) => item.id)),
-      )
-      .first();
-    requireThat(
-      !moderation && !priority,
-      "包含其他成员的内容或由空间负责人移除的项目，请联系空间负责人。",
-      403,
-    );
+    for (const ids of itemIdGroups(tree)) {
+      const priority = await tx
+        .sql(
+          "SELECT 1 FROM trash_items WHERE id IN (SELECT value FROM json_each(?)) AND steward = 1 LIMIT 1",
+          ids,
+        )
+        .first();
+      requireThat(
+        !moderation && !priority,
+        "包含其他成员的内容或由空间负责人移除的项目，请联系空间负责人。",
+        403,
+      );
+    }
   }
   return { space, tree, moderation, governs };
+}
+
+function setTreeRemoval(
+  tx: Change,
+  root: DriveItem,
+  targets: DriveItem[],
+  removedRoot: string | null,
+) {
+  for (const ids of itemIdGroups(targets)) {
+    tx.writes.push(
+      tx.sql(
+        `UPDATE drive_items SET removed_root_id = ?, version = version + 1
+         FROM json_each(?) AS targets
+         WHERE drive_items.id = targets.value AND space_id = ? AND removed_root_id IS ?`,
+        removedRoot,
+        ids,
+        root.space,
+        root.removed ?? null,
+      ),
+    );
+  }
 }
 
 export async function trashItem(
@@ -163,15 +200,7 @@ export async function trashItem(
         tx.now + 30 * DAY_MS,
       ),
     );
-    for (const item of live) {
-      tx.writes.push(
-        tx.sql(
-          "UPDATE drive_items SET removed_root_id = ?, version = version + 1 WHERE id = ?",
-          root.id,
-          item.id,
-        ),
-      );
-    }
+    setTreeRemoval(tx, root, live, root.id);
     touchSpaceDrive(tx, space.id);
     if (moderation) {
       notify(
@@ -211,16 +240,12 @@ export async function restoreDrive(tx: Change, me: Member, id: string, removal: 
   }
   await ancestors(tx, root);
   await uniqueName(tx, root);
-  for (const item of tree) {
-    if (item.removed === id) {
-      tx.writes.push(
-        tx.sql(
-          "UPDATE drive_items SET removed_root_id = NULL, version = version + 1 WHERE id = ?",
-          item.id,
-        ),
-      );
-    }
-  }
+  setTreeRemoval(
+    tx,
+    root,
+    tree.filter((item) => item.removed === id),
+    null,
+  );
   tx.writes.push(tx.sql("DELETE FROM trash_items WHERE id = ?", id));
   touchSpaceDrive(tx, space.id);
   if (row.steward || row.actor !== me.id) tx.audit(me.id, "restore", id, root.space);
@@ -235,19 +260,23 @@ interface EraseItem {
 }
 
 export function scrubItems(tx: Change, targets: string[]) {
-  if (!targets.length) return;
-  const encoded = JSON.stringify(targets);
-  redact(tx, targets);
-  tx.writes.push(
-    tx.sql(
-      "UPDATE copies SET space_id = NULL, file_id = NULL, redacted = 1 WHERE file_id IN (SELECT value FROM json_each(?))",
-      encoded,
-    ),
-  );
-  scrubReasons(tx, targets);
-  tx.writes.push(
-    tx.sql("DELETE FROM drive_items WHERE id IN (SELECT value FROM json_each(?))", encoded),
-  );
+  const deletions: D1PreparedStatement[] = [];
+  for (const group of itemGroups(targets)) {
+    const encoded = JSON.stringify(group);
+    redact(tx, group);
+    tx.writes.push(
+      tx.sql(
+        "UPDATE copies SET space_id = NULL, file_id = NULL, redacted = 1 WHERE file_id IN (SELECT value FROM json_each(?))",
+        encoded,
+      ),
+    );
+    scrubReasons(tx, group);
+    deletions.push(
+      tx.sql("DELETE FROM drive_items WHERE id IN (SELECT value FROM json_each(?))", encoded),
+    );
+  }
+  // Deleting a parent cascades to descendants that may belong to a later group.
+  tx.writes.push(...deletions);
 }
 
 function removeTree(tx: Change, tree: DriveItem[]) {

@@ -12,10 +12,10 @@ import { nameKeys } from "../src/pinyin.ts";
 import { history, myPosts, posts, publish, readPost, revise } from "../src/posts.ts";
 import { scopeDigest } from "../src/recognition.ts";
 import { createSpace, membership } from "../src/spaces.ts";
-import { bin, erase, expireTrash, trash } from "../src/trash.ts";
+import { bin, erase, expireTrash, restore, trash, trashItem } from "../src/trash.ts";
 import { opening, para, prose, referenceBlock, web } from "./post-data.ts";
 import { exchange, google, png, stored } from "./provider.ts";
-import { colleague, org, pair } from "./site.ts";
+import { colleague, observeBatches, org, pair } from "./site.ts";
 
 function postApi(
   env: Env,
@@ -62,6 +62,89 @@ test("dependencies and build output exclude pdfjs-dist, pdf.html, and runtime pi
   assert.equal(existsSync(join(rootDir, "assets/pdf.html")), false, "pdf.html must not be built");
 });
 
+test("Folder Trash and restore avoid per-item statements and a second tree walk", async () => {
+  const { env, admin } = await org();
+  const space = "commons";
+  const root = await folder(env, admin, { space, name: "资料" });
+  const roundTrip = async (version: number) => {
+    let statements = 0;
+    let reads = 0;
+    const measured = observeBatches(env, {
+      after: (count, rowsRead) => {
+        statements += count;
+        reads += rowsRead;
+      },
+    });
+    const { removal } = await trashItem(measured, admin, { id: root.id, version });
+    const trash = { statements, reads };
+    await restore(measured, admin, { id: root.id, removal });
+    return [trash, { statements: statements - trash.statements, reads: reads - trash.reads }];
+  };
+  const empty = await roundTrip(root.version);
+  const ids = Array.from({ length: 128 }, () => crypto.randomUUID());
+  await env.DB.prepare(
+    `INSERT INTO drive_items(id, space_id, parent_id, kind, name, creator_id, created_at)
+     SELECT value, ?, ?, 'folder', '子项' || key, ?, ? FROM json_each(?)`,
+  )
+    .bind(space, root.id, root.creator, Date.now(), JSON.stringify(ids))
+    .run();
+  const populated = await roundTrip(root.version + 2);
+  for (const [i, cost] of populated.entries()) {
+    assert.equal(cost.statements, empty[i].statements);
+    const extraReads = cost.reads - empty[i].reads;
+    assert.ok(
+      extraReads <= ids.length * 4,
+      `Read ${extraReads} extra rows for ${ids.length} items`,
+    );
+  }
+  const { items } = await drive(env, admin, { space, parent: root.id });
+  assert.deepEqual(new Set(items.map((item) => item.id)), new Set(ids));
+  assert.ok(items.every((item) => item.version === 3));
+});
+
+test("a large Folder enters and leaves Trash within D1's string limit", async () => {
+  const { env, member } = await pair();
+  const space = "commons";
+  const root = await folder(env, member, { space, name: "资料" });
+  // 51,283 UUIDs in one JSON array exceed D1's 2,000,000-byte limit, even if Miniflare accepts it.
+  await env.DB.prepare(
+    `WITH RECURSIVE children(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM children WHERE n < 51282)
+     INSERT INTO drive_items(id, space_id, parent_id, kind, name, creator_id, created_at)
+     SELECT printf('00000000-0000-4000-8000-%012d', n), ?, ?, 'folder', '子项' || n, ?, ?
+     FROM children`,
+  )
+    .bind(space, root.id, root.creator, Date.now())
+    .run();
+  const checkBindings = (statement: D1PreparedStatement) =>
+    new Proxy(statement, {
+      get(stmt, key) {
+        if (key === "bind") {
+          return (...args: unknown[]) => {
+            for (const arg of args) {
+              if (typeof arg !== "string") continue;
+              const bytes = Buffer.byteLength(arg);
+              assert.ok(bytes <= 2_000_000, `D1 string parameter is ${bytes} bytes`);
+            }
+            return stmt.bind(...args);
+          };
+        }
+        const value = Reflect.get(stmt, key);
+        return typeof value === "function" ? value.bind(stmt) : value;
+      },
+    });
+  const DB = new Proxy(env.DB, {
+    get(db, key) {
+      if (key === "prepare") return (sql: string) => checkBindings(db.prepare(sql));
+      const value = Reflect.get(db, key);
+      return typeof value === "function" ? value.bind(db) : value;
+    },
+  });
+  const limited = { ...env, DB };
+  await trashItem(limited, member, root);
+  assert.equal(await expireTrash(limited, Date.now() + 31 * 86400000), 1);
+  assert.deepEqual(await bin(env, member, { space }), []);
+});
+
 test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLAN", async (t) => {
   const { env, admin: token } = await org();
   google(t);
@@ -69,7 +152,7 @@ test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLA
   await publish(env, token, { ...opening("第一条回复"), post });
   const doomed = await publish(env, token, { ...opening("回收站内容"), title: "回收站" });
   await trash(env, token, { id: doomed.post, kind: "post" });
-  await folder(env, token, { space: "commons", name: "资料夹" });
+  const dir = await folder(env, token, { space: "commons", name: "资料夹" });
   const file = await stored(env, token, "样图.png", png);
   const { origin, cookie } = await exchange(env, token);
 
@@ -125,6 +208,31 @@ test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLA
     }),
   };
 
+  const names = Array.from({ length: 1024 }, (_, i) => `资料夹（${i + 2}）`);
+  names.splice(1, 1);
+  await env.DB.prepare(
+    `INSERT INTO drive_items(id, space_id, kind, name, creator_id, created_at)
+     SELECT 'sibling-' || key, 'commons', 'folder', value, ?, ? FROM json_each(?)`,
+  )
+    .bind(dir.creator, dir.created, JSON.stringify(names))
+    .run();
+  const checkSuggestion = async (suggestedName: string, maxRows: number) => {
+    await assert.rejects(folder(spyEnv, token, { space: "commons", name: dir.name }), {
+      status: 409,
+      suggestedName,
+    });
+    for (const { sql, args } of captured.values()) {
+      const { meta } = await env.DB.prepare(sql)
+        .bind(...args)
+        .all();
+      assert.ok(meta.rows_read <= maxRows, `Naming a Folder read ${meta.rows_read} rows:\n${sql}`);
+    }
+  };
+  await checkSuggestion("资料夹（3）", 32);
+  await folder(env, token, { space: "commons", name: "资料夹（3）" });
+  // Allow two reads per occupied name plus fixed overhead, even past 1,000 consecutive names.
+  await checkSuggestion("资料夹（1026）", 2 * 1025 + 32);
+
   await home(spyEnv, token);
   await posts(spyEnv, token, { space: "commons" });
   await readPost(spyEnv, token, { id: post });
@@ -157,6 +265,7 @@ test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLA
     "me",
     "trail",
     "tree",
+    "candidates",
   ]);
   for (const { sql, args } of captured.values()) {
     const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`)
@@ -172,6 +281,36 @@ test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLA
       `Unexpected full-table SCAN for SQL:\n${sql}\nPlan: ${JSON.stringify(plan.results)}`,
     );
   }
+});
+
+test("a Post list reads at most one extra D1 row per live reply", async () => {
+  const { env, admin } = await org();
+  const { post } = await publish(env, admin, opening("拍摄计划"));
+  let reads = 0;
+  const DB = new Proxy(env.DB, {
+    get(db, key) {
+      if (key === "batch")
+        return async (statements: D1PreparedStatement[]) => {
+          const results = await db.batch(statements);
+          for (const result of results) reads += result.meta.rows_read;
+          return results;
+        };
+      const method = Reflect.get(db, key);
+      return typeof method === "function" ? method.bind(db) : method;
+    },
+  });
+  const list = () => posts({ ...env, DB }, admin, { space: "commons" });
+  await publish(env, admin, { ...opening("约在河边"), post });
+  assert.equal((await list())[0].replies, 1);
+  const baseline = reads;
+  assert.ok(baseline > 0);
+  await publish(env, admin, { ...opening("八点集合"), post });
+  const removed = await publish(env, admin, { ...opening("改到九点"), post });
+  await trash(env, admin, { kind: "entry", id: removed.entry });
+  reads = 0;
+  const [row] = await list();
+  assert.equal(row.replies, 2);
+  assert.ok(reads - baseline <= 1, `Read ${reads - baseline} extra rows for one reply`);
 });
 
 // Security & SSR hydration fail-closed contracts across concurrent revocation and revision skew.
@@ -205,23 +344,8 @@ test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and 
     const h = await home(env, token);
     return { home: h, digest: scopeDigest(h.me, h.spaces) };
   };
-  const onBatch = (hooks: Record<number, () => Promise<unknown>>): Env => {
-    let calls = 0;
-    return {
-      ...env,
-      DB: new Proxy(env.DB, {
-        get(target, prop, receiver) {
-          if (prop === "batch") {
-            return async (stmts: D1PreparedStatement[]) => {
-              await hooks[++calls]?.();
-              return target.batch(stmts);
-            };
-          }
-          return Reflect.get(target, prop, receiver);
-        },
-      }),
-    };
-  };
+  const onBatch = (before: Record<number, () => Promise<unknown>>) =>
+    observeBatches(env, { before });
 
   // Hashed static assets serve when open and fail closed with 503 when closed.
   const assetEnv: Env = {

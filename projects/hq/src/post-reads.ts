@@ -11,26 +11,23 @@ import {
   toDriveItem,
   toMember,
 } from "./database.ts";
+import { matchesBylines, PROFILE_CHECK_SQL, profileDigest } from "./directory.ts";
 import { type Asset, HANDLE_COLS, type HandleRow, toHandle } from "./handles.ts";
 import {
   ENTRY_COLS,
   type EntryRow,
+  LIVE_TARGETS_SQL,
   parsePostBase,
+  postBaseOptions,
   postBaseStmts,
   type Query,
   readPage,
   toEntry,
 } from "./page.ts";
 import { attachment as isAttachment, reference as isReference } from "./projections.ts";
-import type { DriveItem, Entry, Handle, Post } from "./records.ts";
+import type { DriveItem, Entry, Post } from "./records.ts";
 import { readAccess, spaceListStmts } from "./scope.ts";
-import {
-  attribution,
-  bylinesOf,
-  labelReferences,
-  parseEntryMeta,
-  staticSummary,
-} from "./view-index.ts";
+import { attribution, bylinesOf, labelReferences, staticSummary } from "./view-index.ts";
 
 export interface PostRow {
   id: string;
@@ -67,19 +64,21 @@ export function toPost(row: PostRow): Post {
   };
 }
 
-function pickFirstPhoto(
-  entryId: string | null,
-  rawMeta: string | null,
-  handlesById: Map<string, Handle>,
-): Asset | undefined {
-  if (!entryId || !rawMeta) return undefined;
-  for (const id of parseEntryMeta(rawMeta, false).attachments) {
-    const h = handlesById.get(id);
-    if (h?.kind === "attachment" && h.owner === entryId && h.mime.startsWith("image/")) {
-      return { id: h.id, name: h.name, mime: h.mime, bytes: h.bytes };
-    }
-  }
-  return undefined;
+// ORDER BY on json_each scans the entire array. Try the first attachment by ID
+// before searching later attachments in Block order.
+const photoFields = "json_object('id', h.id, 'name', h.name, 'mime', h.mime, 'bytes', h.bytes)";
+const isPhoto = "h.owner_id = e.id AND h.kind = 'attachment' AND h.mime GLOB 'image/*'";
+const firstPhoto = `CASE WHEN e.meta IS NOT NULL AND e.space_id = p.space_id THEN coalesce(
+  (SELECT ${photoFields} FROM handles h
+   WHERE h.id = json_extract(e.meta, '$.attachments[0]') AND ${isPhoto}),
+  (SELECT ${photoFields} FROM json_each(e.meta, '$.attachments')
+   CROSS JOIN handles h ON h.id = json_each.value
+   WHERE json_each.key > 0 AND ${isPhoto}
+   ORDER BY json_each.key LIMIT 1)
+) END`;
+
+function parsePhoto(photo: string | null): Asset | undefined {
+  return photo ? JSON.parse(photo) : undefined;
 }
 
 export async function posts(
@@ -96,7 +95,7 @@ export async function posts(
          p.published_at AS published,
          coalesce(e.title, '') AS title,
          coalesce(${staticSummary}, '此内容不可用') AS summary,
-         e.id AS entry, e.meta,
+         e.id AS entry, ${firstPhoto} AS photo,
          ${attribution}
          FROM posts p
          LEFT JOIN entries e ON e.post_id = p.id AND e.seq = 1 AND e.trashed = 0
@@ -110,15 +109,6 @@ export async function posts(
          GROUP BY post_id`,
         space,
       ),
-      r.sql(
-        `SELECT ${HANDLE_COLS.split(", ")
-          .map((c) => `h.${c}`)
-          .join(", ")}
-         FROM entries e
-         JOIN handles h ON h.owner_id = e.id AND h.kind = 'attachment'
-         WHERE e.space_id = ? AND e.seq = 1 AND e.trashed = 0`,
-        space,
-      ),
     ]);
     const { visibleSpaces } = readAccess(r, wave[0], [wave[1], wave[2], wave[3], wave[4]], space);
     const rawPosts = wave[5].results as {
@@ -130,7 +120,7 @@ export async function posts(
       title: string;
       summary: string;
       entry: string | null;
-      meta: string | null;
+      photo: string | null;
       author: string | null;
       authorActive: number | null;
       authorAvatar: string | null;
@@ -140,21 +130,20 @@ export async function posts(
         (row) => [row.post, row],
       ),
     );
-    const handlesById = new Map((wave[7].results as HandleRow[]).map((h) => [h.id, toHandle(h)]));
 
     await labelReferences(r, visibleSpaces, rawPosts, true);
     const sortKey = (row: (typeof rawPosts)[number]) =>
       order === "activity" ? (replyMap.get(row.id)?.activity ?? row.published) : row.published;
     const list = rawPosts
       .sort((a, b) => (a.pinned ?? Infinity) - (b.pinned ?? Infinity) || sortKey(b) - sortKey(a))
-      .map(({ entry, meta, published: _, ...row }) => {
+      .map(({ entry, photo, published: _, ...row }) => {
         const rep = replyMap.get(row.id);
         return {
           ...row,
           locked: row.locked ? 1 : null,
           replies: rep?.n ?? 0,
           lastReply: rep?.latest ?? null,
-          photo: pickFirstPhoto(entry, meta, handlesById),
+          photo: parsePhoto(photo),
         };
       });
     return tagRead(list, r.revision, r.token);
@@ -163,20 +152,12 @@ export async function posts(
 
 export async function readPost(env: Env, token: string, query: Query) {
   return readConsistent(env, async (r) => {
-    const narrowView =
-      query.view === "gallery" || (query.view === "table" && !!(query.filter ?? "").trim())
-        ? query.view
-        : undefined;
-    const defaultOldest =
-      (!query.view || query.view === "discussion") &&
-      (!query.order || query.order === "oldest") &&
-      !query.cursor &&
-      !query.target;
+    const options = postBaseOptions(query);
     const wave1 = await r.batch([
       r.actor(token),
       r.sql(`SELECT ${POST_COLS} FROM posts WHERE id = ?`, query.id),
       ...spaceListStmts(r, token),
-      ...postBaseStmts(r, query.id, { narrowView, defaultOldest }),
+      ...postBaseStmts(r, query.id, options),
     ]);
     const postRow = wave1[1].results[0] as PostRow | undefined;
     const post = postRow ? toPost(postRow) : undefined;
@@ -187,7 +168,7 @@ export async function readPost(env: Env, token: string, query: Query) {
       [wave1[2], wave1[3], wave1[4], wave1[5]],
       post.space,
     );
-    const preload = parsePostBase(wave1, 6, post.last, !!narrowView);
+    const preload = parsePostBase(wave1, 6, post.last, options);
     return tagRead(await readPage(r, me, post, visibleSpaces, query, preload), r.revision, r.token);
   });
 }
@@ -204,8 +185,11 @@ export async function citations(
       ...spaceListStmts(r, token),
       r.sql(
         `SELECT e.id, e.seq, ${staticSummary} AS summary
-         FROM entries e WHERE e.post_id = ? AND e.trashed = 0 ORDER BY e.seq`,
+         FROM entries e WHERE e.post_id = ?1 AND e.trashed = 0
+           AND e.seq < coalesce(?2, (SELECT last_seq + 1 FROM posts WHERE id = ?1))
+         ORDER BY e.seq`,
         id,
+        before ?? null,
       ),
     ]);
     const postRow = wave[1].results[0] as PostRow | undefined;
@@ -217,10 +201,7 @@ export async function citations(
       [wave[2], wave[3], wave[4], wave[5]],
       post.space,
     );
-    const limit = before ?? post.last + 1;
-    const results = (wave[6].results as Pick<Entry, "id" | "seq" | "summary">[]).filter(
-      (row) => row.seq < limit,
-    );
+    const results = wave[6].results as Pick<Entry, "id" | "seq" | "summary">[];
     await labelReferences(r, visibleSpaces, results, true);
     return results;
   });
@@ -275,8 +256,7 @@ export async function history(env: Env, token: string, { id }: { id: string }) {
         targets: targetIds.length
           ? r.sql(
               `SELECT e.id, e.author_id AS author, e.seq, ${staticSummary} AS summary
-               FROM entries e WHERE e.post_id = ? AND e.trashed = 0
-               AND e.id IN (SELECT value FROM json_each(?))`,
+               ${LIVE_TARGETS_SQL}`,
               entry.post,
               JSON.stringify([...new Set(targetIds)]),
             )
@@ -334,10 +314,17 @@ export async function history(env: Env, token: string, { id }: { id: string }) {
 export async function changes(
   env: Env,
   token: string,
-  query: Query & { after: number; through: number; versions: Record<string, number> },
+  query: Query & {
+    after: number;
+    through: number;
+    versions: Record<string, number>;
+    profiles?: string;
+  },
 ) {
   const { id, after, through } = query;
   const versionIds = Object.keys(query.versions);
+  // Table filters can match author names outside the returned bylines.
+  const compareProfiles = query.view !== "table" || !query.filter?.trim();
   return readConsistent(env, async (r) => {
     const stmts: D1PreparedStatement[] = [
       r.actor(token),
@@ -351,14 +338,16 @@ export async function changes(
       ),
       r.sql(
         `SELECT 1 FROM entries WHERE post_id = ? AND updated_at > ? AND seq <= ?
-         UNION ALL SELECT 1 FROM entry_anchors WHERE post_id = ? AND created_at > ? AND seq <= ?
-         UNION ALL SELECT 1 FROM members WHERE updated_at > ? LIMIT 1`,
+         UNION ALL SELECT 1 FROM entry_anchors WHERE post_id = ? AND created_at > ? AND seq <= ? LIMIT 1`,
         id,
         through,
         after,
         id,
         through,
         after,
+      ),
+      r.sql(
+        compareProfiles ? PROFILE_CHECK_SQL : "SELECT 1 FROM members WHERE updated_at > ? LIMIT 1",
         through,
       ),
     ];
@@ -383,7 +372,7 @@ export async function changes(
     const visibleSet = new Set(visibleSpaces);
     const next = wave1[6].results[0] as { id: string | null; count: number } | undefined;
     const linkItems = versionIds.length
-      ? (wave1[8].results as { id: string; space_id: string; version: number }[]).filter((item) =>
+      ? (wave1[9].results as { id: string; space_id: string; version: number }[]).filter((item) =>
           visibleSet.has(item.space_id),
         )
       : [];
@@ -391,8 +380,13 @@ export async function changes(
     const stale = versionIds.some(
       (key) => query.versions[key] !== (linkMap.get(key)?.version ?? 0),
     );
+    // Only reuse complete results against the same access, content and Drive versions.
+    const profiles = compareProfiles ? await profileDigest(env, id, r.token, wave1[8]) : undefined;
     const reading =
-      wave1[7].results.length > 0 || stale || (post.reactionsThrough ?? 0) > through
+      wave1[7].results.length > 0 ||
+      stale ||
+      (post.reactionsThrough ?? 0) > through ||
+      (wave1[8].results.length > 0 && (!profiles || profiles !== query.profiles))
         ? await readPage(
             r,
             me,
@@ -409,6 +403,8 @@ export async function changes(
         through: r.revision,
         count: next?.count ?? 0,
         first: next?.id ?? undefined,
+        profiles:
+          profiles && reading && !matchesBylines(wave1[8], reading.bylines) ? undefined : profiles,
         reading,
       },
       r.revision,
@@ -424,7 +420,7 @@ export async function myPosts(env: Env, token: string) {
       ...spaceListStmts(r, token),
       r.sql(
         `SELECT p.id, p.created_at AS created, p.space_id AS space,
-         e.title, ${staticSummary} AS summary, e.id AS entry, e.meta
+         e.title, ${staticSummary} AS summary, e.id AS entry, ${firstPhoto} AS photo
          FROM sessions s
          JOIN members m ON m.id = s.member_id
          JOIN entries e ON e.author_id = m.id AND e.seq = 1 AND e.trashed = 0
@@ -445,31 +441,14 @@ export async function myPosts(env: Env, token: string) {
         title: string;
         summary: string;
         entry: string;
-        meta: string | null;
+        photo: string | null;
       }[]
     ).filter((row) => visibleSet.has(row.space));
 
-    const attEntryIds = rows
-      .filter((row) => row.meta?.includes('"attachments"'))
-      .map((row) => row.entry);
-    const handlesById = new Map<string, Handle>();
-    if (attEntryIds.length) {
-      const needsLabels = rows.some((row) => !row.summary);
-      const [hRes] = await r.batch(
-        [
-          r.sql(
-            `SELECT ${HANDLE_COLS} FROM handles WHERE owner_id IN (SELECT value FROM json_each(?))`,
-            JSON.stringify(attEntryIds),
-          ),
-        ],
-        { verify: !needsLabels },
-      );
-      for (const h of (hRes.results as HandleRow[]).map(toHandle)) handlesById.set(h.id, h);
-    }
     await labelReferences(r, visibleSpaces, rows, true);
-    const list = rows.map(({ entry, meta, ...row }) => ({
+    const list = rows.map(({ entry, photo, ...row }) => ({
       ...row,
-      photo: pickFirstPhoto(entry, meta, handlesById),
+      photo: parsePhoto(photo),
     }));
     return tagRead(list, r.revision, r.token);
   });

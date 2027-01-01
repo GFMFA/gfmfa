@@ -9,6 +9,74 @@ import { google, png, sendUpload } from "../provider.ts";
 import { bootstrap, colleague } from "../site.ts";
 import { open, session, visit } from "./browser.ts";
 
+for (const fallback of [false, true]) {
+  const mode = fallback ? "without typed CSS attributes" : "with motion";
+  test(`Post list highlights follow the pointer and keyboard ${mode}`, async (t) => {
+    const { page, env, me } = await open(t);
+    await publish(env, me, { ...opening("晨间"), title: "头班船" });
+    await publish(env, me, { ...opening("傍晚"), title: "末班船" });
+    if (fallback) {
+      await page.addInitScript(() => {
+        CSS.supports = () => false;
+      });
+      await page.emulateMedia({ reducedMotion: "reduce" });
+    }
+    await page.goto(env.ORIGIN);
+    const rows = page.locator(".post-link");
+    const highlighted = (index: number) =>
+      rows.nth(index).evaluate(async (row) => {
+        const list = row.parentElement;
+        if (!list) throw new Error("Post list missing");
+        await Promise.allSettled(list.getAnimations({ subtree: true }).map((a) => a.finished));
+        const style = getComputedStyle(list, "::before");
+        const rect = row.getBoundingClientRect();
+        const base = list.getBoundingClientRect();
+        return (
+          style.opacity === "1" &&
+          Math.abs(Number.parseFloat(style.top) - (rect.top - base.top + 3)) < 1 &&
+          Math.abs(Number.parseFloat(style.left) - (rect.left - base.left - 8)) < 1 &&
+          Math.abs(Number.parseFloat(style.width) - (rect.width + 16)) < 1 &&
+          Math.abs(Number.parseFloat(style.height) - (rect.height - 6)) < 1
+        );
+      });
+    await rows.first().locator("strong").hover();
+    assert.ok(await highlighted(0));
+    await rows.last().locator("strong").hover();
+    assert.ok(await highlighted(1));
+    // Modern CSS engines must not mask a broken fallback during this test.
+    if (fallback)
+      assert.equal(await page.locator(".post-list").getAttribute("data-glide-top"), null);
+    else
+      assert.equal(
+        await rows.first().evaluate((row) => getComputedStyle(row).getPropertyValue("--glide-top")),
+        "",
+      );
+    await page.mouse.move(1, 1);
+    assert.equal(await highlighted(1), false);
+    await rows.last().focus();
+    await page.keyboard.press("Shift+Tab");
+    assert.ok(await highlighted(0));
+    await page.keyboard.press("Tab");
+    assert.ok(await highlighted(1));
+  });
+}
+
+test("nested menu highlights stay inside the open formatting popover", async (t) => {
+  const { page, env } = await open(t);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(env.ORIGIN);
+  await page.getByRole("button", { name: "发新帖" }).click();
+  const opacity = (selector: string) =>
+    page.locator(selector).evaluate((element) => getComputedStyle(element, "::before").opacity);
+  const more = page.getByRole("button", { name: "更多格式" });
+  await more.locator("svg").hover();
+  assert.equal(await opacity(".format-tools"), "1");
+  await more.click();
+  await page.getByRole("button", { name: "代码段", exact: true }).hover();
+  assert.equal(await opacity(".format-tools .popover:popover-open"), "1");
+  assert.equal(await opacity(".format-tools"), "0");
+});
+
 test("Post list displays the author's avatar consistent with directory and reading views", async (t) => {
   const { page, env, me: owner } = await open(t);
   google(t);

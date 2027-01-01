@@ -98,6 +98,7 @@ export function toReaction(row: ReactionRow): Reaction {
 
 export interface PagePreload {
   index: Link[];
+  bounds?: { count: number; min: number | null; max: number | null };
   initialEntries: Entry[];
   reactions: Reaction[];
   handles: Handle[];
@@ -109,21 +110,122 @@ LEFT JOIN trash_posts t ON t.id = e.id
 WHERE e.post_id = ? AND e.author_id != ? AND (t.id IS NULL OR t.expires_at > ?)
 LIMIT 1`;
 
+// Drive the lookup from the distinct target IDs so SQLite does not scan the entire Post.
+export const LIVE_TARGETS_SQL = `FROM json_each(?2) CROSS JOIN entries e
+WHERE e.id = json_each.value AND e.post_id = ?1 AND e.trashed = 0`;
+
 const TARGET_SQL = `SELECT e.id, e.author_id AS author, e.seq, ${staticSummary} AS summary, e.lead, e.meta
-FROM entries e
-WHERE e.post_id = ? AND e.trashed = 0 AND e.id IN (SELECT value FROM json_each(?))`;
+${LIVE_TARGETS_SQL}`;
 
 const pageSize = 30;
+// 25,000 UUIDs occupy 975,001 bytes as a JSON array, below D1's 2 MB value limit.
+const idsPerQuery = 25_000;
+
+function decodeCursor(query: Query) {
+  if (!query.cursor) return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(decodeURIComponent(atob(query.cursor)));
+  } catch {
+    return;
+  }
+  if (
+    Array.isArray(parsed) &&
+    parsed.length === 6 &&
+    parsed[0] === (query.view ?? "discussion") &&
+    parsed[1] === (query.order ?? "oldest") &&
+    parsed[2] === (query.filter ?? "") &&
+    (parsed[3] === "before" || parsed[3] === "after") &&
+    Number.isInteger(parsed[4]) &&
+    Number.isInteger(parsed[5])
+  ) {
+    return {
+      side: parsed[3] as "before" | "after",
+      group: parsed[4] as number,
+      seq: parsed[5] as number,
+    };
+  }
+}
+
+interface BaseOptions {
+  narrowView?: "gallery" | "table";
+  range?: { descending: boolean; seq?: number; target?: string };
+  maxSeq?: number;
+}
+
+export function postBaseOptions(query: Query, maxSeq?: number): BaseOptions {
+  const narrowView =
+    query.view === "gallery" || (query.view === "table" && !!(query.filter ?? "").trim())
+      ? query.view
+      : undefined;
+  if (narrowView || maxSeq !== undefined || query.order === "grouped")
+    return { narrowView, maxSeq };
+  if (query.target)
+    return query.cursor
+      ? {}
+      : { range: { descending: query.order === "newest", target: query.target } };
+  const cursor = decodeCursor(query);
+  // Leave unusual cursors to the full index, including validation after the access check.
+  if (
+    query.cursor &&
+    (!cursor || cursor.group !== cursor.seq || !Number.isSafeInteger(cursor.seq) || cursor.seq <= 1)
+  )
+    return {};
+  const descending = (query.order === "newest") !== (cursor?.side === "before");
+  return { range: { descending, seq: cursor?.seq } };
+}
+
+function nearbyIndex(live: string, descending: boolean) {
+  // A jump to the opening, even after removal, starts at the first reply in display order.
+  const pivot = `coalesce((SELECT seq FROM entries WHERE id = ?2 AND post_id = ?1 AND seq > 1),
+    ${descending ? "(SELECT last_seq FROM posts WHERE id = ?1)" : "1"})`;
+  // Either side can fill a page near an edge. Fetch bodies only after windowOf picks the page.
+  const cols = "id, seq, reply_to_id AS replyTo, trashed AS unavailable";
+  return `SELECT ${cols} FROM entries WHERE post_id = ?1 AND seq = 1
+    UNION ALL SELECT id, seq, reply_to_id, 1 FROM entry_anchors WHERE post_id = ?1 AND seq = 1
+    UNION ALL SELECT * FROM (
+      SELECT ${cols} ${live} AND seq > 1 AND seq <= ${pivot} ORDER BY seq DESC LIMIT ${pageSize}
+    )
+    UNION ALL SELECT * FROM (
+      SELECT ${cols} ${live} AND seq > ${pivot} ORDER BY seq LIMIT ${pageSize}
+    )`;
+}
 
 export function postBaseStmts(
   r: ReadSession,
   postId: string,
-  {
-    narrowView,
-    defaultOldest = false,
-    maxSeq,
-  }: { narrowView?: "gallery" | "table"; defaultOldest?: boolean; maxSeq?: number },
+  { narrowView, range, maxSeq }: BaseOptions,
 ) {
+  if (range) {
+    const { descending, seq, target } = range;
+    const live = "FROM entries WHERE post_id = ?1 AND trashed = 0";
+    const args = target ? [postId, target] : seq === undefined ? [postId] : [postId, seq];
+    const limit = seq === undefined ? "seq > 1" : descending ? "seq > 1 AND seq < ?2" : "seq > ?2";
+    // The opening never consumes a reply slot, even when paging backwards.
+    const page = (cols: string) => `SELECT ${cols} ${live} AND seq = 1
+      UNION ALL SELECT * FROM (
+        SELECT ${cols} ${live} AND ${limit} ORDER BY seq ${descending ? "DESC" : "ASC"} LIMIT ${pageSize}
+      )`;
+    const nearby = target && nearbyIndex(live, descending);
+    const ids = nearby ? `SELECT id FROM (${nearby}) WHERE unavailable = 0` : page("id");
+    return [
+      r.sql(nearby || page(ENTRY_COLS), ...args),
+      // Probe by Post first so discussions without reactions skip the second page lookup.
+      r.sql(
+        `SELECT entry_id, member_id, symbol, post_id, space_id FROM reactions
+         WHERE EXISTS (SELECT 1 FROM reactions WHERE post_id = ?1)
+           AND entry_id IN (${ids}) ORDER BY rowid`,
+        ...args,
+      ),
+      r.sql(
+        `SELECT (SELECT count(*) FROM entries WHERE post_id = ?1 AND trashed = 1)
+              + (SELECT count(*) FROM entry_anchors WHERE post_id = ?1) AS removed,
+                (SELECT seq ${live} AND seq > 1 ORDER BY seq LIMIT 1) AS min,
+                (SELECT seq ${live} AND seq > 1 ORDER BY seq DESC LIMIT 1) AS max`,
+        postId,
+      ),
+    ];
+  }
   const limitClause = maxSeq !== undefined ? " AND seq <= ?" : "";
   const indexArgs = maxSeq !== undefined ? [postId, maxSeq, postId, maxSeq] : [postId, postId];
   const stmts = [
@@ -142,9 +244,7 @@ export function postBaseStmts(
     ),
     r.sql(`SELECT ${HANDLE_COLS} FROM handles WHERE post_id = ? AND kind = 'attachment'`, postId),
     r.sql(
-      defaultOldest
-        ? `SELECT ${ENTRY_COLS} FROM entries WHERE post_id = ? AND trashed = 0 ORDER BY seq LIMIT 31`
-        : `SELECT ${ENTRY_COLS} FROM entries WHERE post_id = ? AND seq = 1 AND trashed = 0`,
+      `SELECT ${ENTRY_COLS} FROM entries WHERE post_id = ? AND seq = 1 AND trashed = 0`,
       postId,
     ),
   ];
@@ -159,33 +259,55 @@ export function parsePostBase(
   wave: D1Result[],
   offset: number,
   maxSeq: number,
-  hasCards: boolean,
+  { narrowView, range }: BaseOptions,
 ): PagePreload {
-  const index = (
-    wave[offset].results as {
-      id: string;
-      seq: number;
-      replyTo: string | null;
-      unavailable: number;
-    }[]
-  )
-    .filter((row) => row.seq <= maxSeq)
-    .map((row) => ({
-      id: row.id,
-      seq: row.seq,
-      replyTo: row.replyTo ?? undefined,
-      unavailable: Boolean(row.unavailable),
-    }));
+  const reactions = (wave[offset + 1].results as ReactionRow[]).map(toReaction);
+  const initialEntries =
+    range && !range.target ? (wave[offset].results as EntryRow[]).map(toEntry) : undefined;
+  const index =
+    initialEntries ??
+    (
+      wave[offset].results as {
+        id: string;
+        seq: number;
+        replyTo: string | null;
+        unavailable: number;
+      }[]
+    )
+      .filter((row) => row.seq <= maxSeq)
+      .map((row) => ({
+        id: row.id,
+        seq: row.seq,
+        replyTo: row.replyTo ?? undefined,
+        unavailable: Boolean(row.unavailable),
+      }));
+  if (range) {
+    index.sort((a, b) => a.seq - b.seq);
+    const { removed, min, max } = wave[offset + 2].results[0] as {
+      removed: number;
+      min: number | null;
+      max: number | null;
+    };
+    // Sequence numbers are never reused. Each missing Entry is in Trash or has a purge anchor.
+    const count = maxSeq - removed - Number(index[0]?.seq === 1 && !index[0].unavailable);
+    return {
+      index,
+      initialEntries: initialEntries ?? [],
+      reactions,
+      handles: [],
+      bounds: { count, min, max },
+    };
+  }
   return {
     index,
-    reactions: (wave[offset + 1].results as ReactionRow[]).map(toReaction),
+    reactions,
     handles: (wave[offset + 2].results as HandleRow[]).map(toHandle),
     initialEntries: (wave[offset + 3].results as EntryRow[]).map(toEntry),
-    cards: hasCards ? (wave[offset + 4].results as ReplySummaryRow[]) : undefined,
+    cards: narrowView ? (wave[offset + 4].results as ReplySummaryRow[]) : undefined,
   };
 }
 
-function windowOf(rows: Position[], query: Query) {
+function windowOf(rows: Position[], query: Query, bounds?: PagePreload["bounds"]) {
   const view = query.view ?? "discussion";
   const order = query.order ?? "oldest";
   const filter = query.filter ?? "";
@@ -198,26 +320,10 @@ function windowOf(rows: Position[], query: Query) {
     requireThat(at !== -1);
     start = Math.max(0, Math.min(at - 15, rows.length - pageSize));
     end = start + pageSize;
-  } else if (query.cursor) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(decodeURIComponent(atob(query.cursor)));
-    } catch {
-      requireThat(false);
-    }
-    requireThat(
-      Array.isArray(parsed) &&
-        parsed.length === 6 &&
-        parsed[0] === view &&
-        parsed[1] === order &&
-        parsed[2] === filter &&
-        (parsed[3] === "before" || parsed[3] === "after") &&
-        Number.isInteger(parsed[4]) &&
-        Number.isInteger(parsed[5]),
-    );
-    const side = parsed[3] as "before" | "after";
-    const group = parsed[4] as number;
-    const seq = parsed[5] as number;
+  } else if (query.cursor && !bounds) {
+    const cursor = decodeCursor(query);
+    requireThat(cursor);
+    const { side, group, seq } = cursor;
     const dir = order === "newest" ? -1 : 1;
     const delta = (row: Position) => dir * (row.group - group || row.seq - seq);
     if (side === "before") {
@@ -230,10 +336,16 @@ function windowOf(rows: Position[], query: Query) {
     }
   }
   const items = rows.slice(start, end);
+  const before = bounds
+    ? items[0]?.seq !== (order === "newest" ? bounds.max : bounds.min)
+    : start > 0;
+  const after = bounds
+    ? items.at(-1)?.seq !== (order === "newest" ? bounds.min : bounds.max)
+    : end < rows.length;
   return {
     items,
-    previous: start > 0 && items.length ? encode(items[0], "before") : undefined,
-    next: end < rows.length && items.length ? encode(items[items.length - 1], "after") : undefined,
+    previous: before && items.length ? encode(items[0], "before") : undefined,
+    next: after && items.length ? encode(items[items.length - 1], "after") : undefined,
   };
 }
 
@@ -304,11 +416,13 @@ class PageLoader {
       parse: (res: D1Result) => T[],
     ) => {
       const missing = [...new Set(ids ?? [])].filter((id) => !map.has(id));
-      if (!missing.length) return;
-      stmts.push(build(missing));
-      fillers.push((res) => {
+      const fill = (res: D1Result) => {
         for (const row of parse(res)) map.set(row.id, row);
-      });
+      };
+      for (let start = 0; start < missing.length; start += idsPerQuery) {
+        stmts.push(build(missing.slice(start, start + idsPerQuery)));
+        fillers.push(fill);
+      }
     };
     add(
       req.items,
@@ -481,7 +595,7 @@ class PageLoader {
         extra: extraCitations.size
           ? [
               this.r.sql(
-                "SELECT id, seq FROM entries WHERE post_id = ? AND trashed = 0 AND id IN (SELECT value FROM json_each(?))",
+                `SELECT e.id, e.seq ${LIVE_TARGETS_SQL}`,
                 this.post.id,
                 JSON.stringify([...extraCitations]),
               ),
@@ -584,21 +698,14 @@ export async function readPage(
   refreshing = false,
 ) {
   requireThat(query.order !== "grouped" || !query.view || query.view === "discussion");
-  const narrowView =
-    query.view === "gallery" || (query.view === "table" && !!(query.filter ?? "").trim())
-      ? query.view
-      : undefined;
+  const options = postBaseOptions(query, post.last);
+  const { narrowView } = options;
   const base =
     preloaded ??
-    parsePostBase(
-      await r.batch(postBaseStmts(r, post.id, { narrowView, maxSeq: post.last })),
-      0,
-      post.last,
-      !!narrowView,
-    );
+    parsePostBase(await r.batch(postBaseStmts(r, post.id, options)), 0, post.last, options);
   const loader = new PageLoader(r, me, post, visibleSpaces, base);
   const results = base.index;
-  const first = results[0];
+  const first = results[0]?.seq === 1 ? results[0] : undefined;
   const ordered = discussion(results, query.order ?? "oldest");
   const narrowed = narrowView
     ? await loader.narrow(ordered, narrowView, query.filter ?? "", base.cards)
@@ -608,7 +715,8 @@ export async function readPage(
   const lost =
     refreshing && target ? results.find((row) => row.id === target && row.unavailable) : undefined;
   if (lost) target = (narrowed.rows.find((row) => row.seq >= lost.seq) ?? narrowed.rows.at(-1))?.id;
-  const { items, previous, next } = windowOf(narrowed.rows, { ...query, target });
+  const matched = base.bounds?.count ?? narrowed.rows.length;
+  const { items, previous, next } = windowOf(narrowed.rows, { ...query, target }, base.bounds);
   const neededIds = [
     ...new Set([first?.id, ...items.map((row) => row.id)].filter((x): x is string => !!x)),
   ];
@@ -619,12 +727,12 @@ export async function readPage(
     return e && !e.trashed ? [e] : [];
   });
   const map = new Map(entries.map((row) => [row.id, row]));
-  const opening = map.get(first?.id) ?? placeholder(post, 1);
+  const opening = (first && map.get(first.id)) ?? placeholder(post, 1);
   const replies = items.map((row) => ({
     ...(map.get(row.id) ?? placeholder(post, row.seq, row.id)),
     group: row.group,
   }));
-  const reactions = base.reactions.filter((row) => map.has(row.entry));
+  const reactions = base.reactions.filter((row) => row.post === post.id && map.has(row.entry));
 
   const { shared, refIds, rawTargets } = await loader.loadSecondary(
     opening,
@@ -647,7 +755,7 @@ export async function readPage(
     post,
     opening,
     withoutImages: narrowed.withoutImages,
-    matched: narrowed.rows.length,
+    matched,
     assets,
     links,
     linkVersions,
@@ -657,7 +765,7 @@ export async function readPage(
     reactions,
     bylines,
     targets,
-    count: results.filter((row) => row.seq > 1 && !row.unavailable).length,
+    count: base.bounds?.count ?? results.filter((row) => row.seq > 1 && !row.unavailable).length,
     previous,
     next,
   };

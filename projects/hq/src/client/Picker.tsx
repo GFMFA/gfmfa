@@ -22,7 +22,7 @@ function PrivateMentions({
   people: Person[];
   choice: (person: Person) => ReactNode;
 }) {
-  const room = useLoad("overview", { id: space });
+  const room = useLoad("overview", { id: space, usage: false });
   if (room.error) return <ErrorText message={room.error} retry={room.reload} />;
   if (!room.data) return <small role="status">正在读取空间成员…</small>;
   if (!room.data.private) return people.map(choice);

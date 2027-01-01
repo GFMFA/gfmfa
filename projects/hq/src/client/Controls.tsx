@@ -469,10 +469,7 @@ export function Popover({
         popover="auto"
         {...(preview ? {} : menuGlide)}
         onToggle={(e) => {
-          if (e.newState !== "open" && panel.current) {
-            panel.current.style.removeProperty("--glide-visible");
-            delete panel.current.dataset.glide;
-          }
+          if (e.newState !== "open" && panel.current) delete panel.current.dataset.glide;
           onOpenChange?.(e.newState === "open");
         }}
       >

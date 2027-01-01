@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { editProfile } from "../../src/directory.ts";
 import { folder } from "../../src/drive.ts";
 import worker from "../../src/index.ts";
 import { lock, publish } from "../../src/posts.ts";
@@ -7,6 +8,58 @@ import { erase, restore, trash, trashItem } from "../../src/trash.ts";
 import { opening } from "../post-data.ts";
 import { bootstrap, colleague } from "../site.ts";
 import { session, visit } from "./browser.ts";
+
+test("profile refresh survives a lost response and skips repeat Post downloads", async (t) => {
+  const setup = await visit(t, true);
+  const { env, messages, page } = setup;
+  const reader = await bootstrap(env, messages);
+  const author = await colleague(setup, reader);
+  const { post } = await publish(env, author, opening("排练日程"));
+  await session(page, env.ORIGIN, reader);
+  await page.clock.install();
+  const acknowledged = page.waitForResponse("**/api/acknowledge");
+  await page.goto(`${env.ORIGIN}/?post=${post}`);
+  await (await acknowledged).finished();
+  const poll = async () => {
+    const response = page.waitForResponse("**/api/changes");
+    await page.clock.fastForward(30000);
+    return (await response).json();
+  };
+  const rename = (displayName: string, profileVersion: number) =>
+    editProfile(env, author, { displayName, profileVersion, bio: "", contacts: "" });
+
+  await rename("排练负责人", 1);
+  assert.ok((await poll()).reading);
+  const first = page.getByText("排练负责人", { exact: true }).first();
+  await first.waitFor();
+  assert.equal((await poll()).reading, undefined);
+
+  await rename("周末负责人", 2);
+  await page.route("**/api/changes", (route) => route.abort(), { times: 1 });
+  const dropped = page.waitForEvent("requestfailed", (request) =>
+    request.url().endsWith("/api/changes"),
+  );
+  await page.clock.fastForward(30000);
+  await dropped;
+  assert.ok(await first.isVisible());
+  assert.ok((await poll()).reading);
+  await page.getByText("周末负责人", { exact: true }).first().waitFor();
+  assert.equal((await poll()).reading, undefined);
+
+  // An older Worker rejects the optional field on rollback.
+  await rename("新负责人", 3);
+  const attempts: boolean[] = [];
+  await page.route("**/api/changes", (route) => {
+    const hasProfiles = "profiles" in route.request().postDataJSON();
+    attempts.push(hasProfiles);
+    if (hasProfiles)
+      return route.fulfill({ status: 400, json: { error: "请检查填写的内容后重试。" } });
+    return route.continue();
+  });
+  await page.clock.fastForward(30000);
+  await page.getByText("新负责人", { exact: true }).first().waitFor();
+  assert.deepEqual(attempts, [true, false]);
+});
 
 // #107. A failed view change cannot bring back text removed on the last refresh.
 test("an offline reorder keeps the remaining discussion without a removed reply", async (t) => {

@@ -5,19 +5,28 @@ import { mediaType } from "./media-type.ts";
 export async function bounded(source: Response | Request, limit: number) {
   const reader = source.body?.getReader();
   if (!reader) return new ArrayBuffer(0);
-  const bytes = new Uint8Array(limit);
+  // Upload chunks have an expected length. A thumbnail has only a maximum.
+  let bytes = new Uint8Array(source instanceof Request ? limit : 0);
   let offset = 0;
   while (true) {
-    const { value, done } = await reader.read();
+    let { value, done } = await reader.read();
     if (done) break;
-    if (value.byteLength + offset > limit) {
+    const next = offset + value.byteLength;
+    if (next > limit) {
       await reader.cancel();
       throw new Refusal("数据超出长度限制，请重新选择。", 413);
     }
+    if (next > bytes.byteLength) {
+      const grown = new Uint8Array(Math.min(limit, Math.max(next, bytes.byteLength * 2)));
+      grown.set(bytes);
+      bytes = grown;
+    }
     bytes.set(value, offset);
-    offset += value.length;
+    offset = next;
+    // A tiny view can otherwise pin its entire backing buffer across the next await.
+    value = undefined;
   }
-  return limit === offset ? bytes.buffer : bytes.buffer.slice(0, offset);
+  return offset === bytes.byteLength ? bytes.buffer : bytes.buffer.slice(0, offset);
 }
 
 const base = "https://www.googleapis.com/drive/v3/";

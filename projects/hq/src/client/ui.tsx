@@ -104,20 +104,19 @@ export function Mark({ path }: { path?: string }) {
   );
 }
 
+const typedCoordinates = globalThis.CSS?.supports?.("top", "attr(data-glide-top px, 0px)");
+
 function withinGap(container: HTMLElement, x: number, y: number, margin = 28) {
-  const top = Number.parseFloat(container.style.getPropertyValue("--glide-top"));
-  const left = Number.parseFloat(container.style.getPropertyValue("--glide-left"));
-  const width = Number.parseFloat(container.style.getPropertyValue("--glide-width"));
-  const height = Number.parseFloat(container.style.getPropertyValue("--glide-height"));
-  if (
-    !width ||
-    !height ||
-    Number.isNaN(top) ||
-    Number.isNaN(left) ||
-    Number.isNaN(width) ||
-    Number.isNaN(height)
-  )
-    return false;
+  const coordinate = (key: string) =>
+    Number.parseFloat(
+      container.getAttribute(`data-glide-${key}`) ??
+        container.style.getPropertyValue(`--glide-${key}`),
+    );
+  const top = coordinate("top");
+  const left = coordinate("left");
+  const width = coordinate("width");
+  const height = coordinate("height");
+  if (!width || !height || Number.isNaN(top) || Number.isNaN(left)) return false;
   const base = container.getBoundingClientRect();
   const vTop = base.top + container.clientTop + top - container.scrollTop;
   const vLeft = base.left + container.clientLeft + left - container.scrollLeft;
@@ -131,10 +130,19 @@ function withinGap(container: HTMLElement, x: number, y: number, margin = 28) {
 
 function matchItem(container: HTMLElement, target: EventTarget | null, selector: string) {
   if (!(target instanceof Element) || !container.contains(target)) return null;
-  for (const el of container.querySelectorAll<HTMLElement>(selector)) {
-    if (el.contains(target)) return el;
+  // Toolbar and popover selectors resolve :scope against their container.
+  if (selector.includes(":scope")) {
+    for (const el of container.querySelectorAll<HTMLElement>(selector)) {
+      if (el.contains(target)) return el;
+    }
+    return null;
   }
-  return null;
+  // Keep the outermost match, as a container query in document order would.
+  let item: HTMLElement | null = null;
+  for (let el: Element | null = target; el && el !== container; el = el.parentElement) {
+    if (el instanceof HTMLElement && el.matches(selector)) item = el;
+  }
+  return item;
 }
 
 function isOtherInteractive(container: HTMLElement, target: EventTarget | null) {
@@ -144,10 +152,8 @@ function isOtherInteractive(container: HTMLElement, target: EventTarget | null) 
 }
 
 export function glideHandlers(selector: string, options: { skip?: string } = {}) {
-  function update(container: HTMLElement, target: EventTarget | null) {
-    const item = matchItem(container, target, selector);
+  function update(container: HTMLElement, item: HTMLElement | null) {
     if (!item || (options.skip && item.matches(options.skip)) || item.matches(":disabled")) {
-      container.style.removeProperty("--glide-visible");
       delete container.dataset.glide;
       return;
     }
@@ -156,11 +162,11 @@ export function glideHandlers(selector: string, options: { skip?: string } = {})
     const box = item.getBoundingClientRect();
     const top = box.top - base.top - container.clientTop + container.scrollTop;
     const left = box.left - base.left - container.clientLeft + container.scrollLeft;
-    container.style.setProperty("--glide-top", `${top}px`);
-    container.style.setProperty("--glide-left", `${left}px`);
-    container.style.setProperty("--glide-width", `${box.width}px`);
-    container.style.setProperty("--glide-height", `${box.height}px`);
-    container.style.setProperty("--glide-visible", "1");
+    const rect = { top, left, width: box.width, height: box.height };
+    for (const [key, value] of Object.entries(rect)) {
+      if (typedCoordinates) container.setAttribute(`data-glide-${key}`, String(value));
+      else container.style.setProperty(`--glide-${key}`, `${value}px`);
+    }
     if (entering) {
       container.dataset.glide = "snap";
       // Wait for one painted frame in snap mode so ::before fades in at the target
@@ -184,7 +190,7 @@ export function glideHandlers(selector: string, options: { skip?: string } = {})
         withinGap(container, event.clientX, event.clientY)
       )
         return;
-      update(container, event.target);
+      update(container, item);
     },
     onPointerMove(event: PointerEvent<HTMLElement>) {
       const container = event.currentTarget;
@@ -203,7 +209,8 @@ export function glideHandlers(selector: string, options: { skip?: string } = {})
       update(event.currentTarget, null);
     },
     onFocus(event: FocusEvent<HTMLElement>) {
-      if (event.target.matches(":focus-visible")) update(event.currentTarget, event.target);
+      if (event.target.matches(":focus-visible"))
+        update(event.currentTarget, matchItem(event.currentTarget, event.target, selector));
     },
     onBlur(event: FocusEvent<HTMLElement>) {
       update(event.currentTarget, null);

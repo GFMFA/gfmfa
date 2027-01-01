@@ -20,7 +20,7 @@ import { begin, chunk } from "../src/transfer.ts";
 import { bin, erase, eraseItem, restore, trashItem } from "../src/trash.ts";
 import { attachmentBlock, opening } from "./post-data.ts";
 import { google, png, sendUpload, stored, upload } from "./provider.ts";
-import { bootstrap, colleague, login, org, pair, site } from "./site.ts";
+import { bootstrap, colleague, login, observeBatches, org, pair, site } from "./site.ts";
 
 // ADR 0013 and #107. Physical provider availability is irrelevant to Folder organization.
 test("contributors organize a Drive without cycles, cross-Space moves or overwrites", async () => {
@@ -63,6 +63,48 @@ test("contributors organize a Drive without cycles, cross-Space moves or overwri
   );
 });
 
+test("concurrent Folder creations keep one item and suggest the first free name in its parent", async () => {
+  const { env, admin, member } = await pair();
+  const space = "commons";
+  const suggestedName = "原样🌿.副本（2）.md";
+  const parent = await folder(env, admin, { space, name: suggestedName });
+  const target = { space, parent: parent.id, name: "原样🌿.副本.md" };
+  const attempts = await Promise.allSettled([
+    folder(env, admin, target),
+    folder(env, member, target),
+  ]);
+  assert.equal(attempts.filter((r) => r.status === "fulfilled").length, 1);
+  const conflict = attempts.find((r) => r.status === "rejected");
+  assert.equal(conflict?.reason.status, 409);
+  assert.equal(conflict?.reason.suggestedName, suggestedName);
+  const { items } = await drive(env, member, target);
+  assert.deepEqual(
+    items.map((item) => item.name),
+    [target.name],
+  );
+});
+
+test("a rename excludes itself and a restored Folder competes only with live siblings", async () => {
+  const { env, admin } = await org();
+  const space = "commons";
+  const input = { space, name: ".底稿" };
+  await folder(env, admin, input);
+  const second = await folder(env, admin, { space, name: ".底稿（2）" });
+  const same = await organize(env, admin, second);
+  assert.equal(same.id, second.id);
+  await assert.rejects(organize(env, admin, { ...same, name: input.name }), {
+    status: 409,
+    suggestedName: second.name,
+  });
+  const removed = await trashItem(env, admin, same);
+  await assert.rejects(folder(env, admin, input), { status: 409, suggestedName: second.name });
+  await folder(env, admin, { space, name: second.name });
+  await assert.rejects(restore(env, admin, { ...removed, id: same.id }), {
+    status: 409,
+    suggestedName: ".底稿（2）（2）",
+  });
+});
+
 // #100. Independently removed children still participate in the authority check.
 test("recursive Folder Trash checks every creator and preserves earlier removals", async () => {
   const setup = await pair();
@@ -96,6 +138,78 @@ test("recursive Folder Trash checks every creator and preserves earlier removals
     (await drive(env, writer, { space: "commons", parent: b.id })).items[0].name,
     "附件",
   );
+});
+
+// The first batch reads the Space. Interleave another Member's write just before commit.
+test("Folder Trash rechecks authority when another Member adds a child before commit", async () => {
+  const { env, admin, member } = await pair();
+  const space = "commons";
+  const root = await folder(env, member, { space, name: "底稿" });
+  const race = observeBatches(env, {
+    before: { 2: () => folder(env, admin, { space, parent: root.id, name: "新增" }) },
+  });
+  await assert.rejects(trashItem(race, member, root), { status: 403 });
+  assert.deepEqual(await bin(env, admin, { space }), []);
+  const { items } = await drive(env, member, { space, parent: root.id });
+  assert.deepEqual(
+    items.map((item) => [item.name, item.version]),
+    [["新增", 1]],
+  );
+});
+
+test("a concurrent second removal cannot be undone by an in-flight Folder restore", async () => {
+  const { env, admin, member } = await pair();
+  const space = "commons";
+  const root = await folder(env, admin, { space, name: "底稿" });
+  const previous = { id: root.id, ...(await trashItem(env, admin, root)) };
+  const race = observeBatches(env, {
+    before: {
+      2: async () => {
+        await restore(env, admin, previous);
+        await folder(env, member, { space, parent: root.id, name: "新增" });
+        const [current] = (await drive(env, admin, { space })).items;
+        await trashItem(env, admin, current);
+      },
+    },
+  });
+  await assert.rejects(restore(race, admin, previous), /已变化/);
+  assert.deepEqual((await drive(env, admin, { space })).items, []);
+  const [latest] = await bin(env, admin, { space });
+  assert.notEqual(latest.removal, previous.removal);
+  assert.equal(latest.steward, true);
+  await restore(env, admin, latest);
+  const { items } = await drive(env, member, { space, parent: root.id });
+  assert.deepEqual(
+    items.map((item) => [item.name, item.version]),
+    [["新增", 3]],
+  );
+});
+
+test("failed Folder Trash and restore leave the tree and removal receipt intact", async () => {
+  const { env, admin } = await org();
+  const space = "commons";
+  const root = await folder(env, admin, { space, name: "底稿" });
+  const child = await folder(env, admin, { space, parent: root.id, name: "子项" });
+  const failCommit = async (action: () => Promise<unknown>) => {
+    await env.DB.prepare(
+      `CREATE TRIGGER fail_commit BEFORE UPDATE OF drive_version ON spaces
+       BEGIN SELECT RAISE(ABORT, 'failed Drive revision'); END`,
+    ).run();
+    await assert.rejects(action, /failed Drive revision/);
+    await env.DB.prepare("DROP TRIGGER fail_commit").run();
+  };
+  const childVersion = async () =>
+    (await drive(env, admin, { space, parent: root.id })).items[0].version;
+  await failCommit(() => trashItem(env, admin, root));
+  assert.deepEqual(await bin(env, admin, { space }), []);
+  assert.equal(await childVersion(), child.version);
+  const receipt = await trashItem(env, admin, root);
+  const undo = () => restore(env, admin, { id: root.id, ...receipt });
+  await failCommit(undo);
+  assert.deepEqual((await drive(env, admin, { space })).items, []);
+  assert.equal((await bin(env, admin, { space }))[0].removal, receipt.removal);
+  await undo();
+  assert.equal(await childVersion(), child.version + 2);
 });
 
 // ADR 0018. A parent's creator cannot undermine steward priority over a child.
@@ -213,6 +327,23 @@ test("only stewards see logical bytes, including copies and recoverable Files", 
   const reader = await colleague(setup, orgAdmin, "reader@example.org");
   const member = (await home(env, reader)).me.id;
   await membership(env, writer, { ...room, member, add: true });
+  const mentionReads = async () => {
+    let rows = 0;
+    const DB = new Proxy(env.DB, {
+      get(db, key, receiver) {
+        if (key !== "batch") return Reflect.get(db, key, receiver);
+        return async (statements: D1PreparedStatement[]) => {
+          const results = await db.batch(statements);
+          for (const result of results) rows += result.meta.rows_read;
+          return results;
+        };
+      },
+    });
+    await overview({ ...env, DB }, writer, { ...room, usage: false });
+    assert.ok(rows > 0);
+    return rows;
+  };
+  const empty = await mentionReads();
   google(t);
   const file = await stored(env, writer, "清单", new TextEncoder().encode("hello"), room.id);
   const dest = { space: room.id, handle: file.handle };
@@ -226,6 +357,7 @@ test("only stewards see logical bytes, including copies and recoverable Files", 
     confirmed: false,
     operation,
   });
+  assert.equal(await mentionReads(), empty);
   assert.equal((await overview(env, writer, room)).bytes, 10);
   assert.equal((await overview(env, reader, room)).bytes, undefined);
   await assert.rejects(overview(env, orgAdmin, room));
@@ -288,6 +420,30 @@ test("a locked Post prevents attachment chunks and new transfers until unlocked"
   await assert.rejects(begin(env, writer, { ...input, id: crypto.randomUUID() }), /锁定/);
   await lock(env, writer, { id: post, locked: false });
   assert.ok((await send()).handle);
+});
+
+test("releasing a handle clears its File reference without scanning unrelated Drive items", async (t) => {
+  const { env, admin } = await org();
+  google(t);
+  const file = await stored(env, admin, "草图.png", png);
+  const kept = await stored(env, admin, "成品.png", png);
+  await env.DB.prepare(
+    `WITH RECURSIVE siblings(i) AS (
+       SELECT 1 UNION ALL SELECT i + 1 FROM siblings WHERE i < 256
+     )
+     INSERT INTO drive_items(id, space_id, kind, name, creator_id, created_at)
+     SELECT 'folder-' || i, space_id, 'folder', '资料-' || i, creator_id, created_at
+     FROM siblings CROSS JOIN drive_items WHERE drive_items.id = ?`,
+  )
+    .bind(file.file)
+    .run();
+
+  const { meta } = await env.DB.prepare("DELETE FROM handles WHERE id = ?").bind(file.handle).run();
+  const handle = (id: string) =>
+    env.DB.prepare("SELECT handle_id FROM drive_items WHERE id = ?").bind(id).first();
+  assert.deepEqual(await handle(file.file), { handle_id: null });
+  assert.deepEqual(await handle(kept.file), { handle_id: kept.handle });
+  assert.ok(meta.rows_read < 256, `Handle release read ${meta.rows_read} rows`);
 });
 
 // #107. The source remains readable. Its old copy request has already taken effect.

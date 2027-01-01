@@ -109,6 +109,26 @@ test("real browser exchanges a separate cookie for grid thumbnails, full images 
   );
 });
 
+test("a document-only Drive grid opens without requesting media", async (t) => {
+  const { page, env, me } = await open(t);
+  google(t);
+  await stored(env, me, "说明书.pdf", Buffer.from("%PDF-1.7\n%%EOF"));
+  await stored(env, me, "清单.png", Buffer.from("plain text"));
+  const media: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.origin === env.MEDIA_ORIGIN || url.pathname === "/api/mediaCode")
+      media.push(url.pathname);
+  });
+  await page.goto(`${env.ORIGIN}/?tab=drive&layout=grid`);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("预览说明书.pdf").waitFor();
+  await button("预览清单.png").waitFor();
+  await page.waitForLoadState("networkidle");
+  assert.equal(await button("网格").getAttribute("aria-pressed"), "true");
+  assert.deepEqual(media, []);
+});
+
 // #160: PDFs serve as isolated downloads without inline iframe preview or allow-scripts CSP.
 test("PDF files download as isolated attachments without inline iframe preview", async (t) => {
   const { page, env, me: orgAdmin } = await open(t);
@@ -411,6 +431,26 @@ test("Back from a nested Folder keeps the Member's place in Drive", async (t) =>
   assert.ok(before && after && Math.abs(before.y - after.y) < 2, `${before?.y} to ${after?.y}`);
 });
 
+test("a previous Worker can still supply destinations for a Folder move", async (t) => {
+  const { env, page, me } = await open(t, true);
+  google(t);
+  await folder(env, me, { space: "commons", name: "原件" });
+  await folder(env, me, { space: "commons", name: "目标" });
+  await stored(env, me, "南岸.png", png);
+  await page.goto(`${env.ORIGIN}/?tab=drive`);
+  await page.getByRole("button", { name: "原件的操作" }).tap();
+  await page.route("**/api/drive", (route) =>
+    route.request().postDataJSON().foldersOnly
+      ? route.fulfill({ status: 400, json: { error: "请检查填写的内容后重试。" } })
+      : route.continue(),
+  );
+  await page.getByRole("button", { name: "移动", exact: true }).tap();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "目标" }).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "原件" }).count(), 0);
+  assert.equal(await dialog.getByRole("button", { name: "南岸.png" }).count(), 0);
+});
+
 // #107 stories 36 and 39. Closing the picker keeps the chosen destination.
 test("collapsing the folder picker keeps the path without offering hidden destinations", async (t) => {
   const { env, page, me } = await open(t, true);
@@ -424,7 +464,13 @@ test("collapsing the folder picker keeps the path without offering hidden destin
   await page.getByRole("button", { name: "复制到网盘" }).tap();
   const modal = page.getByRole("dialog", { name: "复制到网盘" });
   const pick = (name: string) => modal.getByRole("button", { name, exact: true });
+  const listing = page.waitForResponse("**/api/drive");
   await pick("选择文件夹").tap();
+  const { items }: { items: { id: string }[] } = await (await listing).json();
+  assert.deepEqual(
+    items.map((item) => item.id),
+    [chosen.id],
+  );
   await pick("初选").tap();
   await pick("二轮").waitFor();
   await pick("收起目录").tap();

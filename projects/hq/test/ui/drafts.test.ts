@@ -7,9 +7,50 @@ import { lock, publish } from "../../src/posts.ts";
 import { createSpace, membership } from "../../src/spaces.ts";
 import { trash } from "../../src/trash.ts";
 import { opening } from "../post-data.ts";
-import { google, png } from "../provider.ts";
+import { checksum, google, png } from "../provider.ts";
 import { bootstrap, colleague } from "../site.ts";
 import { capture, open, session, visit } from "./browser.ts";
+
+test("attachment retries register the same bytes without rereading the selected file", async (t) => {
+  const { page, env } = await open(t, true);
+  google(t, { interrupt: 0 });
+  await page.goto(env.ORIGIN);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("发新帖").click();
+  const picker = page.getByLabel("添加附件", { exact: true });
+  const reads = await picker.evaluateHandle((input: HTMLInputElement) => {
+    const count = { full: 0 };
+    input.addEventListener("change", () => {
+      const selected = input.files?.[0];
+      if (!selected) return;
+      const read = selected.arrayBuffer.bind(selected);
+      selected.arrayBuffer = () => {
+        count.full++;
+        return read();
+      };
+    });
+    return count;
+  });
+  await page.route("**/api/begin", (route) => route.abort("connectionreset"), { times: 1 });
+  const file = { name: "说明.txt", mimeType: "text/plain", buffer: Buffer.alloc(128) };
+  const first = page.waitForRequest("**/api/begin");
+  await picker.setInputFiles(file);
+  const request = (await first).postDataJSON();
+  assert.equal(request.sha256, checksum(file.buffer));
+  const retry = button("重试上传");
+  const second = page.waitForRequest("**/api/begin");
+  const interrupted = page.waitForResponse("**/upload/*");
+  await retry.click();
+  assert.deepEqual((await second).postDataJSON(), request);
+  assert.equal((await interrupted).status(), 503);
+  const resumed = page.waitForResponse("**/api/resume");
+  await retry.click();
+  const response = await resumed;
+  assert.ok(response.ok());
+  assert.deepEqual(response.request().postDataJSON(), request);
+  await page.getByRole("progressbar", { name: file.name }).waitFor({ state: "detached" });
+  assert.equal((await reads.jsonValue()).full, 1);
+});
 
 // #107, local drafts and stories 31 and 42. Delay the actual final upload response.
 test("a late photo upload cannot overwrite writing in a reopened reply", async (t) => {
@@ -65,7 +106,12 @@ test("a late photo upload cannot overwrite writing in a reopened reply", async (
     await capture(page, "reopened-upload");
     assert.equal(await body.innerText(), "改用乙图");
     assert.equal(await page.getByLabel("图片说明").inputValue(), "入口向北");
-    await page.getByLabel("重新选择布展.png").setInputFiles(photo);
+    const picker = page.getByLabel("重新选择布展.png");
+    const changed = Buffer.from(photo.buffer);
+    changed[changed.length - 1] ^= 1;
+    await picker.setInputFiles({ ...photo, buffer: changed });
+    await page.getByText(/文件不匹配/).waitFor();
+    await picker.setInputFiles(photo);
     await button("发送回复").click();
     const reply = page.getByRole("article").filter({ hasText: "改用乙图" });
     await reply.getByText("入口向北", { exact: true }).waitFor();

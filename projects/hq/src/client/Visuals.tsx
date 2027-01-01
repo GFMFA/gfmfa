@@ -1,8 +1,16 @@
-import { type ReactNode, useLayoutEffect, useState } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import type { Asset } from "../handles.ts";
 import type { Calls } from "../http.ts";
 import { type Photo, pictures, reference, sources } from "../projections.ts";
 import type { DriveItem, Entry } from "../records.ts";
-import { DriveLink, Glyph, type Sequence, Thumb } from "./media.tsx";
+import { DriveLink, Glyph, type Picture, Thumb } from "./media.tsx";
 import { Inspect, Viewer } from "./Page.tsx";
 import { Byline } from "./Profiles.tsx";
 import { Icon, stamp } from "./ui.tsx";
@@ -75,16 +83,44 @@ export function Frame({ asset, open }: { asset: Photo; open: () => void }) {
   );
 }
 
+export type FilterInput = "typing" | "composing";
+
+function filterInput(event: Event): FilterInput | undefined {
+  if (!(event instanceof InputEvent)) return;
+  if (event.isComposing) return "composing";
+  if (event.inputType === "insertFromPaste" || (event.data?.length ?? 0) > 1) return;
+  return "typing";
+}
+
 type Props = {
   table: boolean;
   reading: Calls["readPost"]["output"];
   jump: (id: string) => void;
-  filter: string;
+  filter: string | undefined;
   progress: string;
-  search: (value: string) => void;
+  search: (value: string, editing?: FilterInput) => void;
 };
+function TableFilter({ filter, search }: Pick<Props, "filter" | "search">) {
+  const [draft, edit] = useState("");
+  return (
+    <input
+      className="filter"
+      type="search"
+      maxLength={128}
+      aria-label="筛选本帖回复"
+      placeholder="筛选本帖回复"
+      value={filter ?? draft}
+      onChange={(e) => {
+        edit(e.target.value);
+        search(e.target.value, filterInput(e.nativeEvent));
+      }}
+      onCompositionEnd={(e) => search(e.currentTarget.value)}
+    />
+  );
+}
+
 export default function Visuals({ reading, table, jump, filter, progress, search }: Props) {
-  const [selected, view] = useState("");
+  const view = useRef<(key: string) => void>(null);
   const { assets, links, bylines } = reading;
   // A pending view change can still carry the previous discussion's group anchors.
   const replies = reading.replies.filter((row) => !row.unavailable);
@@ -106,15 +142,8 @@ export default function Visuals({ reading, table, jump, filter, progress, search
     return { row, photos, remaining };
   });
   const files = groups.flatMap(({ photos }) => photos);
-  const index = files.findIndex((file) => file.key === selected);
-  const current = files[index];
-  useLayoutEffect(() => {
-    if (selected && !current) view("");
-  }, [selected, current]);
-  const close = () => view("");
-  const move: Sequence["move"] = (file) => view(file.key ?? file.id);
   const frame = (photo: Photo) => (
-    <Frame key={photo.key} asset={photo} open={() => view(photo.key)} />
+    <Frame key={photo.key} asset={photo} open={() => view.current?.(photo.key)} />
   );
   const meta = (row: Entry) => (
     <div className="row meta wrap">
@@ -129,15 +158,7 @@ export default function Visuals({ reading, table, jump, filter, progress, search
       {table ? (
         <section>
           <div className="filter-line row">
-            <input
-              className="filter"
-              type="search"
-              maxLength={128}
-              aria-label="筛选本帖回复"
-              placeholder="筛选本帖回复"
-              value={filter}
-              onChange={(e) => search(e.target.value)}
-            />
+            <TableFilter filter={filter} search={search} />
             {(progress || filter) && (
               <small role="status">{progress || `${reading.matched} 条回复`}</small>
             )}
@@ -243,17 +264,41 @@ export default function Visuals({ reading, table, jump, filter, progress, search
           )}
         </section>
       )}
-      {current &&
-        (current.drive ? (
-          <Inspect
-            item={current.drive}
-            close={close}
-            unavailable={close}
-            sequence={{ files, index, move }}
-          />
-        ) : (
-          <Viewer files={files} selected={selected} move={move} close={close} />
-        ))}
+      <PostViewer ref={view} photos={files} />
     </>
+  );
+}
+
+export function PostViewer({
+  ref,
+  photos,
+  assets,
+}: {
+  ref: Ref<(key: string) => void>;
+  photos: Picture[];
+  assets?: Record<string, Asset>;
+}) {
+  // Page locally, resolving only the selection key against the latest Post.
+  const [selected, view] = useState("");
+  useImperativeHandle(ref, () => view, []);
+  const asset = assets?.[selected];
+  const files: Picture[] = asset && !asset.mime.startsWith("image/") ? [asset] : photos;
+  const index = selected ? files.findIndex((file) => (file.key ?? file.id) === selected) : -1;
+  const current = files[index];
+  useLayoutEffect(() => {
+    if (selected && !current) view("");
+  }, [selected, current]);
+  if (!current) return null;
+  const close = () => view("");
+  const move = (file: Picture) => view(file.key ?? file.id);
+  return current.drive ? (
+    <Inspect
+      item={current.drive}
+      close={close}
+      unavailable={close}
+      sequence={{ files, index, move }}
+    />
+  ) : (
+    <Viewer files={files} selected={selected} move={move} close={close} />
   );
 }

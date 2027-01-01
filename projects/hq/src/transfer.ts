@@ -7,9 +7,9 @@ import {
   access,
   actor,
   guardSpaceDrive,
+  guardSpaceState,
   loadMember,
-  readSpace,
-  singleSpaceStmts,
+  readDriveBatch,
   touchSpaceDrive,
   writable,
 } from "./scope.ts";
@@ -61,11 +61,42 @@ function toTransfer(row: TransferRow): Transfer {
   };
 }
 
-async function getTransfer(tx: Change, id: string): Promise<Transfer | undefined> {
-  const row = await tx
-    .sql(`SELECT ${TRANSFER_COLS} FROM upload_transfers WHERE id = ?`, id)
-    .first<TransferRow>();
-  return row ? toTransfer(row) : undefined;
+interface UploadSpaceRow {
+  id: string;
+  archived_at: number | null;
+  state_version: number;
+  drive_version: number;
+  updated_at: number;
+}
+
+async function uploadContext(tx: Change, token: string, id: string, target?: string) {
+  const me = await actor(tx, token);
+  // Initiation checks the requested Space. Chunks and resumes use the stored destination.
+  const [transfers, spaces] = await tx.batch([
+    tx.sql(`SELECT ${TRANSFER_COLS} FROM upload_transfers WHERE id = ?`, id),
+    tx.sql(
+      `SELECT id, archived_at, state_version, drive_version, updated_at FROM spaces
+       WHERE id = coalesce(?, (SELECT space_id FROM upload_transfers WHERE id = ?))
+         AND (is_private = 0 OR EXISTS (
+           SELECT 1 FROM space_members WHERE space_id = spaces.id AND member_id = ?
+         ))`,
+      target ?? null,
+      id,
+      me.id,
+    ),
+  ]);
+  const row = transfers.results[0] as TransferRow | undefined;
+  const scope = spaces.results[0] as UploadSpaceRow | undefined;
+  requireThat(scope);
+  tx.advance(scope.updated_at);
+  const space = {
+    id: scope.id,
+    archived: scope.archived_at ?? undefined,
+    stateVersion: scope.state_version,
+    driveVersion: scope.drive_version,
+  };
+  guardSpaceState(tx, space);
+  return { me, row: row ? toTransfer(row) : undefined, space };
 }
 
 function describe(row: Transfer) {
@@ -101,15 +132,14 @@ async function destination(tx: Change, input: Upload) {
   tx.guard("SELECT 1 FROM posts WHERE id = ? AND trashed = 0 AND locked = 0", input.post);
 }
 
-async function authorize(tx: Change, token: string, input: Upload, renew: boolean) {
-  const me = await actor(tx, token);
-  writable(await access(tx, me, input.space));
+async function authorize(tx: Change, token: string, input: Upload, replacing?: string) {
+  const { me, row: old, space } = await uploadContext(tx, token, input.id, input.space);
+  writable(space);
   await destination(tx, input);
   const redacted = await tx
     .sql("SELECT 1 FROM redacted_uploads WHERE upload_id = ? LIMIT 1", input.id)
     .first();
   requireThat(!redacted);
-  const old = await getTransfer(tx, input.id);
   if (old) {
     requireThat(
       old.member === me.id &&
@@ -126,16 +156,33 @@ async function authorize(tx: Change, token: string, input: Upload, renew: boolea
       "文件不匹配，请重新选择原文件。",
       409,
     );
-    if (old.handle || old.expires > tx.now) return old;
-  } else requireThat(!renew);
+    if (old.handle || old.expires > tx.now) return { current: old };
+  }
+  requireThat(replacing === undefined || old?.physical === replacing);
   if (input.kind === "file") await uniqueName(tx, input);
+  return { expiredPhysical: old?.physical };
+}
+
+function guardRegistration(tx: Change, id: string, expiredPhysical?: string) {
+  tx.guard("SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM redacted_uploads WHERE upload_id = ?)", id);
+  if (expiredPhysical !== undefined) {
+    tx.guard(
+      `SELECT 1 FROM upload_transfers
+       WHERE id = ? AND physical_id = ? AND handle_id IS NULL AND expires_at <= ?`,
+      id,
+      expiredPhysical,
+      tx.now,
+    );
+  } else {
+    tx.guard("SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM upload_transfers WHERE id = ?)", id);
+  }
 }
 
 export async function begin(env: Env, token: string, input: Upload) {
-  return allocate(env, token, input, false);
+  return allocate(env, token, input);
 }
 
-async function allocate(env: Env, token: string, input: Upload, renew: boolean) {
+async function allocate(env: Env, token: string, input: Upload, replacing?: string) {
   if (input.kind === "avatar")
     requireThat(input.space === "commons" && !input.post && !input.parent);
   const limit = Number(env.MAX_BYTES);
@@ -144,14 +191,17 @@ async function allocate(env: Env, token: string, input: Upload, renew: boolean) 
     "文件为空或超出单个文件大小限制，请重新选择。",
     413,
   );
-  const old = await transact(env, (tx) => authorize(tx, token, input, renew));
-  if (old) return describe(old);
+  const first = await transact(env, (tx) => authorize(tx, token, input, replacing));
+  if (first.current) return describe(first.current);
   const physical = await reserve(env, input.bytes);
   const uri = await start(env, physical, input.bytes);
   requireThat(typeof uri === "string", "无法建立上传，请重试上传。", 503);
   return transact(env, async (tx) => {
-    const again = await authorize(tx, token, input, renew);
-    if (again) return describe(again);
+    const again = await authorize(tx, token, input, replacing);
+    if (again.current) return describe(again.current);
+    // Keep the expected transfer fixed across provider calls and transaction retries.
+    requireThat(again.expiredPhysical === first.expiredPhysical);
+    guardRegistration(tx, input.id, first.expiredPhysical);
     const member = (await actor(tx, token)).id;
     const expires = tx.now + lease;
     tx.writes.push(
@@ -190,10 +240,8 @@ async function allocate(env: Env, token: string, input: Upload, renew: boolean) 
 }
 
 async function current(tx: Change, token: string, id: string, reselected = false) {
-  const me = await actor(tx, token);
-  const row = await getTransfer(tx, id);
+  const { me, row, space } = await uploadContext(tx, token, id);
   requireThat(row?.member === me.id);
-  const space = await access(tx, me, row.space);
   writable(space);
   await destination(tx, row);
   requireThat(
@@ -204,13 +252,22 @@ async function current(tx: Change, token: string, id: string, reselected = false
   return { row, space };
 }
 
-async function publish(tx: Change, row: Transfer, spaceObj: Space, mime: string) {
+async function publish(
+  tx: Change,
+  row: Transfer,
+  spaceObj: Pick<Space, "id" | "driveVersion">,
+  mime: string,
+) {
   const asset = await tx
     .sql("SELECT id, state FROM physical_objects WHERE id = ?", row.physical)
     .first<{ id: string; state: string }>();
   requireThat(asset?.state === "uploading");
   tx.guard("SELECT 1 FROM physical_objects WHERE id = ? AND state = 'uploading'", row.physical);
-  tx.guard("SELECT 1 FROM upload_transfers WHERE id = ? AND handle_id IS NULL", row.id);
+  tx.guard(
+    "SELECT 1 FROM upload_transfers WHERE id = ? AND physical_id = ? AND handle_id IS NULL",
+    row.id,
+    row.physical,
+  );
   const { space, physical, bytes, parent } = row;
   const file = row.kind === "file" ? opaque() : undefined;
   if (file) guardSpaceDrive(tx, spaceObj);
@@ -338,7 +395,7 @@ export async function resume(env: Env, token: string, input: Upload) {
     409,
   );
   if (row.handle) return describe(row);
-  if (row.expires <= Date.now()) return allocate(env, token, input, true);
+  if (row.expires <= Date.now()) return allocate(env, token, input, row.physical);
   requireThat(row.uri);
   return accept(
     env,
@@ -373,8 +430,10 @@ async function accept(
       const nextUri = result.uri ?? live.uri ?? null;
       const nextExpires = tx.now + lease;
       tx.guard(
-        "SELECT 1 FROM upload_transfers WHERE id = ? AND handle_id IS NULL AND offset = ?",
+        `SELECT 1 FROM upload_transfers
+         WHERE id = ? AND physical_id = ? AND handle_id IS NULL AND offset = ?`,
         live.id,
+        live.physical,
         live.offset,
       );
       tx.writes.push(
@@ -410,25 +469,9 @@ async function accept(
   });
 }
 
-async function outstanding(tx: Change, token: string, space: string) {
-  const me = await actor(tx, token);
-  await access(tx, me, space);
-  const { results } = await tx
-    .sql(
-      `SELECT ${TRANSFER_COLS} FROM upload_transfers
-       WHERE space_id = ? AND member_id = ? AND handle_id IS NULL AND kind = 'file'`,
-      space,
-      me.id,
-    )
-    .all<TransferRow>();
-  return results.map(toTransfer);
-}
-
 export async function pending(env: Env, token: string, { space }: { space: string }) {
   return readConsistent(env, async (r) => {
-    const wave = await r.batch([
-      r.actor(token),
-      ...singleSpaceStmts(r, space),
+    const [transfers] = await readDriveBatch(r, token, space, [
       r.sql(
         `SELECT t.id, t.batch_id, t.member_id, t.space_id, t.parent_id, t.post_id, t.kind,
           t.name, t.bytes, t.sha256, t.physical_id, t.uri, t.offset, t.expires_at, t.file_id, t.handle_id
@@ -442,8 +485,7 @@ export async function pending(env: Env, token: string, { space }: { space: strin
         r.now,
       ),
     ]);
-    readSpace(r, wave[0], [wave[1], wave[2], wave[3], wave[4]]);
-    return (wave[5].results as TransferRow[]).map((row) => describe(toTransfer(row)));
+    return (transfers.results as TransferRow[]).map((row) => describe(toTransfer(row)));
   });
 }
 
@@ -453,15 +495,32 @@ export async function closeBatch(
   { space, batch }: { space: string; batch: string },
 ) {
   return transact(env, async (tx) => {
-    for (const row of await outstanding(tx, token, space)) {
-      if (row.batch !== batch) continue;
+    const me = await actor(tx, token);
+    await access(tx, me, space);
+    const unfinished = `space_id = ? AND member_id = ? AND batch_id = ?
+      AND kind = 'file' AND handle_id IS NULL`;
+    const scope = [space, me.id, batch];
+    const { results } = await tx
+      .sql(`SELECT id FROM upload_transfers WHERE ${unfinished}`, ...scope)
+      .all<{ id: string }>();
+
+    // A File may finish or join this batch between the read and the commit.
+    const selected = `${unfinished} AND upload_transfers.id IN (SELECT value FROM json_each(?))`;
+    // Keep each UUID array below D1's 2 MB string limit without splitting the transaction.
+    const groupSize = 25_000;
+    for (let start = 0; start < results.length; start += groupSize) {
+      const ids = results.slice(start, start + groupSize).map((row) => row.id);
+      const args = [...scope, JSON.stringify(ids)];
       tx.writes.push(
-        tx.sql("DELETE FROM upload_transfers WHERE id = ?", row.id),
         tx.sql(
-          "UPDATE physical_objects SET expires_at = ? WHERE id = ? AND state = 'uploading'",
+          `UPDATE physical_objects SET expires_at = ?
+           FROM upload_transfers
+           WHERE physical_objects.id = upload_transfers.physical_id
+             AND physical_objects.state = 'uploading' AND ${selected}`,
           tx.now,
-          row.physical,
+          ...args,
         ),
+        tx.sql(`DELETE FROM upload_transfers WHERE ${selected}`, ...args),
       );
     }
   });

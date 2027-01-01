@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { type Ref, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import type { Asset } from "../handles.ts";
 import type { DriveItem } from "../records.ts";
 import { call, useLoad, useTask } from "./api.ts";
@@ -239,6 +239,40 @@ function Tools({
   );
 }
 
+function DrivePreview({
+  ref,
+  files,
+}: {
+  ref: Ref<(id: string) => void>;
+  files: (Asset & { item: DriveItem })[];
+}) {
+  // Keep paging local to the preview, but resolve the selection from the latest listing.
+  const [selected, view] = useState<string>();
+  useImperativeHandle(ref, () => view, []);
+  const chosen = selected ? files.find((file) => file.id === selected) : undefined;
+  useLayoutEffect(() => {
+    if (selected && !chosen) view(undefined);
+  }, [selected, chosen]);
+  if (!chosen) return null;
+  const sequence = chosen.mime.startsWith("image/")
+    ? files.filter((file) => file.mime.startsWith("image/"))
+    : [chosen];
+  const close = () => view(undefined);
+  return (
+    <Inspect
+      inDrive
+      item={chosen.item}
+      sequence={{
+        files: sequence,
+        index: sequence.indexOf(chosen),
+        move: (file) => view(file.id),
+      }}
+      close={close}
+      unavailable={close}
+    />
+  );
+}
+
 export default function Drive({ space, me }: { space: Summary; me: string }) {
   const loc = useLocation();
   const query = new URLSearchParams(loc.search);
@@ -266,23 +300,15 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
   const scope = `${folder ?? ""}:${target ?? ""}`;
   const [addState, create] = useState<{ scope: string; parent?: string } | null>(null);
   const [sharedState, share] = useState<{ scope: string; item: DriveItem }>();
-  const [selectedState, view] = useState<{ scope: string; id: string }>();
+  const view = useRef<(id: string) => void>(null);
   const add = addState?.scope === scope ? addState : null;
   const shared = sharedState?.scope === scope ? sharedState.item : undefined;
-  const selected = selectedState?.scope === scope ? selectedState.id : "";
   const listGlide = glideHandlers(".drive-name");
   const files = (fresh?.items ?? []).flatMap((item) => {
     const file = driveFile(item);
     return file ? [{ ...file, item }] : [];
   });
   const byHandle = new Map(files.map((file) => [file.id, file]));
-  const chosen = byHandle.get(selected);
-  const sequence = files.filter((file) =>
-    chosen?.mime.startsWith("image/") ? file.mime.startsWith("image/") : file.id === selected,
-  );
-  useLayoutEffect(() => {
-    if (selected && !chosen) view(undefined);
-  }, [selected, chosen]);
   const href = (id?: string) =>
     `?tab=drive${id ? `&folder=${id}` : ""}${layout === "grid" ? "&layout=grid" : ""}`;
   function select(key: Layout) {
@@ -361,14 +387,15 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
                     ref={item.id === target ? linked : undefined}
                     className={layout === "list" ? "drive-name row-hit" : "drive-name"}
                     aria-label={`预览${item.name}`}
-                    onClick={() => view({ scope, id: file.id })}
+                    onClick={() => view.current?.(file.id)}
                   >
                     {layout === "grid" && (
                       <span className="tile">
-                        <Thumb
-                          asset={file}
-                          fallback={<Glyph folder={false} image={file.mime.startsWith("image/")} />}
-                        />
+                        {file.mime.startsWith("image/") ? (
+                          <Thumb asset={file} fallback={<Glyph folder={false} image />} />
+                        ) : (
+                          <Glyph folder={false} />
+                        )}
                       </span>
                     )}
                     <span className="row">
@@ -408,19 +435,7 @@ export default function Drive({ space, me }: { space: Summary; me: string }) {
         {shared && (
           <NewPostDialog space={space} me={me} item={shared} close={() => share(undefined)} />
         )}
-        {chosen && (
-          <Inspect
-            inDrive
-            item={chosen.item}
-            sequence={{
-              files: sequence,
-              index: sequence.indexOf(chosen),
-              move: (file) => view({ scope, id: file.id }),
-            }}
-            close={() => view(undefined)}
-            unavailable={() => view(undefined)}
-          />
-        )}
+        {fresh && <DrivePreview key={scope} ref={view} files={files} />}
         {!fresh?.items.length && fresh && (
           <p className="empty">{space.archived ? "此空间没有文件。" : "还没有文件。"}</p>
         )}

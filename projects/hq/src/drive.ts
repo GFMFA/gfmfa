@@ -1,4 +1,5 @@
 import type { Env } from "../cloudflare.config.ts";
+import type { Reference } from "./content.ts";
 import {
   type Change,
   type DriveItemRow,
@@ -11,17 +12,14 @@ import {
 import type { DriveItem, Member } from "./records.ts";
 import {
   access,
-  canRead,
   guardSpaceDrive,
-  loadSpaces,
   memberTx,
   readAccess,
-  readSpace,
-  singleSpaceStmts,
+  readDriveBatch,
   spaceListStmts,
   spaceTx,
-  summary,
   touchSpaceDrive,
+  visibleSince,
   writable,
 } from "./scope.ts";
 import { opaque } from "./secrets.ts";
@@ -52,9 +50,10 @@ const ANCESTORS_SQL = `WITH RECURSIVE trail(id, space_id, parent_id, kind, name,
   FROM trail JOIN drive_items i ON i.id = trail.parent_id
 ) SELECT ${ITEM_COLS} FROM trail`;
 
-export const CHILDREN_SQL = `SELECT ${ITEM_COLS} FROM drive_items
-WHERE space_id = ? AND coalesce(parent_id, '') = ? AND removed_root_id IS NULL
-ORDER BY kind DESC, name, id`;
+const LIVE_CHILDREN = `SELECT ${ITEM_COLS} FROM drive_items
+WHERE space_id = ? AND coalesce(parent_id, '') = ? AND removed_root_id IS NULL`;
+export const CHILDREN_SQL = `${LIVE_CHILDREN} ORDER BY kind DESC, name, id`;
+const FOLDERS_SQL = `${LIVE_CHILDREN} AND kind = 'folder' ORDER BY name, id`;
 
 function buildPath(rows: DriveItemRow[], space: string, parent?: string) {
   if (!parent) return [];
@@ -75,11 +74,20 @@ export async function ancestors(tx: Change, { parent, space }: Path) {
   if (!parent) return [];
   const { results } = await tx.sql(ANCESTORS_SQL, parent).all<DriveItemRow>();
   const path = buildPath(results, space, parent);
-  for (const node of path) {
+  // 10,000 UUID pairs serialize to under 1 MB, below D1's 2 MB string limit.
+  const perGuard = 10_000;
+  for (let offset = 0; offset < results.length; offset += perGuard) {
+    const group = results.slice(offset, offset + perGuard);
+    // CROSS JOIN keeps the path first. Otherwise SQLite can scan the entire Space before ANALYZE.
     tx.guard(
-      "SELECT 1 FROM drive_items WHERE id = ? AND space_id = ? AND kind = 'folder' AND removed_root_id IS NULL",
-      node.id,
+      `SELECT count(*) FROM json_each(?) AS expected
+       CROSS JOIN drive_items AS item ON item.id = json_extract(expected.value, '$.id')
+       WHERE item.parent_id IS json_extract(expected.value, '$.parent_id')
+         AND item.space_id = ? AND item.kind = 'folder' AND item.removed_root_id IS NULL
+       HAVING count(*) = ?`,
+      JSON.stringify(group.map(({ id, parent_id }) => ({ id, parent_id }))),
       space,
+      group.length,
     );
   }
   return path;
@@ -98,25 +106,31 @@ export function validName(value: string) {
 export async function uniqueName(tx: Change, destination: FolderInput, except = "") {
   const { space, parent } = destination;
   const name = validName(destination.name);
-  const { results } = await tx
+  const dot = name.lastIndexOf(".");
+  const prefix = `${dot > 0 ? name.slice(0, dot) : name}（`;
+  const suffix = `）${dot > 0 ? name.slice(dot) : ""}`;
+  // Only occupied names advance the counter. Its maximum is the first gap, without a sort.
+  const next = await tx
     .sql(
-      `SELECT name FROM drive_items
-       WHERE space_id = ? AND coalesce(parent_id, '') = ? AND removed_root_id IS NULL AND id <> ?`,
+      `WITH RECURSIVE candidates(n) AS (
+         VALUES (1)
+         UNION ALL
+         SELECT n + 1 FROM candidates WHERE EXISTS (
+           SELECT 1 FROM drive_items
+           WHERE space_id = ? AND coalesce(parent_id, '') = ? AND removed_root_id IS NULL AND id <> ?
+             AND name = CASE n WHEN 1 THEN ? ELSE ? || n || ? END
+         )
+       ) SELECT max(n) AS available FROM candidates HAVING max(n) > 1`,
       space,
       parent ?? "",
       except,
+      name,
+      prefix,
+      suffix,
     )
-    .all<{ name: string }>();
-  const existing = new Set(results.map((r) => r.name));
-  if (!existing.has(name)) return name;
-  const dot = name.lastIndexOf(".");
-  const ext = dot > 0 ? name.slice(dot) : "";
-  const base = dot > 0 ? name.slice(0, dot) : name;
-  let n = 2;
-  let suggestion: string;
-  do {
-    suggestion = `${base}（${n++}）${ext}`;
-  } while (existing.has(suggestion));
+    .first<number>("available");
+  if (next === null) return name;
+  const suggestion = `${prefix}${next}${suffix}`;
   throw new Refusal(`已有同名文件或文件夹，可改为“${suggestion}”。`, 409, suggestion);
 }
 
@@ -189,35 +203,33 @@ export async function organize(env: Env, token: string, input: Move) {
   });
 }
 
-export async function drive(env: Env, token: string, input: Path & { item?: string }) {
+export async function drive(
+  env: Env,
+  token: string,
+  input: Path & { item?: string; foldersOnly?: true },
+) {
   return readConsistent(env, async (r) => {
     const itemId = input.item;
+    const children = input.foldersOnly ? FOLDERS_SQL : CHILDREN_SQL;
     let parent = input.parent;
     let listing: D1Result[];
     if (!itemId) {
-      const wave = await r.batch([
-        r.actor(token),
-        ...singleSpaceStmts(r, input.space),
+      listing = await readDriveBatch(r, token, input.space, [
         ...(parent ? [r.sql(ANCESTORS_SQL, parent)] : []),
-        r.sql(CHILDREN_SQL, input.space, parent ?? ""),
+        r.sql(children, input.space, parent ?? ""),
       ]);
-      readSpace(r, wave[0], [wave[1], wave[2], wave[3], wave[4]]);
-      listing = wave.slice(5);
     } else {
-      const wave = await r.batch([
-        r.actor(token),
-        ...singleSpaceStmts(r, input.space),
+      const [result] = await readDriveBatch(r, token, input.space, [
         r.sql(`SELECT ${ITEM_COLS} FROM drive_items WHERE id = ?`, itemId),
       ]);
-      readSpace(r, wave[0], [wave[1], wave[2], wave[3], wave[4]]);
-      const itemRow = wave[5].results[0] as DriveItemRow | undefined;
+      const itemRow = result.results[0] as DriveItemRow | undefined;
       const item = itemRow ? toDriveItem(itemRow) : undefined;
       requireThat(item && item.kind === "file" && item.space === input.space && !item.removed);
       parent = item.parent;
       listing = await r.batch(
         [
           ...(parent ? [r.sql(ANCESTORS_SQL, parent)] : []),
-          r.sql(CHILDREN_SQL, input.space, parent ?? ""),
+          r.sql(children, input.space, parent ?? ""),
         ],
         { verify: true },
       );
@@ -228,13 +240,27 @@ export async function drive(env: Env, token: string, input: Path & { item?: stri
   });
 }
 
-export async function resolveItems(tx: Change, member: Member, ids: string[]) {
-  if (!ids.length) return {} as Record<string, DriveItem>;
-  const spaces = (await loadSpaces(tx)).filter((s) => canRead(s, member)).map((s) => s.id);
-  if (!spaces.length) return {} as Record<string, DriveItem>;
-  const res = (await tx.batch([tx.itemsIn(ids, spaces)]))[0];
-  const links = (res.results as DriveItemRow[]).map(toDriveItem);
-  return Object.fromEntries(links.map((item) => [item.id, item]));
+// Start with the requested links so each can use an indexed lookup, including repeated targets.
+const READABLE_REFERENCES = `SELECT count(*)
+  FROM json_each(?) AS link
+  CROSS JOIN drive_items i ON i.id = json_extract(link.value, '$.target')
+  JOIN spaces s ON s.id = i.space_id
+  LEFT JOIN space_members m ON m.space_id = s.id AND m.member_id = ?
+  WHERE i.removed_root_id IS NULL AND i.kind = json_extract(link.value, '$.kind')
+    AND (s.is_private = 0 OR m.member_id IS NOT NULL)
+  HAVING count(*) = ?`;
+
+export async function checkReferences(tx: Change, member: Member, targets: Reference["data"][]) {
+  if (!targets.length) return;
+  const args = [JSON.stringify(targets), member.id, targets.length];
+  const [watermark, readable] = await tx.batch([
+    // A linked Entry must still advance past every Space, including hidden ones.
+    tx.sql("SELECT max(updated_at) AS mark FROM spaces"),
+    tx.sql(READABLE_REFERENCES, ...args),
+  ]);
+  tx.advance((watermark.results[0] as { mark: number | null }).mark);
+  requireThat(member.active && readable.results.length);
+  tx.guard(READABLE_REFERENCES, ...args);
 }
 
 interface LinkQuery {
@@ -271,7 +297,7 @@ export async function links(env: Env, token: string, { ids, destination }: LinkQ
       requireThat(
         space &&
           me.id === destination.member &&
-          summary(space, me).accessSince === destination.accessSince,
+          visibleSince(space, me) === destination.accessSince,
       );
       if (destination.post) {
         const post = results[idx++].results[0] as

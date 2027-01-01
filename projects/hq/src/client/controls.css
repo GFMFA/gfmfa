@@ -259,7 +259,7 @@ button.row-hit:enabled:is(:active, [data-touch]) {
     z-index: -1;
     border-radius: var(--glide-radius, 3px);
     background: var(--glide-bg, var(--cap));
-    opacity: var(--glide-visible, 0);
+    opacity: 0;
     top: calc(var(--glide-top, 0px) + var(--glide-inset-y, 0px));
     left: calc(var(--glide-left, 0px) + var(--glide-inset-x, 0px));
     width: calc(var(--glide-width, 0px) - var(--glide-inset-x, 0px) * 2);
@@ -267,6 +267,16 @@ button.row-hit:enabled:is(:active, [data-touch]) {
     @media (prefers-reduced-motion: no-preference) {
       transition: opacity 85ms ease-out;
     }
+  }
+  /* Keep coordinates local to the highlight when typed attributes are available. */
+  [data-glide-top]::before {
+    --glide-top: attr(data-glide-top px, 0px);
+    --glide-left: attr(data-glide-left px, 0px);
+    --glide-width: attr(data-glide-width px, 0px);
+    --glide-height: attr(data-glide-height px, 0px);
+  }
+  :where(.glide-y, .glide-x)[data-glide]::before {
+    opacity: 1;
   }
   :where(.glide-y, .glide-x)[data-glide="move"]::before {
     @media (prefers-reduced-motion: no-preference) {

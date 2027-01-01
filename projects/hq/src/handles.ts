@@ -130,9 +130,19 @@ WHERE h.space_id = ?
   )`;
 
 export async function claimAttachments(tx: Change, entry: Entry) {
+  const ids = entry.blocks.filter(isAttachment).map((block) => block.data.handle);
+  if (!ids.length) return;
+  const { results } = await tx
+    .sql(
+      `SELECT ${HANDLE_COLS} FROM handles WHERE id IN (SELECT value FROM json_each(?))`,
+      JSON.stringify(ids),
+    )
+    .all<HandleRow>();
+  const handles = new Map(results.map((row) => [row.id, toHandle(row)]));
+  const drafts: string[] = [];
   let firstName: string | undefined;
-  for (const block of entry.blocks.filter(isAttachment)) {
-    const handle = await loadHandle(tx, block.data.handle);
+  for (const id of ids) {
+    const handle = handles.get(id);
     requireThat(handle && handle.space === entry.space);
     firstName ??= handle.name;
     if (handle.kind === "attachment" && handle.owner === entry.id) continue;
@@ -143,18 +153,34 @@ export async function claimAttachments(tx: Change, entry: Entry) {
         handle.expires > tx.now,
     );
     requireThat(!handle.post || handle.post === entry.post);
+    drafts.push(id);
+  }
+  if (drafts.length) {
+    const targets = JSON.stringify(drafts);
+    // Starting from the requested IDs avoids scanning every draft owned by this Member.
     tx.guard(
-      "SELECT 1 FROM handles WHERE id = ? AND kind = 'draft' AND owner_id = ? AND expires_at > ?",
-      handle.id,
+      `SELECT 1 WHERE (
+         SELECT count(*) FROM json_each(?) AS requested
+         WHERE EXISTS (
+           SELECT 1 FROM handles
+           WHERE id = requested.value AND kind = 'draft' AND owner_id = ? AND expires_at > ?
+             AND space_id = ? AND (post_id IS NULL OR post_id = '' OR post_id = ?)
+         )
+       ) = ?`,
+      targets,
       entry.author,
       tx.now,
+      entry.space,
+      entry.post,
+      drafts.length,
     );
     tx.writes.push(
       tx.sql(
-        "UPDATE handles SET owner_id = ?, kind = 'attachment', post_id = ?, expires_at = NULL WHERE id = ?",
+        `UPDATE handles SET owner_id = ?, kind = 'attachment', post_id = ?, expires_at = NULL
+         WHERE id IN (SELECT value FROM json_each(?))`,
         entry.id,
         entry.post,
-        handle.id,
+        targets,
       ),
     );
   }

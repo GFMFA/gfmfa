@@ -1,4 +1,4 @@
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as path } from "node:path";
 import { after } from "node:test";
@@ -19,7 +19,12 @@ globalThis.fetch = async (input, init) => {
 };
 
 const batchSize = 32;
-const rawMigration = readFileSync(new URL("../migrations/0001_hq.sql", import.meta.url), "utf8");
+const migrations = new URL("../migrations/", import.meta.url);
+const rawMigration = readdirSync(migrations)
+  .filter((name) => name.endsWith(".sql"))
+  .sort()
+  .map((name) => readFileSync(new URL(name, migrations), "utf8"))
+  .join("\n");
 const tableOrder = [...rawMigration.matchAll(/CREATE TABLE\s+([a-z_]+)/gi)].map((m) => m[1]);
 const migrationSql = rawMigration
   .split(";")
@@ -215,14 +220,25 @@ export async function login({ env, messages }: Site, email: string) {
   return session;
 }
 
-// #107 fault injection. Run real storage first. Never interpret SQL or fake rollback.
-export function afterBatch(env: Env, afterCommit: () => void): Env {
+// Interleave real operations at D1 batch boundaries without interpreting SQL or faking rollback.
+export function observeBatches(
+  env: Env,
+  hooks: {
+    before?: Record<number, () => Promise<unknown>>;
+    after?: (statementCount: number, rowsRead: number) => void;
+  },
+): Env {
+  let calls = 0;
   const DB = new Proxy(env.DB, {
     get(db, key) {
       if (key === "batch")
         return async (statements: D1PreparedStatement[]) => {
+          await hooks.before?.[++calls]?.();
           const outcome = await db.batch(statements);
-          afterCommit();
+          hooks.after?.(
+            statements.length,
+            outcome.reduce((sum, row) => sum + row.meta.rows_read, 0),
+          );
           return outcome;
         };
       const method = Reflect.get(db, key);

@@ -570,7 +570,9 @@ test("private mention search distinguishes two namesakes by who can receive a si
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(`${env.ORIGIN}/s/${room.id}`);
   await page.getByRole("button", { name: "发新帖" }).tap();
+  const roster = page.waitForResponse("**/api/overview");
   await page.getByRole("button", { name: "@ 提及成员" }).tap();
+  assert.equal((await (await roster).json()).bytes, undefined);
   const picker = page.getByRole("dialog", { name: "提及成员" });
   await picker.getByRole("searchbox").fill("林晨");
   await picker.getByRole("button", { name: /现场布展/ }).waitFor();
@@ -612,6 +614,12 @@ test("private mention search withdraws stale membership on failure and can retry
   await picker.getByRole("alert").waitFor();
   assert.equal(await picker.getByRole("group").count(), 0);
   await capture(page, "mention-retry");
+  // A rollback between attempts restores the previous Worker's strict request schema.
+  await page.route("**/api/overview", (route) =>
+    "usage" in route.request().postDataJSON()
+      ? route.fulfill({ status: 400, json: { error: "请检查填写的内容后重试。" } })
+      : route.continue(),
+  );
   await picker.getByRole("button", { name: "重试" }).click();
   const outside = picker.getByRole("group", { name: "未加入空间，收不到提醒" });
   await outside.getByRole("button", { name: /李澄/ }).waitFor();

@@ -18,7 +18,7 @@ import {
 } from "../src/posts.ts";
 import { archive, createSpace, membership } from "../src/spaces.ts";
 import { begin, chunk } from "../src/transfer.ts";
-import { erase } from "../src/trash.ts";
+import { erase, trash } from "../src/trash.ts";
 import { attachmentBlock, opening, prose, referenceBlock } from "./post-data.ts";
 import { google, png, sendUpload, stored, upload } from "./provider.ts";
 import { bootstrap, colleague, org, pair, site } from "./site.ts";
@@ -79,6 +79,47 @@ test("concurrent replies receive unique chronological numbers and cannot target 
   assert.equal(
     (await posts(env, member, { space: "commons" })).find((p) => p.id === first.post)?.replies,
     4,
+  );
+});
+
+test("later replies do not increase D1 reads when choosing citations for an earlier Entry", async () => {
+  const { env, admin } = await org();
+  const { post } = await publish(env, admin, opening("首帖"));
+  const reply = (text: string) => publish(env, admin, { ...opening(text), post });
+  const removed = await reply("撤回");
+  await reply("可引用");
+  const editing = await reply("正在编辑");
+  await trash(env, admin, { kind: "entry", id: removed.entry });
+
+  const measure = async () => {
+    let reads = 0;
+    const DB = new Proxy(env.DB, {
+      get(db, key) {
+        if (key === "batch")
+          return async (statements: D1PreparedStatement[]) => {
+            const results = await db.batch(statements);
+            for (const { meta } of results) reads += meta.rows_read;
+            return results;
+          };
+        const method = Reflect.get(db, key);
+        return typeof method === "function" ? method.bind(db) : method;
+      },
+    });
+    const choices = await citations({ ...env, DB }, admin, { id: post, before: editing.seq });
+    assert.deepEqual(
+      choices.map((row) => row.seq),
+      [1, 3],
+    );
+    assert.ok(reads > 0);
+    return reads;
+  };
+
+  const initial = await measure();
+  await reply("后来回复");
+  assert.equal(await measure(), initial);
+  assert.deepEqual(
+    (await citations(env, admin, { id: post })).map((row) => row.seq),
+    [1, 3, 4, 5],
   );
 });
 
@@ -293,6 +334,71 @@ test("an attachment-only Post claims the completed upload without creating a Dri
     (await history(env, orgAdmin, { id: head.entry })).assets[completed.handle].name,
     "展签.png",
   );
+});
+
+test("mixed old and new photos keep the author's order and first filename", async (t) => {
+  const { env, admin: author } = await org();
+  google(t);
+  const photo = async (name: string) =>
+    attachmentBlock((await sendUpload(env, author, name, png, { kind: "attachment" })).handle);
+  const a = await photo("晨光.png");
+  const b = await photo("晚霞.png");
+  const { entry, post } = await publish(env, author, { ...opening(""), blocks: [b, a] });
+  const read = () => readPost(env, author, { id: post });
+  assert.equal((await read()).opening.summary, "晚霞.png");
+
+  const c = await photo("正午.png");
+  const blocks = [a, c, b];
+  const edit = { id: entry, version: 1, blocks };
+  await assert.rejects(
+    revise(env, author, { ...edit, blocks: [...blocks, attachmentBlock(crypto.randomUUID())] }),
+    { status: 404 },
+  );
+  await revise(env, author, edit);
+  const page = await read();
+  assert.equal(page.opening.summary, "晨光.png");
+  assert.deepEqual(page.opening.blocks, blocks);
+  assert.equal(page.assets[c.data.handle].name, "正午.png");
+});
+
+test("losing one draft to another Entry before commit leaves the whole revision untouched", async (t) => {
+  const { env, admin: author } = await org();
+  google(t);
+  const photo = async (name: string) =>
+    attachmentBlock((await sendUpload(env, author, name, png, { kind: "attachment" })).handle);
+  const shared = await photo("合影.png");
+  const spare = await photo("左.png");
+  const winner = await publish(env, author, opening("甲"));
+  const loser = await publish(env, author, opening("乙"));
+  const winningBlocks = [await photo("右.png"), shared];
+  let batches = 0;
+  const delayed = {
+    ...env,
+    DB: new Proxy(env.DB, {
+      get(db, key, receiver) {
+        if (key !== "batch") return Reflect.get(db, key, receiver);
+        return async (statements: D1PreparedStatement[]) => {
+          // The first batch loads the Space. Interleave the other edit just before commit.
+          if (++batches === 2) {
+            await revise(env, author, { id: winner.entry, version: 1, blocks: winningBlocks });
+          }
+          return db.batch(statements);
+        };
+      },
+    }),
+  };
+  await assert.rejects(
+    revise(delayed, author, { id: loser.entry, version: 1, blocks: [spare, shared] }),
+    { status: 404 },
+  );
+  assert.equal((await history(env, author, { id: loser.entry })).versions.length, 1);
+  const page = await readPost(env, author, { id: winner.post });
+  assert.deepEqual(page.opening.blocks, winningBlocks);
+  assert.deepEqual(
+    winningBlocks.map((b) => page.assets[b.data.handle].name),
+    ["右.png", "合影.png"],
+  );
+  await publish(env, author, { ...opening(""), blocks: [spare] });
 });
 
 // #102. The first Entry never appears as a row or contributes to the Gallery count.

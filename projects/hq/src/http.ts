@@ -11,6 +11,7 @@ import {
   requireThat,
 } from "./database.ts";
 import { directory, editProfile, roster } from "./directory.ts";
+import { draftLabels } from "./draft-labels.ts";
 import { drive, folder, links, organize } from "./drive.ts";
 import { changeEmail, finishRecovery, startChange, startRecovery } from "./email.ts";
 import { invitations, invite, revoke } from "./invitations.ts";
@@ -36,7 +37,7 @@ import {
   readPost,
   revise,
 } from "./posts.ts";
-import { mark, scopeDigest } from "./recognition.ts";
+import { canRevalidateList, listDigest, mark, scopeDigest } from "./recognition.ts";
 import {
   archive,
   createSpace,
@@ -129,9 +130,19 @@ const actions = {
     }),
     links,
   ),
+  draftLabels: action(
+    z.strictObject({
+      members: group,
+      citations: byId.extend({ entries: group, before: z.int().positive().optional() }).optional(),
+    }),
+    draftLabels,
+  ),
   folder: action(destination.extend({ name: itemName }), folder),
   organize: action(byId.extend({ name: itemName, version, parent: z.uuid().optional() }), organize),
-  drive: action(destination.extend({ item: z.uuid().optional() }), drive),
+  drive: action(
+    destination.extend({ item: z.uuid().optional(), foldersOnly: z.literal(true).optional() }),
+    drive,
+  ),
   pending: action(z.strictObject({ space: spaceId }), pending),
   closeBatch: action(z.strictObject({ space: spaceId, batch: z.uuid() }), closeBatch),
   begin: action(upload, begin),
@@ -158,6 +169,7 @@ const actions = {
       after: z.int().min(1),
       through: z.int().positive(),
       versions: z.record(z.uuid(), z.int().nonnegative()),
+      profiles: z.string().max(64).optional(),
     }),
     changes,
   ),
@@ -192,7 +204,7 @@ const actions = {
   ),
   readPost: action(reading, readPost),
   citations: action(byId.extend({ before: z.int().positive().optional() }), citations),
-  overview: action(space, overview),
+  overview: action(space.extend({ usage: z.boolean().optional() }), overview),
   editSpace: action(space.extend({ name: spaceName, description, version }), editSpace),
   archive: action(space.extend({ archive: z.boolean(), name: spaceName.optional() }), archive),
   manager: action(space.extend({ member: z.uuid(), appoint: z.boolean() }), manager),
@@ -289,7 +301,15 @@ async function json(request: Request) {
   }
 }
 
-const NAV_READS = new Set(["posts", "readPost", "drive", "directory", "activity", "myPosts"]);
+const NAV_READS = new Set([
+  "posts",
+  "readPost",
+  "drive",
+  "directory",
+  "activity",
+  "myPosts",
+  "draftLabels",
+]);
 const ATTENTION_WRITES = new Set(["acknowledge", "follow", "trash", "erase", "archive", "leave"]);
 
 async function resolveNavScope(
@@ -410,6 +430,16 @@ export async function endpoint(
     const input = op.schema.safeParse(await json(request));
     requireThat(input.success, "请检查填写的内容后重试。", 400);
     const result = await runAction(env, token, name, input.data, clientScope, headers);
+    const previous = request.headers.get("X-HQ-List");
+    if (previous && canRevalidateList(name) && headers.get("X-HQ-Scope") === "match") {
+      const body = JSON.stringify(result);
+      if ((await listDigest(body)) === previous) {
+        headers.set("X-HQ-List", "match");
+        return new Response(null, { status: 204, headers });
+      }
+      headers.set("Content-Type", "application/json");
+      return new Response(body, { headers });
+    }
     return finalizeResponse(name, result, headers);
   } catch (error) {
     const expected = error instanceof Refusal;
@@ -427,6 +457,8 @@ export async function endpoint(
       {
         error: expected ? error.message : "暂时无法完成操作，请稍后重试。",
         suggestedName: expected ? error.suggestedName : undefined,
+        // Distinguish a denied Post from an older Worker's unknown-action 404.
+        action: name === "draftLabels" ? name : undefined,
       },
       { status: expected ? error.status : 503, headers },
     );

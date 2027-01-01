@@ -57,19 +57,24 @@ export async function createSpace(
   });
 }
 
-export async function overview(env: Env, token: string, { id }: { id: string }) {
+export async function overview(
+  env: Env,
+  token: string,
+  { id, usage = true }: { id: string; usage?: boolean },
+) {
   return readConsistent(env, async (r) => {
-    const res = await r.batch([
-      r.actor(token),
-      ...singleSpaceStmts(r, id),
-      r.sql(USAGE_SQL, id, r.now, r.now),
-    ]);
+    const statements = [r.actor(token), ...singleSpaceStmts(r, id)];
+    if (usage) statements.push(r.sql(USAGE_SQL, id, r.now, r.now));
+    const res = await r.batch(statements);
     const { me, space } = readSpace(r, res[0], [res[1], res[2], res[3], res[4]]);
-    const bytes = (res[5].results[0] as { bytes: number } | undefined)?.bytes ?? 0;
+    const info = summary(space, me);
     return tagRead(
       {
-        ...summary(space, me),
-        bytes: steward(space, me) ? bytes : undefined,
+        ...info,
+        bytes:
+          usage && info.steward
+            ? ((res[5].results[0] as { bytes: number } | undefined)?.bytes ?? 0)
+            : undefined,
         description: space.description,
         version: space.version,
         managers: space.managers,

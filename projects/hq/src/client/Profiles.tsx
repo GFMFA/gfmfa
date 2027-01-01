@@ -20,10 +20,15 @@ function Photo({ id, name }: { id: string; name: string }) {
 }
 
 export function Avatar({ name, id }: { name: string; id?: string }) {
+  if (!id) return <span className="portrait">{Array.from(name)[0]}</span>;
+  return <LazyAvatar name={name} id={id} />;
+}
+
+function LazyAvatar({ name, id }: { name: string; id: string }) {
   const { ref, visible } = useVisible<HTMLSpanElement>();
   return (
     <span className="portrait" ref={ref}>
-      {id && visible ? <Photo id={id} key={id} name={name} /> : Array.from(name)[0]}
+      {visible ? <Photo id={id} key={id} name={name} /> : Array.from(name)[0]}
     </span>
   );
 }
