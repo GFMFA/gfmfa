@@ -87,7 +87,7 @@ test("a successful lookup hides every occurrence of a withdrawn target", async (
 });
 
 // ADR 0019. A failed refresh must not leave stale labels in the editor.
-test("an older Worker can resolve a draft and a dropped refresh can retry", async (t) => {
+test("an unavailable draft lookup and a dropped refresh can both retry", async (t) => {
   const { page, button, editor } = await savedReply(t);
   await page.route(
     labels,
@@ -95,6 +95,9 @@ test("an older Worker can resolve a draft and a dropped refresh can retry", asyn
     { times: 1 },
   );
   await button("写回复").click();
+  await button("重试").waitFor();
+  assert.doesNotMatch(await editor.innerText(), /李澄|#2/);
+  await button("重试").click();
   await editor.getByText("@李澄", { exact: true }).waitFor();
   await editor.getByText("#2", { exact: true }).waitFor();
   await page.route(labels, (route) => route.abort(), { times: 1 });

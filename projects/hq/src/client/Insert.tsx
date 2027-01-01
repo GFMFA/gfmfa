@@ -51,23 +51,6 @@ function labels(
   };
 }
 
-async function resolveTargets(input: Calls["draftLabels"]["input"]) {
-  try {
-    return await call("draftLabels", input);
-  } catch (e) {
-    if (!(e instanceof HttpError && e.status === 404 && !e.action)) throw e;
-  }
-  const { members, citations } = input;
-  const [people, rows] = await Promise.all([
-    members.length ? call("directory", {}) : [],
-    citations ? call("citations", { id: citations.id, before: citations.before }) : [],
-  ]);
-  return {
-    names: Object.fromEntries(people.map((p) => [p.id, p.displayName || p.realName])),
-    numbers: Object.fromEntries(rows.map((row) => [row.id, row.seq])),
-  };
-}
-
 export function DraftTargets({
   views,
   post,
@@ -86,7 +69,7 @@ export function DraftTargets({
       let message = "";
       let denied = false;
       try {
-        result = await resolveTargets({
+        result = await call("draftLabels", {
           members: [...members],
           citations: post && entries.size ? { id: post, before, entries: [...entries] } : undefined,
         });

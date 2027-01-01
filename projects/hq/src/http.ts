@@ -457,8 +457,6 @@ export async function endpoint(
       {
         error: expected ? error.message : "暂时无法完成操作，请稍后重试。",
         suggestedName: expected ? error.suggestedName : undefined,
-        // Distinguish a denied Post from an older Worker's unknown-action 404.
-        action: name === "draftLabels" ? name : undefined,
       },
       { status: expected ? error.status : 503, headers },
     );

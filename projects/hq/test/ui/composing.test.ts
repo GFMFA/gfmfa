@@ -601,12 +601,14 @@ test("private mention search withdraws stale membership on failure and can retry
   await picker.getByRole("alert").waitFor();
   assert.equal(await picker.getByRole("group").count(), 0);
   await capture(page, "mention-retry");
-  // A rollback between attempts restores the previous Worker's strict request schema.
-  await page.route("**/api/overview", (route) =>
-    "usage" in route.request().postDataJSON()
-      ? route.fulfill({ status: 400, json: { error: "请检查填写的内容后重试。" } })
-      : route.continue(),
+  await page.route(
+    "**/api/overview",
+    (route) => route.fulfill({ status: 400, json: { error: "请检查填写的内容后重试。" } }),
+    { times: 1 },
   );
+  await picker.getByRole("button", { name: "重试" }).click();
+  await picker.getByText("请检查填写的内容后重试。").waitFor();
+  assert.equal(await picker.getByRole("group").count(), 0);
   await picker.getByRole("button", { name: "重试" }).click();
   const outside = picker.getByRole("group", { name: "未加入空间，收不到提醒" });
   await outside.getByRole("button", { name: /李澄/ }).waitFor();

@@ -412,7 +412,7 @@ test("Back from a nested Folder keeps the Member's place in Drive", async (t) =>
   assert.ok(before && after && Math.abs(before.y - after.y) < 2, `${before?.y} to ${after?.y}`);
 });
 
-test("a previous Worker can still supply destinations for a Folder move", async (t) => {
+test("a failed Folder lookup waits for retry before showing destinations", async (t) => {
   const { env, page, me } = await open(t, true);
   google(t);
   await folder(env, me, { space: "commons", name: "原件" });
@@ -420,13 +420,14 @@ test("a previous Worker can still supply destinations for a Folder move", async 
   await stored(env, me, "南岸.png", png);
   await page.goto(`${env.ORIGIN}/?tab=drive`);
   await page.getByRole("button", { name: "原件的操作" }).tap();
-  await page.route("**/api/drive", (route) =>
-    route.request().postDataJSON().foldersOnly
-      ? route.fulfill({ status: 400, json: { error: "请检查填写的内容后重试。" } })
-      : route.continue(),
+  await page.route(
+    "**/api/drive",
+    (route) => route.fulfill({ status: 400, json: { error: "请检查填写的内容后重试。" } }),
+    { times: 1 },
   );
   await page.getByRole("button", { name: "移动", exact: true }).tap();
   const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "重试" }).tap();
   await dialog.getByRole("button", { name: "目标" }).waitFor();
   assert.equal(await dialog.getByRole("button", { name: "原件" }).count(), 0);
   assert.equal(await dialog.getByRole("button", { name: "南岸.png" }).count(), 0);

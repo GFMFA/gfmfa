@@ -7,7 +7,6 @@ export class NetworkError extends Error {}
 export class HttpError extends Error {
   status: number;
   suggestedName?: string;
-  action?: string;
   constructor(status: number, message: string, suggestedName?: string) {
     super(message);
     this.status = status;
@@ -18,14 +17,8 @@ export class HttpError extends Error {
     if (!response.headers.get("content-type")?.includes("application/json"))
       return new HttpError(response.status, fallback);
     try {
-      const body = await response.json<{
-        error: string;
-        suggestedName?: string;
-        action?: string;
-      }>();
-      const error = new HttpError(response.status, body.error || fallback, body.suggestedName);
-      error.action = body.action;
-      return error;
+      const body = await response.json<{ error: string; suggestedName?: string }>();
+      return new HttpError(response.status, body.error || fallback, body.suggestedName);
     } catch {
       // The body may contain private content. Keep the status for access checks.
       console.warn("Unreadable HQ error response.", response.status);
@@ -111,8 +104,6 @@ export async function call<K extends keyof Calls>(
   } catch {
     throw new NetworkError("网络连接中断，请检查网络后重试。");
   }
-  if (shouldRetryOverview(name, input, response.status))
-    return call(name, { ...input, usage: undefined });
   const scopeHeader = response.headers.get("x-hq-scope");
   const unreadHeader = response.headers.get("x-hq-unread");
   const revHeader = response.headers.get("x-hq-rev");
@@ -124,10 +115,6 @@ export async function call<K extends keyof Calls>(
     window.dispatchEvent(new Event("hq-scope-changed"));
   }
   if (response.status === 401) window.dispatchEvent(new Event("hq-session-ended"));
-  // An older Worker rejects the new filter during a rollback. Retry the original listing once.
-  if (response.status === 400 && name === "drive" && "foldersOnly" in input && input.foldersOnly) {
-    return call(name, { ...input, foldersOnly: undefined });
-  }
   if (!response.ok) throw await HttpError.from(response);
   const list = revalidatedList(name, previous, headers["X-HQ-List"], response);
   if (list !== undefined) return list;
@@ -136,15 +123,6 @@ export async function call<K extends keyof Calls>(
   if (ATTENTION_WRITES.has(name) && unreadHeader === null)
     window.dispatchEvent(new Event("hq-attention"));
   return response.json<Calls[K]["output"]>();
-}
-
-// A previous Worker rejects the optional field during a rollback. Retry the original read once.
-function shouldRetryOverview(
-  name: keyof Calls,
-  input: Calls[keyof Calls]["input"],
-  status: number,
-) {
-  return status === 400 && name === "overview" && "usage" in input && input.usage === false;
 }
 
 export function useTask() {
