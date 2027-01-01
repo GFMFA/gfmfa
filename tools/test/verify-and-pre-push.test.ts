@@ -310,6 +310,42 @@ describe("fail-closed impacted verification tiers and --base", () => {
     }
   });
 
+  it("checks the first push of a new origin branch against its fork point", (t) => {
+    const dir = setupTierRepo();
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    assert.equal(
+      gitText(["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: dir }).returncode,
+      0,
+    );
+    assert.equal(gitText(["checkout", "-b", "feature"], { cwd: dir }).returncode, 0);
+    writeFileSync(join(dir, "projects", "alpha", "entry.ts"), "export {};\n");
+    assert.equal(gitText(["add", "."], { cwd: dir }).returncode, 0);
+    assert.equal(gitText(["commit", "-m", "feat: update alpha"], { cwd: dir }).returncode, 0);
+    const head = gitText(["rev-parse", "HEAD"], { cwd: dir }).stdout.trim();
+    const push = (remote: string, target: string) => {
+      const env = { ...process.env };
+      delete env.NODE_TEST_CONTEXT;
+      return spawnSync(process.execPath, [resolve("tools/repo.ts"), "pre-push", remote], {
+        cwd: dir,
+        env,
+        input: `refs/heads/feature ${head} ${target} ${"0".repeat(40)}\n`,
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+    };
+
+    const feature = push("origin", "refs/heads/feature");
+    assert.equal(feature.status, 1);
+    assert.match(feature.stderr, /projects\/alpha failed/);
+    assert.doesNotMatch(feature.stderr, /projects\/beta failed|tools tests failed/);
+    const release = push("origin", "refs/tags/v1");
+    assert.equal(release.status, 1);
+    assert.match(release.stderr, /projects\/beta failed/);
+    const other = push("elsewhere", "refs/heads/feature");
+    assert.equal(other.status, 1);
+    assert.match(other.stderr, /projects\/beta failed/);
+  });
+
   it("fails closed on projects root files, mixed tools+project edits, and workspace dependencies", () => {
     const dir = setupTierRepo();
     try {
