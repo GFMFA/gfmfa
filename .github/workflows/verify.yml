@@ -4,10 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, reopened, synchronize]
+    types: [opened, edited, reopened, synchronize]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  # A title or description edit must not cancel a running code check.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.action == 'edited' && !github.event.changes.base && github.run_id || github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -15,6 +16,9 @@ permissions:
 
 jobs:
   verify:
+    # Skipped metadata jobs must not satisfy the required verify check.
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base && 'metadata-only' || 'verify' }}
+    if: github.event.action != 'edited' || github.event.changes.base.ref.from != null
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
