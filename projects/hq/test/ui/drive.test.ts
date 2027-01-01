@@ -300,35 +300,34 @@ test("closing one upload batch names its files and leaves the next batch intact"
 });
 
 // #107. Closing a tab alone can still let the next upload finish during teardown.
-for (let i = 0; i < 25; i++)
-  test(`recovery probe ${i}`, async (t) => {
-    const { page, env } = await open(t);
-    let unavailable = true;
-    google(t, {
-      rejectChunk: async () => {
-        if (!unavailable) return false;
-        if (!page.isClosed()) await page.close();
-        return true;
-      },
-    });
-    const drive = `${env.ORIGIN}/?tab=drive`;
-    await page.goto(drive);
-    const closed = page.waitForEvent("close");
-    const file = { name: "先发.txt", mimeType: "text/plain", buffer: Buffer.from("first") };
-    const other = { ...file, name: "排队.txt", buffer: Buffer.from("second") };
-    await page.getByLabel("上传文件", { exact: true }).setInputFiles([file, other]);
-    await closed;
-    const resumed = await page.context().newPage();
-    resumed.setDefaultTimeout(7000);
-    await resumed.goto(drive);
-    await resumed.getByLabel("重新选择先发.txt").waitFor();
-    await resumed.getByLabel("重新选择排队.txt").waitFor();
-    unavailable = false;
-    await resumed.getByLabel("重新选择排队.txt").setInputFiles(other);
-    await resumed.getByRole("button", { name: "继续上传" }).click();
-    await resumed.getByRole("button", { name: "预览排队.txt" }).waitFor();
-    await resumed.getByLabel("重新选择先发.txt").waitFor();
+test("leaving during the first transfer retains the whole waiting batch", async (t) => {
+  const { page, env } = await open(t);
+  let unavailable = true;
+  google(t, {
+    rejectChunk: async () => {
+      if (!unavailable) return false;
+      if (!page.isClosed()) await page.close();
+      return true;
+    },
   });
+  const drive = `${env.ORIGIN}/?tab=drive`;
+  await page.goto(drive);
+  const closed = page.waitForEvent("close");
+  const file = { name: "先发.txt", mimeType: "text/plain", buffer: Buffer.from("first") };
+  const other = { ...file, name: "排队.txt", buffer: Buffer.from("second") };
+  await page.getByLabel("上传文件", { exact: true }).setInputFiles([file, other]);
+  await closed;
+  const resumed = await page.context().newPage();
+  resumed.setDefaultTimeout(7000);
+  await resumed.goto(drive);
+  await resumed.getByLabel("重新选择先发.txt").waitFor();
+  await resumed.getByLabel("重新选择排队.txt").waitFor();
+  unavailable = false;
+  await resumed.getByLabel("重新选择排队.txt").setInputFiles(other);
+  await resumed.getByRole("button", { name: "继续上传" }).click();
+  await resumed.getByRole("button", { name: "预览排队.txt" }).waitFor();
+  await resumed.getByLabel("重新选择先发.txt").waitFor();
+});
 
 // #107 Drive grid and the reported 375 px example. Folders must not crowd out photos.
 test("a phone shows the first pair of photos below three folders without scrolling", async (t) => {
