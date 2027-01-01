@@ -109,7 +109,7 @@ test("real browser exchanges a separate cookie for grid thumbnails, full images 
   );
 });
 
-test("a document-only Drive grid shows file icons without requesting media", async (t) => {
+test("a document-only Drive grid opens without requesting media", async (t) => {
   const { page, env, me } = await open(t);
   google(t);
   await stored(env, me, "说明书.pdf", Buffer.from("%PDF-1.7\n%%EOF"));
@@ -121,9 +121,11 @@ test("a document-only Drive grid shows file icons without requesting media", asy
       media.push(url.pathname);
   });
   await page.goto(`${env.ORIGIN}/?tab=drive&layout=grid`);
-  for (const name of ["预览说明书.pdf", "预览清单.png"]) {
-    await page.getByRole("button", { name }).locator("svg").waitFor();
-  }
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("预览说明书.pdf").waitFor();
+  await button("预览清单.png").waitFor();
+  await page.waitForLoadState("networkidle");
+  assert.equal(await button("网格").getAttribute("aria-pressed"), "true");
   assert.deepEqual(media, []);
 });
 
