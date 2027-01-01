@@ -158,6 +158,7 @@ const actions = {
       after: z.int().min(1),
       through: z.int().positive(),
       versions: z.record(z.uuid(), z.int().nonnegative()),
+      profiles: z.string().max(64).optional(),
     }),
     changes,
   ),

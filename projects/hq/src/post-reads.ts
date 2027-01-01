@@ -24,6 +24,7 @@ import {
 import { attachment as isAttachment, reference as isReference } from "./projections.ts";
 import type { DriveItem, Entry, Handle, Post } from "./records.ts";
 import { readAccess, spaceListStmts } from "./scope.ts";
+import { digest } from "./secrets.ts";
 import {
   attribution,
   bylinesOf,
@@ -331,10 +332,17 @@ export async function history(env: Env, token: string, { id }: { id: string }) {
   });
 }
 
+const maxProfileEdits = 100;
+
 export async function changes(
   env: Env,
   token: string,
-  query: Query & { after: number; through: number; versions: Record<string, number> },
+  query: Query & {
+    after: number;
+    through: number;
+    versions: Record<string, number>;
+    profiles?: string;
+  },
 ) {
   const { id, after, through } = query;
   const versionIds = Object.keys(query.versions);
@@ -351,15 +359,19 @@ export async function changes(
       ),
       r.sql(
         `SELECT 1 FROM entries WHERE post_id = ? AND updated_at > ? AND seq <= ?
-         UNION ALL SELECT 1 FROM entry_anchors WHERE post_id = ? AND created_at > ? AND seq <= ?
-         UNION ALL SELECT 1 FROM members WHERE updated_at > ? LIMIT 1`,
+         UNION ALL SELECT 1 FROM entry_anchors WHERE post_id = ? AND created_at > ? AND seq <= ? LIMIT 1`,
         id,
         through,
         after,
         id,
         through,
         after,
+      ),
+      r.sql(
+        `SELECT m.id, m.updated_at, ${attribution}
+         FROM members m WHERE m.updated_at > ? ORDER BY m.updated_at LIMIT ?`,
         through,
+        maxProfileEdits + 1,
       ),
     ];
     if (versionIds.length) {
@@ -383,7 +395,7 @@ export async function changes(
     const visibleSet = new Set(visibleSpaces);
     const next = wave1[6].results[0] as { id: string | null; count: number } | undefined;
     const linkItems = versionIds.length
-      ? (wave1[8].results as { id: string; space_id: string; version: number }[]).filter((item) =>
+      ? (wave1[9].results as { id: string; space_id: string; version: number }[]).filter((item) =>
           visibleSet.has(item.space_id),
         )
       : [];
@@ -391,8 +403,19 @@ export async function changes(
     const stale = versionIds.some(
       (key) => query.versions[key] !== (linkMap.get(key)?.version ?? 0),
     );
+    // Profile edits do not advance the reader's progress. A timestamp alone can
+    // miss a second Member's edit committed in the same tick or out of order.
+    const edits = wave1[8].results;
+    // Only reuse complete results against the same access, content and Drive versions.
+    const profiles =
+      edits.length && edits.length <= maxProfileEdits
+        ? await digest(env.KEY, "post-profiles", id, r.token, JSON.stringify(edits))
+        : undefined;
     const reading =
-      wave1[7].results.length > 0 || stale || (post.reactionsThrough ?? 0) > through
+      wave1[7].results.length > 0 ||
+      stale ||
+      (post.reactionsThrough ?? 0) > through ||
+      (edits.length > 0 && (!profiles || profiles !== query.profiles))
         ? await readPage(
             r,
             me,
@@ -409,6 +432,7 @@ export async function changes(
         through: r.revision,
         count: next?.count ?? 0,
         first: next?.id ?? undefined,
+        profiles,
         reading,
       },
       r.revision,

@@ -103,6 +103,16 @@ function usePostPath(scope: string) {
   return { path, go, search };
 }
 
+async function pollChanges(query: Calls["changes"]["input"], profiles?: string) {
+  try {
+    return await call("changes", { ...query, profiles });
+  } catch (error) {
+    // An older Worker after rollback rejects the extra field on its strict input.
+    if (!profiles || !(error instanceof HttpError) || error.status !== 400) throw error;
+    return call("changes", query);
+  }
+}
+
 function useReading(id: string, path: PostPath) {
   const { view, target, cursor, filter } = path;
   const order = view === "discussion" ? path.order : path[view];
@@ -122,19 +132,24 @@ function useReading(id: string, path: PostPath) {
     let revision = 0;
     setUpdate(undefined);
     let reading: Reading | undefined;
+    let profiles: string | undefined;
     function refresh() {
       if (!live || !loaded) return;
       const request = ++revision;
       const current = reading ?? loaded;
-      call("changes", {
-        ...JSON.parse(encoded),
-        after: loaded.post.last,
-        through: current.through,
-        versions: current.linkVersions,
-      })
+      pollChanges(
+        {
+          ...JSON.parse(encoded),
+          after: loaded.post.last,
+          through: current.through,
+          versions: current.linkVersions,
+        },
+        profiles,
+      )
         .then((result) => {
           if (!live || request !== revision) return;
           corrected.current = result.through;
+          profiles = result.profiles;
           reading = result.reading ?? reading;
           setUpdate({ ...result, reading });
         })
