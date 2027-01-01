@@ -54,7 +54,7 @@ main(process.argv.slice(2))
   })
   .catch((err: unknown) => {
     if (err instanceof RepoError) {
-      process.stderr.write(`error: ${err.message}\n`);
+      if (!err.reported) process.stderr.write(`error: ${err.message}\n`);
       process.exitCode = err.exitCode;
       return;
     }

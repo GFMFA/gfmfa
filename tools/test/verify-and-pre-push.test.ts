@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -20,7 +21,35 @@ function initTempRepo(prefix: string): string {
 }
 
 describe("verify project discovery and pre-push", () => {
-  it("fails verification on Biome warnings", async () => {
+  it("forwards a running project's diagnostics before it exits", async (t) => {
+    const dir = initTempRepo("gfmfa-live-output-");
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const project = join(dir, "projects", "alpha");
+    mkdirSync(project, { recursive: true });
+    const script = `console.error("broken input");
+      setTimeout(() => process.exit(2), 5000);
+      setInterval(() => {
+        if (require("node:fs").existsSync("seen")) process.exit(1);
+      }, 20);`;
+    writeFileSync(
+      join(project, "verify.json"),
+      JSON.stringify({ command: [process.execPath, "-e", script] }),
+    );
+    const cli = spawn(process.execPath, [resolve("tools/repo.ts"), "test"], { cwd: dir });
+    let feedback = "";
+    cli.stderr.setEncoding("utf8").on("data", (chunk) => {
+      feedback += chunk;
+      if (feedback.includes("broken input")) writeFileSync(join(project, "seen"), "");
+    });
+    const [status] = await once(cli, "close");
+    assert.equal(status, 1);
+    assert.match(feedback, /projects\/alpha failed with exit code 1/);
+    assert.equal(feedback.match(/broken input/g)?.length, 1);
+  });
+
+  it("fails verification on Biome warnings", async (t) => {
+    t.mock.method(console, "log", () => {});
+    t.mock.method(console, "error", () => {});
     const dir = initTempRepo("gfmfa-verify-biome-");
     try {
       copyFileSync("biome.json", join(dir, "biome.json"));
@@ -37,7 +66,9 @@ describe("verify project discovery and pre-push", () => {
     }
   });
 
-  it("dispatches polyglot verify.json commands and fails closed on invalid manifests", async () => {
+  it("dispatches polyglot verify.json commands and fails closed on invalid manifests", async (t) => {
+    t.mock.method(console, "log", () => {});
+    t.mock.method(console, "error", () => {});
     const dir = mkdtempSync(join(tmpdir(), "gfmfa-verify-proj-"));
     try {
       mkdirSync(join(dir, "projects", "ok-polyglot"), { recursive: true });
@@ -342,7 +373,9 @@ describe("fail-closed impacted verification tiers and --base", () => {
     }
   });
 
-  it("supports --base <ref> against diverged merge-base while pre-push checks full two-dot delta", async () => {
+  it("supports --base <ref> against diverged merge-base while pre-push checks full two-dot delta", async (t) => {
+    t.mock.method(console, "log", () => {});
+    t.mock.method(console, "error", () => {});
     const dir = setupTierRepo();
     try {
       assert.equal(gitText(["checkout", "-b", "feat/one"], { cwd: dir }).returncode, 0);
@@ -369,7 +402,7 @@ describe("fail-closed impacted verification tiers and --base", () => {
       // pre-push string[] baseline uses two-dot diff: both alpha and beta must run.
       await assert.rejects(
         () => runVerify(dir, [advancedMain]),
-        /projects\/alpha failed[\s\S]*projects\/beta failed|projects\/beta failed[\s\S]*projects\/alpha failed/,
+        /projects\/alpha failed[\s\S]*projects\/beta failed/,
       );
 
       const badBase = runCli(dir, "--base", "refs/heads/does-not-exist");
