@@ -5,7 +5,7 @@ import { mediaType } from "../media-type.ts";
 import { attachment, sourceParagraphs } from "../projections.ts";
 import { call } from "./api.ts";
 import { ErrorText } from "./Controls.tsx";
-import { Thumb } from "./media.tsx";
+import { Thumb, useVisible } from "./media.tsx";
 import { Icon } from "./ui.tsx";
 import { hash, type Input, relay } from "./upload.ts";
 
@@ -138,13 +138,24 @@ function Picture({ src, name }: { src: string; name: string }) {
 }
 
 function LocalPreview({ file }: { file: File }) {
+  const { ref, visible } = useVisible<HTMLSpanElement>();
   const [url, set] = useState("");
   useEffect(() => {
+    if (!visible) return;
     const src = URL.createObjectURL(file);
     set(src);
     return () => URL.revokeObjectURL(src);
-  }, [file]);
-  return url ? <Picture src={url} name={file.name} key={url} /> : null;
+  }, [file, visible]);
+  return url ? (
+    <Picture src={url} name={file.name} key={url} />
+  ) : (
+    <span
+      ref={ref}
+      aria-hidden="true"
+      className="thumb-placeholder"
+      style={{ placeSelf: "stretch" }}
+    />
+  );
 }
 
 interface Props {

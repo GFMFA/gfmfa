@@ -95,6 +95,28 @@ test("the Post list shows a replacement photo after the first preview failed", a
   assert.ok(await image.isVisible());
 });
 
+test("the composer defers distant local photos without delaying their uploads", async (t) => {
+  const { env, page } = await open(t, true);
+  google(t);
+  await page.goto(env.ORIGIN);
+  await page.getByRole("button", { name: "发新帖", exact: true }).click();
+  const photos = Array.from({ length: 8 }, (_, i) => ({
+    name: `渡口${i + 1}.png`,
+    mimeType: "image/png",
+    buffer: Buffer.from(png),
+  }));
+  await page.getByLabel("添加附件", { exact: true }).setInputFiles(photos);
+  await page.getByRole("button", { name: "预览", exact: true, disabled: false }).waitFor();
+  await page.getByAltText("渡口1.png").evaluate((image: HTMLImageElement) => image.decode());
+
+  const last = page.getByText("渡口8.png", { exact: true });
+  assert.ok(await last.evaluate((element) => element.getBoundingClientRect().top > innerHeight));
+  const image = page.getByAltText("渡口8.png");
+  assert.equal(await image.count(), 0, "the last photo loaded before scrolling");
+  await last.scrollIntoViewIfNeeded();
+  await image.evaluate((element: HTMLImageElement) => element.decode());
+});
+
 // #107, stable geometry while editing. Let the real media origin answer after the form opens.
 test("the filename stays in place when a photo appears in the editor", async (t) => {
   const { env, page, me } = await open(t, true);
