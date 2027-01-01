@@ -11,7 +11,7 @@ import {
   toDriveItem,
   toMember,
 } from "./database.ts";
-import { PROFILE_CHECK_SQL, profileDigest } from "./directory.ts";
+import { matchesBylines, PROFILE_CHECK_SQL, profileDigest } from "./directory.ts";
 import { type Asset, HANDLE_COLS, type HandleRow, toHandle } from "./handles.ts";
 import {
   ENTRY_COLS,
@@ -344,6 +344,8 @@ export async function changes(
 ) {
   const { id, after, through } = query;
   const versionIds = Object.keys(query.versions);
+  // Table filters can match author names outside the returned bylines.
+  const compareProfiles = query.view !== "table" || !query.filter?.trim();
   return readConsistent(env, async (r) => {
     const stmts: D1PreparedStatement[] = [
       r.actor(token),
@@ -365,7 +367,10 @@ export async function changes(
         through,
         after,
       ),
-      r.sql(PROFILE_CHECK_SQL, through),
+      r.sql(
+        compareProfiles ? PROFILE_CHECK_SQL : "SELECT 1 FROM members WHERE updated_at > ? LIMIT 1",
+        through,
+      ),
     ];
     if (versionIds.length) {
       stmts.push(
@@ -397,7 +402,7 @@ export async function changes(
       (key) => query.versions[key] !== (linkMap.get(key)?.version ?? 0),
     );
     // Only reuse complete results against the same access, content and Drive versions.
-    const profiles = await profileDigest(env, id, r.token, wave1[8]);
+    const profiles = compareProfiles ? await profileDigest(env, id, r.token, wave1[8]) : undefined;
     const reading =
       wave1[7].results.length > 0 ||
       stale ||
@@ -419,7 +424,8 @@ export async function changes(
         through: r.revision,
         count: next?.count ?? 0,
         first: next?.id ?? undefined,
-        profiles,
+        profiles:
+          profiles && reading && !matchesBylines(wave1[8], reading.bylines) ? undefined : profiles,
         reading,
       },
       r.revision,

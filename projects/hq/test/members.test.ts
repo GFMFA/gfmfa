@@ -145,6 +145,42 @@ test("a profile edit committed after a refresh can predate the displayed reading
   assert.equal((await refresh(second.profiles)).reading, undefined);
 });
 
+test("a profile changed back during a refresh cannot leave an intermediate name on screen", async () => {
+  const { env, admin, member } = await pair();
+  const { post } = await publish(env, member, opening("校对"));
+  const page = await readPost(env, admin, { id: post });
+  const rename = (displayName: string, profileVersion: number) =>
+    editProfile(env, member, { profileVersion, displayName, bio: "", contacts: "" });
+
+  // The first batch checks for updates. The page loads its bylines later.
+  await rename("原署名", 1);
+  let changed = false;
+  const racing = new Proxy(env.DB, {
+    get(db, key) {
+      if (key === "batch")
+        return async (statements: D1PreparedStatement[]) => {
+          const result = await db.batch(statements);
+          if (!changed) {
+            changed = true;
+            await rename("临时署名", 2);
+          }
+          return result;
+        };
+      const value = Reflect.get(db, key);
+      return typeof value === "function" ? value.bind(db) : value;
+    },
+  });
+  const first = await pollPost({ ...env, DB: racing }, admin, page)();
+  assert.equal(first.reading?.bylines[page.opening.author].name, "临时署名");
+  assert.equal(first.profiles, undefined);
+
+  await rename("原署名", 3);
+  const refresh = pollPost(env, admin, page);
+  const corrected = await refresh(first.profiles);
+  assert.equal(corrected.reading?.bylines[page.opening.author].name, "原署名");
+  assert.equal((await refresh(corrected.profiles)).reading, undefined);
+});
+
 // #101. A personal notice never caches either real name.
 test("only another active Member receives a private real-name correction notice", async () => {
   const { env, admin: orgAdmin, member } = await pair();

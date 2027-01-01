@@ -12,7 +12,7 @@ import { matches } from "./recognition.ts";
 import type { Member } from "./records.ts";
 import { memberTx } from "./scope.ts";
 import { digest } from "./secrets.ts";
-import { attribution } from "./view-index.ts";
+import { attribution, type bylinesOf } from "./view-index.ts";
 
 const maxProfiles = 100;
 
@@ -26,6 +26,20 @@ export const PROFILE_CHECK_SQL = `SELECT m.id, ${attribution}
 export function profileDigest(env: Env, post: string, scope: string, profiles: D1Result) {
   if (!profiles.results.length || profiles.results.length > maxProfiles) return undefined;
   return digest(env.KEY, "post-profiles", post, scope, JSON.stringify(profiles.results));
+}
+
+// A name can change and change back between batches. A digest of the first
+// batch is only reusable if it describes every byline the page actually sent.
+export function matchesBylines(profiles: D1Result, bylines: ReturnType<typeof bylinesOf>) {
+  const byId = new Map(profiles.results.map((row) => [row.id, row]));
+  return Object.entries(bylines).every(([id, byline]) => {
+    const row = byId.get(id);
+    return (
+      row?.author === byline.name &&
+      row.authorActive === Number(byline.active) &&
+      row.authorAvatar === (byline.avatar ?? null)
+    );
+  });
 }
 
 export async function people(members: Member[]) {
