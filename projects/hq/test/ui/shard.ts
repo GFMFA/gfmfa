@@ -1,6 +1,7 @@
-import { spawnSync } from "node:child_process";
 import { readdirSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import { run } from "node:test";
+import { spec } from "node:test/reporters";
 import { fileURLToPath } from "node:url";
 
 export interface TestFileEntry {
@@ -59,15 +60,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (files.length === 0) {
     process.exitCode = 0;
   } else {
-    const result = spawnSync(
-      process.execPath,
-      ["--test", "--test-concurrency=3", "--test-timeout=90000", ...files],
-      { stdio: "inherit" },
-    );
-    if (result.error) throw result.error;
-    if (result.signal) {
-      throw new Error(`UI test runner terminated by signal ${result.signal}`);
-    }
-    process.exitCode = result.status ?? 1;
+    const tests = run({ files, concurrency: 3, timeout: 90000 });
+    tests.on("test:fail", () => {
+      process.exitCode = 1;
+    });
+    tests.compose(spec).pipe(process.stdout);
   }
 }
