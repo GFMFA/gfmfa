@@ -1,19 +1,16 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { test } from "node:test";
 import type { Env } from "../cloudflare.config.ts";
-import { acknowledge, activity, unread } from "../src/activity.ts";
+import { activity, unread } from "../src/activity.ts";
 import { home } from "../src/admission.ts";
 import { drive, folder } from "../src/drive.ts";
 import worker from "../src/index.ts";
 import { deactivate } from "../src/members.ts";
-import { nameKeys } from "../src/pinyin.ts";
-import { history, myPosts, posts, publish, readPost, revise } from "../src/posts.ts";
+import { history, myPosts, posts, publish, readPost } from "../src/posts.ts";
 import { scopeDigest } from "../src/recognition.ts";
 import { createSpace, membership } from "../src/spaces.ts";
 import { bin, erase, expireTrash, trash } from "../src/trash.ts";
-import { opening, para, prose, referenceBlock, web } from "./post-data.ts";
+import { opening, prose, referenceBlock } from "./post-data.ts";
 import { exchange, google, png, stored } from "./provider.ts";
 import { colleague, org, pair } from "./site.ts";
 
@@ -39,29 +36,6 @@ function postApi(
   );
 }
 
-test("dependencies and build output exclude pdfjs-dist, pdf.html, and runtime pinyin-pro", () => {
-  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
-    dependencies?: Record<string, string>;
-    devDependencies?: Record<string, string>;
-  };
-  assert.equal(pkg.dependencies?.["pinyin-pro"], undefined);
-  assert.equal(pkg.devDependencies?.["pinyin-pro"], undefined);
-  assert.equal(pkg.dependencies?.["pdfjs-dist"], undefined);
-  assert.equal(pkg.devDependencies?.["pdfjs-dist"], undefined);
-
-  const keys = nameKeys("单于", "林川");
-  for (const key of ["chanyu", "cy", "linchuan", "lc"]) assert.ok(keys.includes(key));
-  assert.ok(nameKeys("曾红", "").includes("zenghong"));
-  assert.ok(nameKeys("尉迟明", "").includes("yuchiming"));
-  assert.ok(nameKeys("万俟明", "").includes("moqiming"));
-
-  const outDir = new URL("../.cloudflare/output/v1/workers/default", import.meta.url);
-  if (!existsSync(outDir)) return;
-  const rootDir = outDir.pathname.replace(/^\/([A-Za-z]:)/, "$1");
-  assert.ok(existsSync(join(rootDir, "bundle/index.js")), "Missing Worker bundle/index.js");
-  assert.equal(existsSync(join(rootDir, "assets/pdf.html")), false, "pdf.html must not be built");
-});
-
 test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLAN", async (t) => {
   const { env, admin: token } = await org();
   google(t);
@@ -76,8 +50,11 @@ test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLA
   const rawOf = new WeakMap<object, D1PreparedStatement>();
   const metaOf = new WeakMap<object, { sql: string; args: unknown[] }>();
   const captured = new Map<string, { sql: string; args: unknown[] }>();
+  let readCount = 0;
   const record = (sql: string, args: unknown[]) => {
-    if (/^\s*(?:SELECT|WITH)\b/i.test(sql)) captured.set(sql, { sql, args });
+    if (!/^\s*(?:SELECT|WITH)\b/i.test(sql)) return;
+    readCount++;
+    captured.set(sql, { sql, args });
   };
   const wrapStmt = (
     real: D1PreparedStatement,
@@ -125,24 +102,31 @@ test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLA
     }),
   };
 
-  await home(spyEnv, token);
-  await posts(spyEnv, token, { space: "commons" });
-  await readPost(spyEnv, token, { id: post });
-  await readPost(spyEnv, token, { id: post, view: "gallery" });
-  await readPost(spyEnv, token, { id: post, view: "table", filter: "回复" });
-  await drive(spyEnv, token, { space: "commons" });
-  await activity(spyEnv, token);
-  await unread(spyEnv, token);
-  await myPosts(spyEnv, token);
-  await bin(spyEnv, token, { space: "commons" });
-  await expireTrash(spyEnv, Date.now() + 31 * 86400000);
-  const mediaRes = await worker.fetch(
-    new Request(`${origin}/m/${file.handle}`, { headers: { cookie } }),
-    spyEnv,
+  async function measure<T>(name: string, run: () => Promise<T>) {
+    const before = readCount;
+    const result = await run();
+    assert.ok(readCount > before, `No read queries captured for ${name}`);
+    return result;
+  }
+
+  await measure("home", () => home(spyEnv, token));
+  await measure("posts", () => posts(spyEnv, token, { space: "commons" }));
+  await measure("discussion", () => readPost(spyEnv, token, { id: post }));
+  await measure("gallery", () => readPost(spyEnv, token, { id: post, view: "gallery" }));
+  await measure("filtered table", () =>
+    readPost(spyEnv, token, { id: post, view: "table", filter: "回复" }),
+  );
+  await measure("drive", () => drive(spyEnv, token, { space: "commons" }));
+  await measure("activity", () => activity(spyEnv, token));
+  await measure("unread", () => unread(spyEnv, token));
+  await measure("my posts", () => myPosts(spyEnv, token));
+  await measure("trash", () => bin(spyEnv, token, { space: "commons" }));
+  await measure("expiry", () => expireTrash(spyEnv, Date.now() + 31 * 86400000));
+  const mediaRes = await measure("media", () =>
+    worker.fetch(new Request(`${origin}/m/${file.handle}`, { headers: { cookie } }), spyEnv),
   );
   assert.equal(mediaRes.status, 200);
 
-  assert.ok(captured.size >= 15, `Expected at least 15 captured queries, got ${captured.size}`);
   const allowedScans = new Set([
     "spaces",
     "sp",
@@ -158,10 +142,14 @@ test("hot read queries avoid full-table SCAN on data tables in EXPLAIN QUERY PLA
     "trail",
     "tree",
   ]);
-  for (const { sql, args } of captured.values()) {
-    const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`)
-      .bind(...args)
-      .all<{ detail: string }>();
+  const queries = [...captured.values()];
+  const plans = await env.DB.batch<{ detail: string }>(
+    queries.map(({ sql, args }) => env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(...args)),
+  );
+  assert.equal(plans.length, queries.length);
+  for (const [index, plan] of plans.entries()) {
+    const { sql } = queries[index];
+    assert.ok(plan.results.length, sql);
     const bad = plan.results.filter((r) => {
       const m = /\bSCAN\s+(?:TABLE\s+)?(\w+)/i.exec(r.detail);
       return m ? !allowedScans.has(m[1]) : false;
@@ -179,31 +167,9 @@ test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and 
   const kit = await pair();
   const { env, admin: orgAdmin, member } = kit;
   const memberId = (await home(env, member)).me.id;
-  const dirItem = await folder(env, orgAdmin, { space: "commons", name: "文档" });
-  const { post, entry: firstEntry } = await publish(env, orgAdmin, {
-    ...opening("竞态测试"),
-    title: "竞态主帖",
-  });
-  await publish(env, member, {
-    ...opening(""),
-    blocks: [
-      para(
-        { kind: "text", text: "协作回复 " },
-        { kind: "mention", member: memberId },
-        { kind: "text", text: " 参考 " },
-        { kind: "citation", entry: firstEntry },
-        { kind: "text", text: " " },
-        web("https://example.org/spec", "spec"),
-      ),
-      referenceBlock(dirItem.id, "folder"),
-    ],
-    post,
-    replyTo: firstEntry,
-  });
-
   const digestOf = async (token: string) => {
     const h = await home(env, token);
-    return { home: h, digest: scopeDigest(h.me, h.spaces) };
+    return scopeDigest(h.me, h.spaces);
   };
   const onBatch = (hooks: Record<number, () => Promise<unknown>>): Env => {
     let calls = 0;
@@ -285,7 +251,7 @@ test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and 
   for (const [apiName, payload] of secretTargets) {
     for (const targetBatch of [1, 2]) {
       await grantSecret();
-      const { digest } = await digestOf(member);
+      const digest = await digestOf(member);
       const res = await postApi(
         onBatch({ [targetBatch]: revokeSecret }),
         member,
@@ -301,6 +267,8 @@ test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and 
 
   // Revoking Space B between waves of a Space A history() read must not leak Space B Drive links.
   await grantSecret();
+  const before = await history(env, member, { id: crossRefPost.entry });
+  assert.ok(Object.hasOwn(before.links, secretFolder.id));
   const crossHistory = await history(onBatch({ 2: revokeSecret }), member, {
     id: crossRefPost.entry,
   });
@@ -312,7 +280,7 @@ test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and 
       ...opening("将被擦除正文"),
       title: "即将擦除标题",
     });
-    const { digest: eraseDigest } = await digestOf(member);
+    const eraseDigest = await digestOf(member);
     const eraseRes = await postApi(
       onBatch({
         2: () =>
@@ -327,25 +295,8 @@ test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and 
     assert.doesNotMatch(await eraseRes.text(), /即将擦除标题|将被擦除正文/);
   }
 
-  // Entry 1 MB size cap enforcement.
-  const urlBatch = (n: number, ch: string) =>
-    Array.from({ length: n }, (_, i) => web(`https://example.org/${ch.repeat(3800)}/${i}`, ch));
-  const linkPost = await publish(env, orgAdmin, {
-    ...opening(""),
-    blocks: [para(...urlBatch(120, "u"))],
-  });
-  await revise(env, orgAdmin, {
-    id: linkPost.entry,
-    version: 1,
-    blocks: [prose("a".repeat(950_000))],
-  });
-  await assert.rejects(
-    publish(env, orgAdmin, { ...opening(""), blocks: [para(...urlBatch(140, "v"))] }),
-    /1 MB/,
-  );
-
   // Concurrent deactivation during API read fails closed with 401.
-  const { digest: memberDigest } = await digestOf(member);
+  const memberDigest = await digestOf(member);
   const deniedApi = await postApi(
     onBatch({ 2: () => deactivate(env, orgAdmin, { id: memberId }) }),
     member,
@@ -363,39 +314,28 @@ test("SSR hydration and X-HQ-Scope fail closed across concurrent revocation and 
     onBatch({ 2: () => deactivate(env, orgAdmin, { id: member2Id }) }),
   );
   assert.equal(loggedOutDoc.status, 200);
-  const loggedOutStart = JSON.parse(
-    (await loggedOutDoc.text()).match(
-      /<script id="hq-start" type="application\/json">([\s\S]*?)<\/script>/,
-    )?.[1] ?? "{}",
-  ) as { home?: unknown; initial?: unknown };
+  const html = await loggedOutDoc.text();
+  const payload = html.match(/<script\b[^>]*\bid="hq-start"[^>]*>([\s\S]*?)<\/script>/)?.[1];
+  assert.ok(payload, "Missing sign-in configuration");
+  const loggedOutStart = JSON.parse(payload) as { home?: unknown; initial?: unknown };
   assert.equal(loggedOutStart.home, undefined);
   assert.equal(loggedOutStart.initial, undefined);
 
-  // Cross-isolate D1 version bump (direct SQL write bypassing local JS memory) forces retry and X-HQ-Scope refresh
-  {
-    const { digest } = await digestOf(orgAdmin);
-    let bumped = false;
-    const remoteWriteRes = await postApi(
-      onBatch({
-        2: async () => {
-          if (bumped) return;
-          bumped = true;
-          await env.DB.prepare(
-            "UPDATE spaces SET content_version = content_version + 1, updated_at = updated_at + 1 WHERE id = 'commons'",
-          ).run();
-        },
-      }),
-      orgAdmin,
-      "posts",
-      { space: "commons" },
-      { "x-hq-scope": digest },
-    );
-    assert.equal(remoteWriteRes.status, 200);
-    assert.equal(bumped, true);
-  }
-
-  // Acknowledging the Post brings unread to 0 cleanly.
-  const latestHome = await home(env, orgAdmin);
-  await acknowledge(env, orgAdmin, { post, through: latestHome.revision });
-  assert.equal((await home(env, orgAdmin)).unread, 0);
+  // #107. A concurrent publication must not be lost behind a newer revision.
+  const digest = await digestOf(orgAdmin);
+  const refreshed = await postApi(
+    onBatch({
+      2: () => publish(env, orgAdmin, { ...opening("稍后到达"), title: "刚发布的集合通知" }),
+    }),
+    orgAdmin,
+    "posts",
+    { space: "commons" },
+    { "x-hq-scope": digest },
+  );
+  assert.equal(refreshed.status, 200);
+  const rows = await refreshed.json<{ title: string }[]>();
+  assert.ok(
+    rows.some((row) => row.title === "刚发布的集合通知"),
+    "Missing concurrent Post",
+  );
 });

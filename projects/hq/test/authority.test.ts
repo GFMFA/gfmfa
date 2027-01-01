@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { home } from "../src/admission.ts";
 import { copy, copyPlan } from "../src/copy.ts";
-import { folder, organize } from "../src/drive.ts";
+import { drive, folder, organize } from "../src/drive.ts";
 import { changeEmail, finishRecovery, startChange, startRecovery } from "../src/email.ts";
+import worker from "../src/index.ts";
 import { invitations, invite } from "../src/invitations.ts";
 import { deactivate, forceSignOut, setOrgAdmin, signOut } from "../src/members.ts";
-import { publish } from "../src/posts.ts";
+import { publish, readPost } from "../src/posts.ts";
 import {
   archive,
   createSpace,
@@ -18,9 +19,9 @@ import {
   orphans,
   overview,
 } from "../src/spaces.ts";
-import { erase, eraseItem, expireTrash, trash, trashItem } from "../src/trash.ts";
+import { bin, erase, eraseItem, expireTrash, trash, trashItem } from "../src/trash.ts";
 import { opening } from "./post-data.ts";
-import { google, png, stored } from "./provider.ts";
+import { exchange, google, png, stored } from "./provider.ts";
 import { codeFor, colleague, login, noWrites, pair } from "./site.ts";
 
 test("racing peer demotions leave one active Org Admin and revoke the loser's invitations", async () => {
@@ -51,11 +52,11 @@ test("all sign-out scopes work independently of R2 availability", async () => {
   const { env, admin: orgAdmin, member: first } = setup;
   const second = await login(setup, "li@example.org");
   const id = (await home(env, first)).me.id;
-  await signOut(env, first, { all: false });
+  await signOut(noWrites(env), first, { all: false });
   await assert.rejects(home(env, first));
   assert.equal((await home(env, second)).me.id, id);
   const next = await login(setup, "li@example.org");
-  await signOut(env, second, { all: true });
+  await signOut(noWrites(env), second, { all: true });
   await assert.rejects(home(env, second));
   await assert.rejects(home(env, next));
   const recovered = await login(setup, "li@example.org");
@@ -162,13 +163,10 @@ test("all previously ledger-coupled operations commit to D1 during an R2 write o
   await erase(brokenR2, admin, { id: p.post, kind: "post", confirm: true, fromTrash: false });
   const f = await stored(brokenR2, admin, "机密.png", png);
   await eraseItem(brokenR2, admin, { id: f.file, version: 1, confirm: true, fromTrash: false });
+  await assert.rejects(readPost(env, admin, { id: p.post }));
   assert.equal(
-    (await env.DB.prepare("SELECT count(*) AS n FROM posts").first<{ n: number }>())?.n,
-    0,
-  );
-  assert.equal(
-    (await env.DB.prepare("SELECT count(*) AS n FROM drive_items").first<{ n: number }>())?.n,
-    0,
+    (await drive(env, admin, { space: "commons" })).items.some((item) => item.id === f.file),
+    false,
   );
 
   // Background Trash expiry
@@ -178,14 +176,7 @@ test("all previously ledger-coupled operations commit to D1 during an R2 write o
   await trashItem(brokenR2, admin, { id: f2.file, version: 1 });
   const expired = await expireTrash(brokenR2, Date.now() + 31 * 86400000);
   assert.equal(expired, 2);
-  assert.equal(
-    (await env.DB.prepare("SELECT count(*) AS n FROM trash_posts").first<{ n: number }>())?.n,
-    0,
-  );
-  assert.equal(
-    (await env.DB.prepare("SELECT count(*) AS n FROM trash_items").first<{ n: number }>())?.n,
-    0,
-  );
+  assert.deepEqual(await bin(env, admin, { space: "commons" }), []);
 
   assert.equal(
     r2PutCalls,
@@ -204,15 +195,13 @@ test("D1 batch guards serialize racing collaborator replies, folder cycles, and 
     publish(env, admin, { ...opening("协作回复"), post: own.post }),
     erase(env, member, { id: own.post, kind: "post", confirm: true, fromTrash: false }),
   ]);
-  const postStillExists = Boolean(
-    await env.DB.prepare("SELECT 1 FROM posts WHERE id = ?").bind(own.post).first(),
-  );
   if (replyRes.status === "fulfilled") {
     assert.equal(eraseRes.status, "rejected", "Author erase must fail once a reply exists");
-    assert.equal(postStillExists, true);
+    const page = await readPost(env, admin, { id: own.post });
+    assert.match(JSON.stringify(page), /协作回复/);
   } else {
     assert.equal(eraseRes.status, "fulfilled");
-    assert.equal(postStillExists, false);
+    await assert.rejects(readPost(env, admin, { id: own.post }));
   }
 
   // Concurrent mutual folder moves cannot create a parent cycle
@@ -223,17 +212,13 @@ test("D1 batch guards serialize racing collaborator replies, folder cycles, and 
     organize(env, admin, { id: folderB.id, version: 1, parent: folderA.id, name: "乙" }),
   ]);
   assert.equal(moveResults.filter((r) => r.status === "fulfilled").length, 1);
-  const rows = (
-    await env.DB.prepare("SELECT id, parent_id FROM drive_items WHERE id IN (?, ?)")
-      .bind(folderA.id, folderB.id)
-      .all<{ id: string; parent_id: string | null }>()
-  ).results;
-  const parents = Object.fromEntries(rows.map((r) => [r.id, r.parent_id]));
-  assert.notEqual(
-    parents[folderA.id] === folderB.id && parents[folderB.id] === folderA.id,
-    true,
-    "drive_items must remain acyclic",
-  );
+  const roots = (await drive(env, admin, { space: "commons" })).items;
+  const root = roots.find((item) => item.id === folderA.id || item.id === folderB.id);
+  assert.ok(root);
+  const child = root.id === folderA.id ? folderB.id : folderA.id;
+  const nested = await drive(env, admin, { space: "commons", parent: root.id });
+  assert.ok(nested.items.some((item) => item.id === child));
+  assert.equal(roots.filter((item) => item.id === folderA.id || item.id === folderB.id).length, 1);
 
   // Concurrent copy vs source erase never leaves a dangling handle
   const src = await stored(env, admin, "源图.png", png);
@@ -250,14 +235,31 @@ test("D1 batch guards serialize racing collaborator replies, folder cycles, and 
     eraseItem(env, admin, { id: src.file, version: 1, confirm: true, fromTrash: false }),
   ]);
   assert.equal(purgeRes.status, "fulfilled");
-  const fk = await env.DB.prepare("PRAGMA foreign_key_check").all();
-  assert.deepEqual(fk.results, []);
-  if (copyRes.status === "fulfilled") {
-    const copied = await env.DB.prepare(
-      "SELECT h.id, p.state FROM drive_items i JOIN handles h ON h.id = i.handle_id JOIN physical_objects p ON p.id = h.physical_id WHERE i.id = ?",
-    )
-      .bind(copyRes.value.id)
-      .first<{ id: string; state: string }>();
-    assert.equal(copied?.state, "live");
-  }
+  const assertReadableCopy = async (id: string) => {
+    const listing = await drive(env, admin, { space: "commons" });
+    const copied = listing.items.find((item) => item.id === id);
+    assert.ok(copied?.handle);
+    const { origin, cookie } = await exchange(env, admin);
+    const response = await worker.fetch(
+      new Request(`${origin}/m/${copied.handle}`, { headers: { cookie } }),
+      env,
+    );
+    assert.equal(response.status, 200);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), png);
+  };
+  if (copyRes.status === "fulfilled") await assertReadableCopy(copyRes.value.id);
+
+  // Exercise the successful ordering even when the race favors erasure.
+  const other = await stored(env, admin, "另一源图.png", png);
+  const otherPlan = await copyPlan(env, admin, { space: "commons", handle: other.handle });
+  const saved = await copy(env, admin, {
+    space: "commons",
+    handle: other.handle,
+    name: "保留副本.png",
+    operation: crypto.randomUUID(),
+    audience: otherPlan.audience,
+    confirmed: false,
+  });
+  await eraseItem(env, admin, { id: other.file, version: 1, confirm: true, fromTrash: false });
+  await assertReadableCopy(saved.id);
 });
